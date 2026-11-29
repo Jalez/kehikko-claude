@@ -264,12 +264,14 @@ export async function bringConversation(asked: ConversationsBringParams, needs: 
   if (!needs.program.isId(id)) return { outcome: 'no-such-session', place: null, resumed: false, why: 'That is not a Claude Code conversation’s id.' }
   const read = readPlaces(project)
   if (!read.ok) return { outcome: 'declined', place: null, resumed: false, why: clip(read.error, LIMITS.REASON) }
-  const places = read.value
-  const recorded = Object.hasOwn(places.sessions, id) || Object.values(places.places).some((entry) => entry.sessions.includes(id))
+  const recorded = Object.hasOwn(read.value.sessions, id) || Object.values(read.value.places).some((entry) => entry.sessions.includes(id))
   if (!recorded && !(await needs.program.settled(project, id, 0))) {
     return { outcome: 'no-such-session', place: null, resumed: false, why: 'Claude Code has no conversation by that id for this project on this computer.' }
   }
-  const now = filedUnder(places, id)
+  /* Read again right before the write, with nothing awaited between the compare and the set. */
+  const fresh = readPlaces(project)
+  if (!fresh.ok) return { outcome: 'declined', place: null, resumed: false, why: clip(fresh.error, LIMITS.REASON) }
+  const now = filedUnder(fresh.value, id)
   if (!sameConversationPlace(now, asked.from)) {
     return { outcome: 'elsewhere', place: now, resumed: false, why: 'It is filed under another place now, so nothing was changed.' }
   }
@@ -318,8 +320,8 @@ export const FIND_PATH = '/api/conversations/find'
 export const BRING_PATH = '/api/conversations/bring'
 export const START_PATH = '/api/tasks/start'
 
-/** The largest body read: a brief, and room around it. */
-const BODY_MOST = 64 * 1024
+/** The largest body read: a brief is up to 32 000 characters, and JSON may spell each in six bytes. */
+const BODY_MOST = 256 * 1024
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
 
