@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -152,11 +152,12 @@ const entryOf = (dir: string, id: string) => {
 }
 
 /** A transcript, where Claude Code keeps the one of session `id` for this project. */
-function transcript(dir: string, id: string, rows: string[]): string {
+function transcript(dir: string, id: string, rows: string[], at?: number): string {
   const folder = recordDirs(dir)[0]!
   mkdirSync(folder, { recursive: true })
   const file = join(folder, `${id}.jsonl`)
   writeFileSync(file, `${rows.join('\n')}\n`)
+  if (at !== undefined) utimesSync(file, at / 1000, at / 1000)
   return file
 }
 
@@ -442,8 +443,9 @@ describe('a conversation a restart cut off mid-turn', () => {
     born(dir, HERE, A, null)
     born(dir, HERE, C, null)
     const now = Date.now()
-    transcript(dir, A, [typed(now - 60_000), said(now - 50_000, 'tool_use')])
-    transcript(dir, C, [typed(now - 60_000), said(now - 50_000, 'end_turn'), turnEnded(now - 49_000)])
+    /* Grown a moment ago, and never in the same millisecond: a file's time has fractions, and one after `now` is judged as no past at all. */
+    transcript(dir, A, [typed(now - 60_000), said(now - 50_000, 'tool_use')], now - 1_000)
+    transcript(dir, C, [typed(now - 60_000), said(now - 50_000, 'end_turn'), turnEnded(now - 49_000)], now - 1_000)
     const one = m.module()
     one.runs.know(dir)
     await one.runs.recovered(dir)
