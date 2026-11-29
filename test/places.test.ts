@@ -281,6 +281,7 @@ describe('the words for a session that is running somewhere else', () => {
 
   test('a session on screen says what it is when it is not simply this module’s own', () => {
     expect(standingWords(undefined, 'Claude Code', NOW)).toBeNull()
+    expect(standingWords({ leftOut: ['/x is refused.'] }, 'it', NOW)).toEqual({ word: 'folders left out', means: 'Not given to this session: /x is refused.' })
     expect(standingWords({}, 'Claude Code', NOW)).toBeNull()
     expect(standingWords({ background: job }, 'Claude Code', NOW)).toEqual({
       word: 'background',

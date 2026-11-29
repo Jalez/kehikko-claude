@@ -644,8 +644,10 @@ and saying what it took on. Off: today's words. The message itself is always quo
   sessions may work in** (Kehikot's settings for the module, per project) is one more
   `--add-dir <folder>`, so a session reads there as in its project instead of asking file by file.
   Edits and commands there ask as the person's permission mode says. A folder must exist; `/`, the
-  home folder or one holding it, wide roots, system folders and `~/.claude`, `~/.codex`, `~/.gemini`,
-  `~/.ssh` and the like are refused (`folders.ts`). An agent cannot change the list. It applies when
+  home folder or one holding it, wide roots, system folders, `~/.ssh` and the like, and the home, settings
+  and data folder of every agent program there is a module for (Claude Code, Codex, Antigravity, Vibe,
+  OpenCode) are refused, and a folder holding one (`folders.ts`, the same in the modules with the
+  setting). One saved before it was refused is left out when a session starts, and said. An agent cannot change the list. It applies when
   a session starts or restarts: a session in the background whose saved options hold other folders
   is carried on with the folders now when it is next woken, and a running one offers the restart.
 - It runs the conversations it starts or resumes in the background (`claude --bg`, see above). It

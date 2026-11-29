@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { listing, runOf, type Listing } from '../doors.ts'
-import { CLOSED, Runs, activityRows, keptProjects, sameProject, TELL_ENV, TICKET, fenced, headless, opening, quoted, readPlace, sayable, tellLine, type Follower, type RunsOptions, type Notice, type Opening, type Pty, type Run, type Stated, type Viewer } from '../live.ts'
+import { CLOSED, Runs, activityRows, inboxLabel, keptProjects, placeName, recordRows, sameProject, TELL_ENV, TICKET, fenced, headless, opening, quoted, readPlace, sayable, tellLine, type Follower, type RunsOptions, type Notice, type Opening, type Pty, type Run, type Stated, type Viewer } from '../live.ts'
 import { placeKey } from '../place.ts'
 import { RESEARCH_LINE, SELF as CONTEXT_SELF, unguardedHook, type GuardAnswer } from '../context.ts'
 import { WORK_QUEUE_FRESH_MS } from '../workQueue.ts'
@@ -269,7 +269,7 @@ function world(options: { found?: string | null; able?: boolean; tells?: boolean
     asked,
     failing,
     /** The program writes its record: from here on the session exists. */
-    records: (projectPath: string, id: string, label = '', next: string[] = []) => held.set(projectPath, [...(held.get(projectPath) ?? []).filter((one) => one.id !== id), { id, label, lastActive: clock, next }]),
+    records: (projectPath: string, id: string, label = '', next: string[] = [], title = '') => held.set(projectPath, [...(held.get(projectPath) ?? []).filter((one) => one.id !== id), { id, label, lastActive: clock, next, ...(title ? { title } : {}) }]),
     later: (ms: number) => {
       clock += ms
     },
@@ -871,7 +871,7 @@ describe('installing, which only a press in the page can ask for', () => {
     await settle()
     failed.ptys[0]!.ends(7)
     await settle()
-    expect(one.closed).toEqual({ code: CLOSED.notInstalled, reason: 'the installer exited with 7' })
+    expect(one.closed).toEqual({ code: CLOSED.notInstalled, reason: 'The installer exited with 7. See the log, or run stand-in-installer in a terminal.' })
 
     const nothing = world({ found: null })
     const two = new Watcher()
@@ -879,7 +879,20 @@ describe('installing, which only a press in the page can ask for', () => {
     await settle()
     nothing.ptys[0]!.ends(0)
     await settle()
-    expect(two.closed?.code).toBe(CLOSED.notInstalled)
+    expect(two.closed).toEqual({ code: CLOSED.notInstalled, reason: 'The installer finished, but claude was not found afterwards. See the log.' })
+  })
+
+  test('a failed write is said as what to check, not as the shell’s trace; the terminal keeps all of it', async () => {
+    const w = world({ found: null })
+    const viewer = new Watcher()
+    await w.runs.install(press, viewer)
+    await settle()
+    w.ptys[0]!.says('mkdir: /Users/x/.local/share/claude: \u001b[31mPermission denied\u001b[0m\r\n')
+    await settle()
+    w.ptys[0]!.ends(1)
+    await settle()
+    expect(viewer.closed?.reason).toMatch(/^The installer can't write where it was asked to\. Check that/)
+    expect(viewer.out).toContain('Permission denied')
   })
 
   test('is refused while a usable copy is installed, so the socket cannot run it at will', async () => {
@@ -2064,6 +2077,117 @@ describe('a conversation carried on under another id', () => {
     await w.runs.open(ask(dir, null, { ...HERE, partNames: ['Methods'] }), new Watcher())
     await settle()
     expect(w.ptys[0]!.args).toEqual(['--session-id', B, '--name', `${dir.split('/').at(-1)} · thesis · Methods · writing`])
+  })
+})
+
+describe('what the Inbox calls a conversation that has only the name it was given', () => {
+  const C = '33333333-3333-4333-8333-333333333333'
+  async function named() {
+    const dir = project()
+    const w = world({ ...TOLD, names: true })
+    const viewer = new Watcher()
+    const run = (await w.runs.open(ask(dir, null, NAMED), viewer)) as Run
+    await settle()
+    const given = placeName(dir, NAMED)
+    const name = (label: string, title = '') => w.records(dir, B, label, [], title)
+    name(given)
+    await w.runs.settle(run)
+    w.runs.look(run, viewer, false)
+    const hear = (event: string) => w.runs.heard(B, secretOf(w.ptys[0]!), event, null, null, {})
+    return { dir, w, run, given, name, hear, label: () => w.runs.activity(dir).find((one) => one.id === B)?.label }
+  }
+
+  test('is not its place, which Kehikot says beside the line; its own title once Claude Code wrote one', async () => {
+    const { w, run, given, name, hear, label } = await named()
+    expect(given).toContain(' · thesis')
+    /* The name itself is as it was: on its command line, in its record and as its label. */
+    expect(w.ptys[0]!.args).toContain(given)
+    expect(run.label).toBe(given)
+    hear('UserPromptSubmit')
+    expect(label()).toBe('Claude session')
+    name(given, 'Tighten the methods')
+    hear('Stop')
+    await settle()
+    expect(label()).toBe('Tighten the methods')
+    expect(run.label).toBe(given)
+  })
+
+  test('a name the person gave it stays', async () => {
+    const { w, run, name, hear, label } = await named()
+    name('my own name', 'Tighten the methods')
+    await w.runs.settle(run)
+    hear('UserPromptSubmit')
+    expect(label()).toBe('my own name')
+  })
+
+  test('nor is it on the lines about work a restart cut off', () => {
+    const dir = project()
+    assign(dir, HERE, A, { label: placeName(dir, HERE) })
+    const read = readPlaces(dir)
+    if (!read.ok) throw new Error(read.error)
+    read.value.sessions[A]!.cutOff = { through: 1, open: [{ at: 1, kind: 'ended', summary: 'x', tasks: 1 }] }
+    expect(recordRows(read.value, dir, 2)[0]!.label).toStartWith('Claude session: ')
+    expect(recordRows(read.value, dir, 2, new Map([[A, 'Tighten it']]))[0]!.label).toStartWith('Tighten it: ')
+  })
+
+  test('nor in the notice, with nobody looking', async () => {
+    const { w, name, given, hear } = await named()
+    const feed = follower()
+    w.runs.subscribe(feed.one)
+    hear('UserPromptSubmit')
+    hear('Stop')
+    expect(feed.got.at(-1)).toMatchObject({ state: 'finished', label: 'Claude session' })
+    await settle()
+    name(given, 'Tighten the methods')
+    await w.runs.settle(w.runs.find(B)!)
+    hear('UserPromptSubmit')
+    hear('Stop')
+    expect(feed.got.at(-1)).toMatchObject({ state: 'finished', label: 'Tighten the methods' })
+  })
+
+  test('nor of a conversation placed after it started, or moved to in the same terminal', async () => {
+    const { dir, w, run } = await named()
+    assign(dir, HERE, A, { label: placeName(dir, HERE) })
+    const token = tokenFor(dir, A, freshToken)!
+    const adopted = () => w.runs.activity(dir).find((one) => one.id === A)?.label
+    w.runs.tellAdopted(token, 'needs-decision', '')
+    w.runs.tellAdopted(token, 'done', '')
+    expect(adopted()).toBe('Claude session')
+    w.runs.learnTitle(A, 'Own title')
+    w.runs.tellAdopted(token, 'done', '')
+    expect(adopted()).toBe('Own title')
+    w.records(dir, C, placeName(dir, NAMED), [], 'After the move')
+    await (w.runs as unknown as { moveTo(run: Run, now: string): Promise<void> }).moveTo(run, C)
+    w.runs.heard(B, secretOf(w.ptys[0]!), 'UserPromptSubmit', null, null, {})
+    expect(w.runs.activity(dir).find((one) => one.id === C)?.label).toBe('After the move')
+  })
+
+  test('nor of a background session nobody has a view of: its title, from its record', async () => {
+    const dir = project()
+    const w = world()
+    const given = placeName(dir, HERE)
+    const listed = (state: string, session: string, name: string): Active => readActive({ pid: session === A ? 4001 : 4002, id: session.slice(0, 8), cwd: dir, kind: 'background', startedAt: 900_000, sessionId: session, name, status: 'idle', state })!
+    w.records(dir, A, given, [], 'Tighten the methods')
+    w.records(dir, C, given)
+    attach(dir, HERE, A)
+    attach(dir, NAMED, C)
+    w.elsewhere.push(listed('working', A, given), listed('working', C, given))
+    w.runs.know(dir)
+    await w.runs.watch()
+    const labels = () => Object.fromEntries(w.runs.activity(dir).map((one) => [one.id, one.label]))
+    expect(labels()).toEqual({ [A]: 'Tighten the methods', [C]: 'Claude session' })
+    const feed = follower()
+    w.runs.subscribe(feed.one)
+    w.elsewhere.splice(0, 2, listed('done', A, given), listed('done', C, given))
+    await w.runs.watch()
+    expect(Object.fromEntries(feed.got.map((one) => [one.session, one.label]))).toEqual({ [A]: 'Tighten the methods', [C]: 'Claude session' })
+  })
+
+  test('a place name is told by its start: the project’s folder, alone or before the rest', () => {
+    expect(inboxLabel('thesis', '/x/thesis')).toBe('')
+    expect(inboxLabel('thesis · intro · an older kehikko name', '/x/thesis', 'Own')).toBe('Own')
+    expect(inboxLabel('thesis work', '/x/thesis', 'Own')).toBe('thesis work')
+    expect(inboxLabel('other · intro', '/x/thesis', 'Own')).toBe('other · intro')
   })
 })
 
@@ -3891,6 +4015,26 @@ describe('the project’s other folders (“Other folders sessions may work in�
     expect(w.ptys[0]!.options.cwd).toBe(dir)
     expect(w.ptys[0]!.args).toEqual(['--session-id', B, '--add-dir', one])
     expect(run.folders).toEqual([one])
+  })
+
+  test('a refused folder that was saved is left out, and said: in the terminal, the log and to the page', async () => {
+    const dir = project()
+    const one = project()
+    const secret = join(process.env.HOME!, '.claude', 'x')
+    const { ok, value } = writeSettings(dir, { folders: [one] }) as { ok: true; value: object }
+    expect(ok).toBe(true)
+    /* As a module before the list refused it, or a hand, left it in the file. */
+    writeFileSync(join(dir, '.kehikot', 'claude', 'settings.json'), JSON.stringify({ ...value, folders: [one, secret] }))
+    const w = world()
+    const viewer = new Watcher()
+    const run = (await w.runs.open(ask(dir, null), viewer)) as Run
+    await settle()
+    expect(run.folders).toEqual([one])
+    expect(w.ptys[0]!.args.join(' ')).not.toContain(secret)
+    const why = `${secret} is where your keys or accounts are kept; sessions are not given it.`
+    expect(viewer.said[0]).toMatchObject({ leftOut: [why] })
+    expect(viewer.out).toContain(why)
+    expect(w.logged.some((line) => line.includes(why))).toBe(true)
   })
 
   test('a save that changes them tells the viewers it applies on a restart, says so again on opening, and a restart for that is taken', async () => {

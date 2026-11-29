@@ -352,6 +352,7 @@ export async function listing(
   /* With the ids the record names, which may be under the folder's old name (a renamed project). */
   const all = await program.sessions(root.value, recordedIds(recorded.value))
   const known = new Map(all.map((one) => [one.id, one]))
+  for (const one of all) if (one.title) runs.learnTitle(one.id, one.title)
   /* Asked now, for this list, and kept nowhere: what is running elsewhere a
      moment from now is asked again when a session is opened (live.ts). */
   const running: Running = found.file && able.ok ? await runs.running(found.file) : { known: false, why: 'failed' }

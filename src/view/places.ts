@@ -317,12 +317,15 @@ export const COPY = {
   means: 'A second process on the same conversation. Remote Control stays with the other one until /remote-control is run here, and the two do not see each other’s turns.',
 }
 
+/** The word for a session that was started without folders on its project's list. */
+export const LEFT_OUT = 'folders left out'
+
 /**
  * What a session on screen is, when it is not simply this module's own: the
  * word beside its label in the corner, and the sentence behind it.
  */
 export function standingWords(
-  how: { background?: Elsewhere; copyOf?: Elsewhere; unchecked?: 'too-old' | 'failed' } | undefined,
+  how: { background?: Elsewhere; copyOf?: Elsewhere; unchecked?: 'too-old' | 'failed'; leftOut?: string[] } | undefined,
   program: string,
   now: number,
 ): { word: string; means: string } | null {
@@ -341,5 +344,6 @@ export function standingWords(
           : `Resumed without checking whether it is already running somewhere else: ${program} could not be asked.`,
     }
   }
+  if (how?.leftOut?.length) return { word: LEFT_OUT, means: `Not given to this session: ${how.leftOut.join(' ')}` }
   return null
 }

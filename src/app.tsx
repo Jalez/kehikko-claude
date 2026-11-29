@@ -30,6 +30,7 @@ import {
   projectOf,
   relinked,
   standing,
+  LEFT_OUT,
   standingWords,
   surplus,
   type Standing as Place,
@@ -343,7 +344,7 @@ export function Sessions({
    */
   const [blocked, setBlocked] = useState<{ place: string; session: string; there: Elsewhere | null; left: boolean } | null>(null)
   /** What each view turned out to be: a view of a background session, a copy, or one resumed unchecked. */
-  const [hows, setHows] = useState<Record<number, { background?: Elsewhere; copyOf?: Elsewhere; unchecked?: 'too-old' | 'failed' }>>({})
+  const [hows, setHows] = useState<Record<number, { background?: Elsewhere; copyOf?: Elsewhere; unchecked?: 'too-old' | 'failed'; leftOut?: string[] }>>({})
   /**
    * Views whose session runs in a folder the project has since left (renamed or moved): where the
    * project is now, as the server said it, by view number. And the ones the person dismissed the
@@ -354,6 +355,7 @@ export function Sessions({
   /** What the server said when a restart in the new folder was not done. */
   const [notMoved, setNotMoved] = useState<string | null>(null)
   /** The installer's own view, while it runs and after it fails. */
+  const [log, setLog] = useState(false)
   const [installing, setInstalling] = useState<{ n: number; failed: string | null } | null>(null)
   const [again, setAgain] = useState(0)
   /** Each session's context as last said (meter.ts): by its view's socket, the feed, or the list. Null is "nothing known". */
@@ -619,7 +621,7 @@ export function Sessions({
     if (heard.moved !== undefined) setMoves((all) => ({ ...all, [one.n]: heard.moved ?? null }))
     if (heard.folders) setRefolded((all) => ({ ...all, [one.n]: heard.folders === 'changed' }))
     else if (heard.opened) setRefolded((all) => ({ ...all, [one.n]: false }))
-    if (heard.opened) setHows((all) => ({ ...all, [one.n]: { background: heard.background, copyOf: heard.copyOf, unchecked: heard.unchecked } }))
+    if (heard.opened) setHows((all) => ({ ...all, [one.n]: { background: heard.background, copyOf: heard.copyOf, unchecked: heard.unchecked, leftOut: heard.leftOut } }))
     if (heard.typed || heard.exists) setViews((all) => all.map((each) => (each.n === one.n && !each.kept ? { ...each, kept: true } : each)))
     const session = heard.session
     if (session) {
@@ -806,7 +808,7 @@ export function Sessions({
      screen — what it is besides this module's own — is the footer's, and the header only chooses. */
   const drawsFooter = hosted?.drawsFooter === true
   const items = useMemo<HeaderItemInput[]>(
-    () => (usable ? [...viewHeader({ rows: worded, own: here ? here.own : undefined, viewing: view?.session ?? null, viewingLabel: label, viewingElsewhere: Boolean(how) && how?.word !== 'unchecked', now: Date.now() }), ...resumeToggle(resumeOn), ...statusLineToggle(statusLineOn)] : []),
+    () => (usable ? [...viewHeader({ rows: worded, own: here ? here.own : undefined, viewing: view?.session ?? null, viewingLabel: label, viewingElsewhere: Boolean(how) && how?.word !== 'unchecked' && how?.word !== LEFT_OUT, now: Date.now() }), ...resumeToggle(resumeOn), ...statusLineToggle(statusLineOn)] : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [usable, JSON.stringify(worded.map((one) => [one.id, one.label, one.state ?? '', one.lastActive, one.running, one.elsewhere ?? null, one.as ?? null])), here?.own, view?.session, label, how?.word, resumeOn, statusLineOn],
   )
@@ -873,7 +875,7 @@ export function Sessions({
     doors: terminal && view && doorsLine && !ended && !cover ? { added: doorsLine.added, removed: doorsLine.removed, moved: doorsLine.moved, working } : null,
     folders: terminal && view && foldersLine && !ended && !cover ? { working } : null,
     ended: terminal && ended && !cover && view ? { why: ended.why } : null,
-    installFailed: installing?.failed && !cover && here ? { failed: installing.failed, line: here.program.install.line } : null,
+    installFailed: installing?.failed && !cover && here ? { failed: installing.failed, log } : null,
   }
   const footer = drawsFooter ? footerItems(footState) : null
   const footerSaid = footer ? JSON.stringify(footer) : null
@@ -881,7 +883,7 @@ export function Sessions({
     if (footer) hosted?.footer?.(footer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hosted, footerSaid])
-  const pressFooter = (item: string, carried?: string): PressAnswer => {
+  const pressFooter = (item: string, value?: string | boolean, carried?: string): PressAnswer => {
     if (item === FOOT.COPY_HERE) {
       if (!footState.unconnected) return 'A conversation is connected here already.'
       setCopied(carried === 'copy' ? 'yes' : 'failed')
@@ -933,7 +935,14 @@ export function Sessions({
     if (item === FOOT.TRY_AGAIN) {
       if (!footState.installFailed) return 'There is no failed install to try again.'
       setInstalling(null)
+      setLog(false)
       setAgain((n) => n + 1)
+      return true
+    }
+    if (item === FOOT.INSTALL_LOG) {
+      if (!footState.installFailed) return 'There is no failed install whose log to show.'
+      if (typeof value !== 'boolean') return 'Say whether to show the log.'
+      setLog(value)
       return true
     }
     return 'That is not something here.'
@@ -950,7 +959,7 @@ export function Sessions({
   }
   if (hosted) {
     hosted.presses.current = ({ item, value, place, carried }) => {
-      if (place === 'footer') return pressFooter(item, carried)
+      if (place === 'footer') return pressFooter(item, value, carried)
       const session = view?.session ?? null
       const on = session !== null && rows.some((one) => one.id === session)
       /* Disconnect, from the chooser: off the record, then off the screen. Unconfirmed: it is kept. */
@@ -1090,7 +1099,7 @@ export function Sessions({
       {/* The installer, in a terminal of its own: the command on its first
           line, then everything it prints. Reached only by the press above. */}
       {installing && (
-        <div className="min-h-0 flex-1" data-installing>
+        <div className="min-h-0 flex-1" data-installing hidden={Boolean(installing.failed) && !log}>
           <TerminalView
             onDrawn={onDrawn}
             key={installing.n}
@@ -1270,15 +1279,19 @@ export function Sessions({
 
       {!drawsFooter && installing?.failed && !cover && here && (
         <div className="flex items-center justify-between gap-2 border-t px-2 py-1" data-install-failed>
-          <span className="text-muted-foreground min-w-0 text-[11px]">
-            The install did not finish ({installing.failed}) — run <code className="text-foreground">{here.program.install.line}</code> in a terminal, then try again.
+          <span className="text-muted-foreground min-w-0 text-[11px]" data-install-why>
+            {installing.failed}
           </span>
+          <Button size="sm" variant="ghost" className="h-6 shrink-0 px-2 text-xs" onClick={() => setLog((on) => !on)}>
+            {log ? 'Hide the log' : 'See the log'}
+          </Button>
           <Button
             size="sm"
             variant="outline"
             className="h-6 shrink-0 px-2 text-xs"
             onClick={() => {
               setInstalling(null)
+              setLog(false)
               setAgain((n) => n + 1)
             }}
           >

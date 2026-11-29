@@ -172,6 +172,15 @@ describe('bring', () => {
     expect(homeOf(read(dir), id)).toBe(placeKey(REVIEW))
   })
 
+  test('a move made while Claude Code is asked is not overwritten', async () => {
+    const dir = project()
+    const id = randomUUID()
+    const given = needs()
+    const said = await bringConversation({ project: dir, session: id, to: AT_WRITING, from: null }, { ...given, program: { ...given.program, settled: async () => (assign(dir, REVIEW, id), id) } })
+    expect(said).toMatchObject({ outcome: 'elsewhere' })
+    expect(homeOf(read(dir), id)).toBe(placeKey(REVIEW))
+  })
+
   test('a conversation whose terminal this module holds gains the place at once', async () => {
     const dir = project()
     const id = randomUUID()
@@ -397,6 +406,14 @@ describe('the door answers only the host', () => {
     expect(await d.fn(other.request, other.info)).toBeUndefined()
     const request = new Request(`http://127.0.0.1:8010${FIND_PATH}`)
     expect((await d.fn(request, { asker: 'program', url: new URL(request.url), ticket: null }))!.status).toBe(405)
+  })
+
+  test('a brief of the most characters the host sends, each spelled long in JSON, is taken', async () => {
+    const d = door(project())
+    const start = post(START_PATH, { project: d.dir, brief: '"'.repeat(32_000), place: null, title: '\u0001'.repeat(100) })
+    expect((await d.fn(start.request, start.info))!.status).not.toBe(413)
+    const most = post(START_PATH, { project: d.dir, brief: '\u0001'.repeat(32_000), place: null, title: 'A task' })
+    expect((await d.fn(most.request, most.info))!.status).not.toBe(413)
   })
 
   test('a body that is not the service’s shape is a 400', async () => {

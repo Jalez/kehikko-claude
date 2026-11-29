@@ -271,9 +271,19 @@
       {
         "kind": "text",
         "id": "install-failed",
-        "text": "The install did not finish (exit 1) — run npm i -g x in a terminal, then try again.",
+        "text": "exit 1",
         "level": "critical",
-        "tooltip": "The install did not finish (exit 1) — run npm i -g x in a terminal, then try again."
+        "tooltip": "exit 1"
+      },
+      {
+        "kind": "toggle",
+        "id": "install-log",
+        "label": "See the log",
+        "checked": false,
+        "actsOn": "install-failed",
+        "align": "end",
+        "optional": true,
+        "tooltip": "Shows what the installer printed."
       },
       {
         "kind": "run",

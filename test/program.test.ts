@@ -287,6 +287,17 @@ describe('installing', () => {
     expect(dirname(install.lands.replace('~', HOME))).toBe(PROGRAM.find({ HOME, PATH: '' }).looked[0]!)
   })
 
+  test('when it did not finish, said in a sentence with the next step, short enough to be a close reason', () => {
+    const line = PROGRAM.install({}).line
+    const said = [PROGRAM.explain('', 0, line), PROGRAM.explain('Permission denied', 1, line), PROGRAM.explain('curl: (6) Could not resolve host: claude.ai', 6, line), PROGRAM.explain('', 127, line), PROGRAM.explain('boom', 7, line)]
+    expect(said[0]).toContain('not found afterwards')
+    expect(said[1]).toContain("can't write")
+    expect(said[2]).toContain('could not be downloaded')
+    expect(said[3]).toContain('curl or bash')
+    expect(said[4]).toBe(`The installer exited with 7. See the log, or run ${line} in a terminal.`)
+    for (const one of said) expect(Buffer.byteLength(one)).toBeLessThanOrEqual(123)
+  })
+
   test('a stand-in can be named by whoever started the server, for walking the flow without a real install', () => {
     expect(PROGRAM.install({ KEHIKOT_CLAUDE_INSTALL_LINE: '/tmp/stand-in.sh' }).line).toBe('/tmp/stand-in.sh')
   })
@@ -459,6 +470,14 @@ describe('what Claude Code appends to a record', () => {
       prs: [{ number: 3411, url: 'https://github.com/Jalez/kollekti/pull/3411' }],
       next: [Y, Z],
     })
+  })
+
+  test('a record’s own title is said beside the name it was given', async () => {
+    const dir = join(HOME, 'titled')
+    const [at] = recordDirs(dir)
+    mkdirSync(at!, { recursive: true })
+    writeFileSync(join(at!, `${X}.jsonl`), [{ type: 'user', message: { content: 'hello' } }, { type: 'ai-title', aiTitle: 'Own title' }, { type: 'agent-name', agentName: 'titled · main' }].map((one) => JSON.stringify(one)).join('\n'))
+    expect((await PROGRAM.sessions(dir))[0]).toMatchObject({ label: 'titled · main', title: 'Own title' })
   })
 
   test('a name the session was given wins over the title Claude Code wrote', () => {

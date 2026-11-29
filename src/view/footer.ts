@@ -28,6 +28,7 @@ export const FOOT = {
   RESTART_FOLDERS: 'restart-folders',
   RESUME: 'resume',
   TRY_AGAIN: 'try-again',
+  INSTALL_LOG: 'install-log',
   COPY_HERE: 'copy-here',
   DISMISS_DISCONNECTED: 'dismiss-disconnected',
 } as const
@@ -71,8 +72,8 @@ export interface FooterState {
   folders?: { working: boolean } | null
   /** The session on screen has ended, and why. */
   ended: { why: string } | null
-  /** The install did not finish: why, and the line to run by hand. */
-  installFailed: { failed: string; line: string } | null
+  /** The install did not finish: why, and whether its log is on screen. */
+  installFailed: { failed: string; log: boolean } | null
 }
 
 /** One line of text, cut to fit with an ellipsis. */
@@ -202,8 +203,9 @@ export function footerItems(state: FooterState): FooterItemInput[] {
     items.push({ kind: 'run', id: FOOT.RESUME, label: 'Resume', icon: 'play', align: 'end' })
   }
   if (state.installFailed) {
-    const words = `The install did not finish (${state.installFailed.failed}) — run ${state.installFailed.line} in a terminal, then try again.`
+    const words = state.installFailed.failed || 'The install did not finish.'
     items.push({ kind: 'text', id: 'install-failed', text: said(words), level: 'critical', tooltip: tip(words) })
+    items.push({ kind: 'toggle', id: FOOT.INSTALL_LOG, label: 'See the log', checked: state.installFailed.log, actsOn: 'install-failed', align: 'end', optional: true, tooltip: 'Shows what the installer printed.' })
     items.push({ kind: 'run', id: FOOT.TRY_AGAIN, label: 'Try again', icon: 'refresh', align: 'end' })
   }
   if (state.disconnected) {

@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { answer } from '../doors.ts'
-import { RESUME_LINE, Runs, TICKET, headless, type Pty, type Run, type Viewer } from '../live.ts'
+import { RESUME_LINE, Runs, TICKET, headless, placeName, type Pty, type Run, type Viewer } from '../live.ts'
 import { PROGRAM, recordDirs, type Active, type Backgrounded, type Program, type Recorded } from '../program.ts'
-import { born, markSession, readPlaces, readSettings, writeSettings, type NamedPlace } from '../record.ts'
+import { born, markSession, note, readPlaces, readSettings, writeSettings, type NamedPlace } from '../record.ts'
 import { skillDeclarations } from '../skills.ts'
 import { placeKey } from '../place.ts'
 import { resumeToggle, statusLineToggle } from '../src/view/conversations.ts'
@@ -478,6 +478,15 @@ describe('background work cut off or failed: a "needs you" line in the Inbox', (
     expect(row!.detail).toContain('Background agent "Claude: Inbox alert for interrupted work"')
     /* Attention is first in the list. */
     expect(one.runs.activity(dir)[0]!.id).toBe(`cut-off:${A}`)
+  })
+
+  test('a conversation with only the name it was given is called by its own title', async () => {
+    const { m, dir } = setUp([typed(now - 120_000), JSON.stringify({ type: 'ai-title', aiTitle: 'Own title' }), notified(now - 60_000, 'stopped', SHELL_CUT)])
+    note(dir, A, { label: placeName(dir, HERE) })
+    const one = m.module()
+    one.runs.know(dir)
+    await one.runs.recovered(dir)
+    expect(one.runs.activity(dir).find((item) => item.id === `cut-off:${A}`)?.label).toStartWith('Own title: ')
   })
 
   test('a failed command (exit 1) is said; a success is not', async () => {

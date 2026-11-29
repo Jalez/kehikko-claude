@@ -257,6 +257,8 @@ export interface Recorded {
    * said. One line, cut short; `''` when nothing readable was found.
    */
   label: string
+  /** The title Claude Code wrote for it, when it has one: what it is called when its name is only its place's (`placeName`). */
+  title?: string
   /** The first thing the person said, one line, cut short. */
   firstPrompt?: string
   /** The last thing the person said, as Claude Code itself noted it. */
@@ -320,6 +322,8 @@ export interface Program {
    */
   sessions(projectPath: string, also?: readonly string[]): Promise<Recorded[]>
   install(env?: NodeJS.ProcessEnv): Install
+  /** What to tell the person when the installer ended without a binary: plain words and the next step. */
+  explain(output: string, exitCode: number, ran: string): string
   /** The environment a session is started in. */
   environment(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv
   /**
@@ -785,6 +789,7 @@ async function recorded(id: string, file: string): Promise<Recorded | null> {
     return {
       id,
       label: tail.name || tail.title || first,
+      ...(tail.title ? { title: tail.title } : {}),
       firstPrompt: first,
       lastPrompt: tail.lastPrompt,
       prs: tail.prs,
@@ -988,6 +993,33 @@ const INSTALL: Install = {
 function install(env: NodeJS.ProcessEnv = process.env): Install {
   const line = env.KEHIKOT_CLAUDE_INSTALL_LINE
   return line ? { ...INSTALL, line } : INSTALL
+}
+
+/* eslint-disable-next-line no-control-regex */
+const ESCAPES = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g
+
+/** Terminal output as plain text. */
+export function plain(output: string): string {
+  return output.replace(ESCAPES, '').replace(/\r/g, '')
+}
+
+/** Whether the installer failed for lack of permission to write where it was asked to. */
+export function deniedWrite(output: string): boolean {
+  return /\bEACCES\b|permission denied/i.test(plain(output))
+}
+
+/**
+ * What the person is told when the installer ended and no binary was found: plain words and the
+ * next step, never a stack, and short enough to be a close reason (`sayable`). The whole output
+ * stays in the terminal ("See the log").
+ */
+function explain(output: string, exitCode: number, ran: string): string {
+  const text = plain(output)
+  if (exitCode === 0) return 'The installer finished, but claude was not found afterwards. See the log.'
+  if (deniedWrite(text)) return "The installer can't write where it was asked to. Check that ~/.local and ~/.claude are yours, then try again."
+  if (exitCode === 127 || /(curl|bash): (command )?not found/i.test(text)) return `curl or bash was not found. Install Claude Code another way: ${INSTALL.source}`
+  if (/could not resolve host|failed to connect|timed out/i.test(text)) return 'The installer could not be downloaded. Check the connection, then try again.'
+  return `The installer exited with ${exitCode}. See the log, or run ${ran} in a terminal.`
 }
 
 /**
@@ -1277,6 +1309,7 @@ export const PROGRAM: Program = {
   settled,
   sessions,
   install,
+  explain,
   environment,
   reports,
   statusLine,

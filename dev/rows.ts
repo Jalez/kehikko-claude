@@ -40,7 +40,7 @@ export const rows = [
   {
     name: 'nothing connected, the program missing',
     header: [],
-    footer: footerItems({ ...quiet, installFailed: { failed: 'exit 1', line: 'npm i -g x' } }),
+    footer: footerItems({ ...quiet, installFailed: { failed: 'exit 1', log: false } }),
     state: true,
   },
 ]
