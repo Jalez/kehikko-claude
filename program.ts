@@ -344,6 +344,8 @@ export interface Program {
   settingsArgs?(settings: Record<string, unknown>): string[]
   /** What an event the program reported says about the session, or null for one that says nothing. */
   signal(event: string): State | null
+  /** Enter right after a backslash is a new line of the prompt and sends nothing. Absent: it sends. */
+  escapedEnter?: true
   /**
    * Every session the program is running now, in any folder, in any process
    * — this module's own among them. Asked afresh every time: a session can
@@ -1314,6 +1316,8 @@ export const PROGRAM: Program = {
   reports,
   statusLine,
   settingsArgs: (settings) => (Object.keys(settings).length ? [TELLS, JSON.stringify(settings)] : []),
+  /* 2.1.332's own hint: "backslash (\\) then enter for newline". */
+  escapedEnter: true,
   signal: (event) => (Object.hasOwn(SIGNALS, event) ? SIGNALS[event]! : null),
   active,
   /* The handle and nothing else, and only one `readActive` let through. No

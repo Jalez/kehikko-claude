@@ -611,7 +611,8 @@ not say it again, and `read_messages` keeps it as history.
 - **Working**: typed at once — Claude Code takes a line typed during a turn as its next prompt.
 - **Waiting for an answer on screen, or with something typed and unsent**: never typed into; it waits.
 - **Put away** (quiet 30 minutes) **or not open since a restart**, a conversation of this module's
-  with a place, used in the last day: resumed in the background with the messages as its first
+  with a place, used in the last day (asking you something, however long ago: then by your own answer
+  to it and nothing else): resumed in the background with the messages as its first
   prompt (or, when its background process still runs, opened with no viewer and typed in at its
   prompt). At most one resume per conversation per 10 minutes and 3 conversations per 10 minutes.
   Never one open in another process, or in the background where this module did not start it.
