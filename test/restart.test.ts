@@ -7,7 +7,8 @@ import { join } from 'node:path'
 import { answer } from '../doors.ts'
 import { RESUME_LINE, Runs, TICKET, headless, placeName, type Pty, type Run, type Viewer } from '../live.ts'
 import { PROGRAM, recordDirs, type Active, type Backgrounded, type Program, type Recorded } from '../program.ts'
-import { born, markSession, note, readPlaces, readSettings, writeSettings, type NamedPlace } from '../record.ts'
+import { born, markSession, note, readPlaces, readSettings, tokenFor, writeSettings, type NamedPlace } from '../record.ts'
+import { freshToken } from '../doorConfig.ts'
 import { skillDeclarations } from '../skills.ts'
 import { placeKey } from '../place.ts'
 import { resumeToggle, statusLineToggle } from '../src/view/conversations.ts'
@@ -521,6 +522,58 @@ describe('background work cut off or failed: a "needs you" line in the Inbox', (
     const second = again.runs.activity(dir).find((item) => item.id === `cut-off:${A}`)!
     expect(second).toEqual(first)
     expect(entryOf(dir, A)?.cutOff?.open.length).toBe(1)
+  })
+
+  /** The conversation asked the person something a minute ago, and is not running here. */
+  const asking = (dir: string) => markSession(dir, A, (entry) => ((entry.decision = { at: now - 60_000, text: 'Merge now?', choices: [] }), true))
+
+  test('an answer typed anywhere withdraws the conversation’s question, for good; Kehikot’s own line does not', async () => {
+    const { m, dir, file } = setUp([typed(now - 120_000), said(now - 110_000, 'end_turn')])
+    asking(dir)
+    const one = m.module()
+    one.runs.know(dir)
+    await one.runs.recovered(dir)
+    const shown = (runs = one.runs) => runs.activity(dir).some((item) => item.id === `${A}:decision`)
+    expect(shown()).toBe(true)
+    appendFileSync(file, `${typed(now - 30_000, '⟦Queue · report #1⟧ passed')}\n`)
+    await one.runs.readCutOffs(dir, true)
+    expect(shown()).toBe(true)
+    appendFileSync(file, `${typed(now - 20_000)}\n`)
+    await one.runs.readCutOffs(dir, true)
+    expect(shown()).toBe(false)
+    expect(entryOf(dir, A)?.decision).toBeUndefined()
+    /* Answered while this module was down, with nothing else in its transcript to read it for. */
+    asking(dir)
+    markSession(dir, A, (entry) => ((entry.cutOff = { through: Date.now() + 60_000, open: [] }), true))
+    const again = m.module()
+    again.runs.know(dir)
+    await again.runs.recovered(dir)
+    expect(shown(again.runs)).toBe(false)
+    await again.runs.readCutOffs(dir, true)
+    expect(entryOf(dir, A)?.decision).toBeUndefined()
+  })
+
+  test('a put-away conversation woken in the background: with the person’s answer its question goes, with another’s message it stays', async () => {
+    const { m, dir } = setUp([typed(now - 120_000), said(now - 110_000, 'end_turn')])
+    asking(dir)
+    tokenFor(dir, A, freshToken)
+    const one = m.module()
+    one.runs.know(dir)
+    await one.runs.recovered(dir)
+    one.runs.deliverySessions()
+    expect(await one.runs.resumeFor(A, '⟦Queue · report #1⟧ passed')).toBe(true)
+    expect(one.runs.sessions()[0]!.lined).toBe(true)
+    expect(entryOf(dir, A)?.decision).toBeDefined()
+    const other = setUp([typed(now - 120_000), said(now - 110_000, 'end_turn')])
+    asking(other.dir)
+    tokenFor(other.dir, A, freshToken)
+    const two = other.m.module()
+    two.runs.know(other.dir)
+    await two.runs.recovered(other.dir)
+    two.runs.deliverySessions()
+    expect(await two.runs.resumeFor(A, '⟦Your person via Kehikot · reply⟧ yes')).toBe(true)
+    expect(two.runs.sessions()[0]!.lined).toBe(true)
+    expect(entryOf(other.dir, A)?.decision).toBeUndefined()
   })
 
   test('it goes when the person moves the conversation on, and only a NEW one brings it back', async () => {
