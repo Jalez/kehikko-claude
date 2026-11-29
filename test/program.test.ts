@@ -472,6 +472,14 @@ describe('what Claude Code appends to a record', () => {
     })
   })
 
+  test('a record’s own title is said beside the name it was given', async () => {
+    const dir = join(HOME, 'titled')
+    const [at] = recordDirs(dir)
+    mkdirSync(at!, { recursive: true })
+    writeFileSync(join(at!, `${X}.jsonl`), [{ type: 'user', message: { content: 'hello' } }, { type: 'ai-title', aiTitle: 'Own title' }, { type: 'agent-name', agentName: 'titled · main' }].map((one) => JSON.stringify(one)).join('\n'))
+    expect((await PROGRAM.sessions(dir))[0]).toMatchObject({ label: 'titled · main', title: 'Own title' })
+  })
+
   test('a name the session was given wins over the title Claude Code wrote', () => {
     const tail = tailOf([{ type: 'ai-title', aiTitle: 'a title' }, { type: 'agent-name', agentName: 'MAKE MINUTES CUSTOM' }].map((one) => JSON.stringify(one)).join('\n'))
     expect(tail.name).toBe('MAKE MINUTES CUSTOM')

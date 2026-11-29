@@ -77,6 +77,20 @@ describe('the doors', () => {
 describe('what a place holds', () => {
   const runs = new Runs({ spawn: () => { throw new Error('nothing is started by reading') }, screen: headless })
 
+  test('reading it learns the titles the Inbox calls conversations by', async () => {
+    const id = '99999999-9999-4999-8999-999999999990'
+    recorded(id, 'hello')
+    const [dir] = recordDirs(project)
+    const file = join(dir!, `${id}.jsonl`)
+    writeFileSync(file, `${JSON.stringify({ type: 'user', message: { content: 'hello' } })}\n${JSON.stringify({ type: 'ai-title', aiTitle: 'Own title' })}\n`)
+    const learned: string[][] = []
+    const reading = new Runs({ spawn: () => { throw new Error('nothing is started by reading') }, screen: headless })
+    reading.learnTitle = (...one) => void learned.push(one)
+    await listing(project, placeKey(METHODS), reading)
+    rmSync(file)
+    expect(learned).toContainEqual([id, 'Own title'])
+  })
+
   test('its own sessions, the project’s others, and whether the program is there', async () => {
     recorded(A, 'tighten the methods section')
     recorded(B, 'draft the results')

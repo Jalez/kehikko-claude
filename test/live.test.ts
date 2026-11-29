@@ -2081,6 +2081,7 @@ describe('a conversation carried on under another id', () => {
 })
 
 describe('what the Inbox calls a conversation that has only the name it was given', () => {
+  const C = '33333333-3333-4333-8333-333333333333'
   async function named() {
     const dir = project()
     const w = world({ ...TOLD, names: true })
@@ -2127,6 +2128,59 @@ describe('what the Inbox calls a conversation that has only the name it was give
     read.value.sessions[A]!.cutOff = { through: 1, open: [{ at: 1, kind: 'ended', summary: 'x', tasks: 1 }] }
     expect(recordRows(read.value, dir, 2)[0]!.label).toStartWith('Claude session: ')
     expect(recordRows(read.value, dir, 2, new Map([[A, 'Tighten it']]))[0]!.label).toStartWith('Tighten it: ')
+  })
+
+  test('nor in the notice, with nobody looking', async () => {
+    const { w, name, given, hear } = await named()
+    const feed = follower()
+    w.runs.subscribe(feed.one)
+    hear('UserPromptSubmit')
+    hear('Stop')
+    expect(feed.got.at(-1)).toMatchObject({ state: 'finished', label: 'Claude session' })
+    await settle()
+    name(given, 'Tighten the methods')
+    await w.runs.settle(w.runs.find(B)!)
+    hear('UserPromptSubmit')
+    hear('Stop')
+    expect(feed.got.at(-1)).toMatchObject({ state: 'finished', label: 'Tighten the methods' })
+  })
+
+  test('nor of a conversation placed after it started, or moved to in the same terminal', async () => {
+    const { dir, w, run } = await named()
+    assign(dir, HERE, A, { label: placeName(dir, HERE) })
+    const token = tokenFor(dir, A, freshToken)!
+    const adopted = () => w.runs.activity(dir).find((one) => one.id === A)?.label
+    w.runs.tellAdopted(token, 'needs-decision', '')
+    w.runs.tellAdopted(token, 'done', '')
+    expect(adopted()).toBe('Claude session')
+    w.runs.learnTitle(A, 'Own title')
+    w.runs.tellAdopted(token, 'done', '')
+    expect(adopted()).toBe('Own title')
+    w.records(dir, C, placeName(dir, NAMED), [], 'After the move')
+    await (w.runs as unknown as { moveTo(run: Run, now: string): Promise<void> }).moveTo(run, C)
+    w.runs.heard(B, secretOf(w.ptys[0]!), 'UserPromptSubmit', null, null, {})
+    expect(w.runs.activity(dir).find((one) => one.id === C)?.label).toBe('After the move')
+  })
+
+  test('nor of a background session nobody has a view of: its title, from its record', async () => {
+    const dir = project()
+    const w = world()
+    const given = placeName(dir, HERE)
+    const listed = (state: string, session: string, name: string): Active => readActive({ pid: session === A ? 4001 : 4002, id: session.slice(0, 8), cwd: dir, kind: 'background', startedAt: 900_000, sessionId: session, name, status: 'idle', state })!
+    w.records(dir, A, given, [], 'Tighten the methods')
+    w.records(dir, C, given)
+    attach(dir, HERE, A)
+    attach(dir, NAMED, C)
+    w.elsewhere.push(listed('working', A, given), listed('working', C, given))
+    w.runs.know(dir)
+    await w.runs.watch()
+    const labels = () => Object.fromEntries(w.runs.activity(dir).map((one) => [one.id, one.label]))
+    expect(labels()).toEqual({ [A]: 'Tighten the methods', [C]: 'Claude session' })
+    const feed = follower()
+    w.runs.subscribe(feed.one)
+    w.elsewhere.splice(0, 2, listed('done', A, given), listed('done', C, given))
+    await w.runs.watch()
+    expect(Object.fromEntries(feed.got.map((one) => [one.session, one.label]))).toEqual({ [A]: 'Tighten the methods', [C]: 'Claude session' })
   })
 
   test('a place name is told by its start: the project’s folder, alone or before the rest', () => {
