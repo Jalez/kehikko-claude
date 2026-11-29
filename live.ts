@@ -19,14 +19,14 @@ import { isKehikkoKey, kehikkoOf, placeKey, sortedParts, type Kehikko } from './
 import { readSpace, type SpaceStep } from './spaces.ts'
 import { PERSON_FRAME, cutOffs, cutOffWords, lastPrompt, midTurn, type CutOff } from './cutoff.ts'
 import { PROGRAM, headOf, home, recordFile, sessionName, type Active, type ActiveStatus, type Able, type Program, type Running, type State } from './program.ts'
-import { PLACE_TOKEN, assign, attach, born, byToken, follow, homeOf, isDetached, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readSettings, recordedIds, sighted, stayDetached, tokenFor, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
+import { PLACE_TOKEN, assign, attach, born, byToken, follow, homeOf, isDetached, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedIds, sighted, stayDetached, tokenFor, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
 import { readKeptGuards, writeKeptGuards } from './restarted.ts'
 import { repair as repairHook } from './hook.ts'
 import { heldSkills, removePlugin, sessionPlugin, statusScriptIn, sweepKits, writeComposer, writeOwnStatusLine, writeUnguarded } from './skills.ts'
 import { WorkQueueLookup, askedProviders, type FindProviders } from './workQueue.ts'
 import { answersAt, claimable, configDirOf, freshToken, handedDoors, hostDoors, hostPlace, keptDirOf, keptDoors, keptPlace, keptProblems, legacyKeptDirOf, onStartingHost, removeConfig, sweepKept, writeConfig, withOwnDoor, writeKeptConfig, writeKeptOwner, writeKeptPlace, type DoorsAsked, type HostPlace, type SessionDoor } from './doorConfig.ts'
 import { readPlaceKey } from './place.ts'
-import { extraFolders, folderFlags, sameFolders } from './folders.ts'
+import { extraFolders, folderFlags, refusedLine, sameFolders } from './folders.ts'
 import { AGENT_ID, AGENT_TYPE, FOUND_MOST, isResearch, subagentMeta, type Found, type Told } from './research.ts'
 import { context, guard, toldWords, unguardedHook, type GuardAnswer, type HookAnswer, type Said, type Started } from './context.ts'
 import type { PlacedGuard } from 'kehikot-module-protocol'
@@ -715,6 +715,8 @@ export interface Run {
    * the session restarts" compares against. Absent for a run started with none.
    */
   folders?: string[]
+  /** Why folders on the project's list were not given to it when it was started (folders.ts `refusedFolders`). */
+  refused?: string[]
   /** Its `--mcp-config` file, removed when the process ends. */
   config: string | null
   /** The plugin folder it was given with `--plugin-dir`, removed when the process ends. */
@@ -3080,6 +3082,8 @@ export class Runs {
         woken = { token, doors: keptDoors(kept), folders: entry?.folders ?? [] }
       }
     }
+    /* Started now, and not one that is running already: it was given its folders when it was started. */
+    const refused = joined ? [] : readRefusedFolders(projectPath)
     let lined = false
     if (!joined && !copyOf && !unchecked && able.backgrounds && able.lists) {
       const woke = await this.launch(found.file, able, projectPath, asked.projectId ?? projectIdAt(projectPath), settled, asked.place, asked.line)
@@ -3225,6 +3229,7 @@ export class Runs {
       token: woken?.token ?? token,
       doors: woken?.doors ?? doors,
       ...((woken?.folders ?? folders).length ? { folders: woken?.folders ?? folders } : {}),
+      ...(refused.length ? { refused } : {}),
       config,
       plugin,
       owned,
@@ -3256,6 +3261,10 @@ export class Runs {
       this.log(`claude: ${settled} was resumed without asking whether it is running elsewhere — ${unchecked === 'too-old' ? 'this copy has no `agents --json` or no `attach`' : 'the asking failed'}`)
       /* Said where the person is looking, before anything the program prints. */
       run.screen.write(uncheckedLine(this.program.name, unchecked))
+    }
+    if (refused.length) {
+      this.log(`claude: ${settled ?? id} was started without folders on its project's list — ${refused.join(' ')}`)
+      run.screen.write(refusedLine(refused))
     }
     if (settled) this.remember(run, asked.place)
     this.follow(run)
@@ -3413,6 +3422,7 @@ export class Runs {
       ...(run.joined && !run.owned ? { background: elsewhereOf(run.joined) } : {}),
       ...(run.copyOf ? { copyOf: elsewhereOf(run.copyOf) } : {}),
       ...(run.unchecked ? { unchecked: run.unchecked } : {}),
+      ...(run.refused ? { refused: run.refused } : {}),
       /* The project's folder was renamed while it ran: the program still has the old one. */
       ...(run.what === 'session' && movedWord(run).moved ? movedWord(run) : {}),
       /* The person changed the project's other folders since it started: they apply when it restarts. */
