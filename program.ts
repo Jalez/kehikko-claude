@@ -257,6 +257,8 @@ export interface Recorded {
    * said. One line, cut short; `''` when nothing readable was found.
    */
   label: string
+  /** The title Claude Code wrote for it, when it has one: what it is called when its name is only its place's (`placeName`). */
+  title?: string
   /** The first thing the person said, one line, cut short. */
   firstPrompt?: string
   /** The last thing the person said, as Claude Code itself noted it. */
@@ -787,6 +789,7 @@ async function recorded(id: string, file: string): Promise<Recorded | null> {
     return {
       id,
       label: tail.name || tail.title || first,
+      ...(tail.title ? { title: tail.title } : {}),
       firstPrompt: first,
       lastPrompt: tail.lastPrompt,
       prs: tail.prs,

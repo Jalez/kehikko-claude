@@ -18,7 +18,7 @@ import { limitsNow, mergeLimits, readLimits, type Limits } from './usage.ts'
 import { isKehikkoKey, kehikkoOf, placeKey, sortedParts, type Kehikko } from './place.ts'
 import { readSpace, type SpaceStep } from './spaces.ts'
 import { PERSON_FRAME, cutOffs, cutOffWords, lastPrompt, midTurn, type CutOff } from './cutoff.ts'
-import { PROGRAM, headOf, home, recordFile, sessionName, type Active, type ActiveStatus, type Able, type Program, type Running, type State } from './program.ts'
+import { PROGRAM, headOf, home, recordFile, sessionName, tailOf, type Active, type ActiveStatus, type Able, type Program, type Running, type State } from './program.ts'
 import { PLACE_TOKEN, assign, attach, born, byToken, follow, homeOf, isDetached, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedIds, sighted, stayDetached, tokenFor, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
 import { readKeptGuards, writeKeptGuards } from './restarted.ts'
 import { repair as repairHook } from './hook.ts'
@@ -367,6 +367,24 @@ export function placeName(projectPath: string, place: NamedPlace | null): string
   if (!place) return sessionName([basename(projectPath)])
   const parts = place.parts.map((id, at) => place.partNames?.[at] || id)
   return sessionName([basename(projectPath), place.epic, parts.join(' + '), place.kehikkoName])
+}
+
+/**
+ * Whether a label is the name this module gave (`placeName`): the project's folder, alone or before the
+ * rest of a place. By its start, not by the place as it is now: a kehikko renamed or a conversation moved
+ * since keeps the name it was started under.
+ */
+export function isPlaceName(label: string, projectPath: string): boolean {
+  const folder = sessionName([basename(projectPath || '')])
+  return folder !== '' && (label === folder || label.startsWith(`${folder} · `))
+}
+
+/**
+ * What the Inbox calls a conversation. Kehikot says the project and the place beside every line, so a
+ * name that is only those says nothing: its own title instead, or none.
+ */
+export function inboxLabel(label: string, projectPath: string, title = ''): string {
+  return isPlaceName(label, projectPath) ? title : label
 }
 
 /**
@@ -927,7 +945,7 @@ const clip = (text: string, most: number): string => (text.length <= most ? text
  * the protocol refuses a long one; a place with more than 16 parts leaves them out and
  * keeps the epic and the kehikko.
  */
-export function activityRows(runs: Iterable<Run>, project: string | null = null, unviewed: Iterable<Unviewed> = [], more: Iterable<ActivityRow> = []): ActivityRow[] {
+export function activityRows(runs: Iterable<Run>, project: string | null = null, unviewed: Iterable<Unviewed> = [], more: Iterable<ActivityRow> = [], titles: ReadonlyMap<string, string> = new Map()): ActivityRow[] {
   const rows: ActivityRow[] = []
   for (const run of runs) {
     if (run.what !== 'session' || run.ended) continue
@@ -1000,7 +1018,7 @@ export function activityRows(runs: Iterable<Run>, project: string | null = null,
     rows.push({
       id: run.settled ?? run.id,
       state,
-      label: clip((end?.label ?? run.label).replace(/\s+/g, ' ').trim() || 'Claude session', ACTIVITY_LABEL),
+      label: clip((end?.label ?? inboxLabel(run.label, run.projectPath, titles.get(run.settled ?? run.id))).replace(/\s+/g, ' ').trim() || 'Claude session', ACTIVITY_LABEL),
       ...(Object.keys(place).length > 0 ? { place } : {}),
       since: run.stateSince,
       detail: clip(detail, ACTIVITY_DETAIL),
@@ -1028,7 +1046,7 @@ export function activityRows(runs: Iterable<Run>, project: string | null = null,
     rows.push({
       id: one.session,
       state: ACTIVITY_STATE[one.state],
-      label: clip(one.label.replace(/\s+/g, ' ').trim() || 'Claude session', ACTIVITY_LABEL),
+      label: clip(inboxLabel(one.label, one.projectPath, titles.get(one.session)).replace(/\s+/g, ' ').trim() || 'Claude session', ACTIVITY_LABEL),
       ...(Object.keys(place).length > 0 ? { place } : {}),
       since: one.since,
       detail: clip(one.state === 'needs-you' ? 'waiting for you: a permission or an answer' : one.state === 'finished' ? 'turn ended' : 'working', ACTIVITY_DETAIL),
@@ -1113,14 +1131,14 @@ function rowPlace(entry: PlaceEntry | null): ActivityRow['place'] | undefined {
  *    and was woken in the background and told so — until the person has it on screen, types in
  *    it, or a day.
  */
-export function recordRows(places: Places, projectPath: string, now: number): ActivityRow[] {
+export function recordRows(places: Places, projectPath: string, now: number, titles: ReadonlyMap<string, string> = new Map()): ActivityRow[] {
   const rows: ActivityRow[] = []
   for (const [id, entry] of Object.entries(places.sessions)) {
     if (entry.ignored) continue
     const at = placeEntryFor(places, id)
     if (!at) continue
     const place = rowPlace(at)
-    const title = entry.label.replace(/\s+/g, ' ').trim() || 'Claude session'
+    const title = inboxLabel(entry.label, projectPath, titles.get(id)).replace(/\s+/g, ' ').trim() || 'Claude session'
     const open = entry.cutOff?.open ?? []
     if (open.length > 0) {
       const { said, detail } = cutOffWords(open)
@@ -1609,6 +1627,7 @@ export class Runs {
           const tail = await tailOfFile(file, CUTOFF_TAIL)
           fresh = cutOffs(tail).filter((one) => one.at > since)
           this.heardPrompt(id, lastPrompt(tail))
+          this.learnTitle(id, tailOf(tail).title)
         }
       }
       const open: CutOff[] = [...owed, ...fresh].slice(-8)
@@ -1675,7 +1694,7 @@ export class Runs {
   /** The Inbox lines of a project's record, read again; said where they changed. */
   private recount(projectPath: string): void {
     const read = readPlaces(projectPath)
-    this.extras.set(projectPath, read.ok ? recordRows(read.value, projectPath, this.now()) : [])
+    this.extras.set(projectPath, read.ok ? recordRows(read.value, projectPath, this.now(), this.ownTitles) : [])
     this.changed()
   }
 
@@ -1988,6 +2007,7 @@ export class Runs {
     const kept = this.heads.get(projectPath)
     if (kept?.stamp === stamp) return kept
     const held = new Map((await this.program.sessions(projectPath, ids)).map((one) => [one.id, one]))
+    for (const one of held.values()) if (one.title) this.learnTitle(one.id, one.title)
     const heads = new Map(ids.map((id) => [id, headOf(id, held, live)]))
     /* The conversations whose record holds something said in them: they have had a turn (`Unviewed`). */
     const said = new Set([...held.values()].filter((one) => one.label || one.firstPrompt || one.lastPrompt).map((one) => one.id))
@@ -2012,7 +2032,7 @@ export class Runs {
       seq: this.noticed,
       session: one.session,
       state: one.state,
-      label: one.label,
+      label: inboxLabel(one.label, one.projectPath, this.ownTitles.get(one.session)) || (one.label ? 'Claude session' : ''),
       projectPath: one.projectPath,
       epic: at.epic,
       parts: at.parts.map((id, index) => at.partNames?.[index] || id),
@@ -3004,6 +3024,7 @@ export class Runs {
     if (run.joined) run.joined = { ...run.joined, session: now }
     this.log(`claude: the process behind ${run.id} is now on ${now} (${continued ? 'carried on from' : 'switched from'} ${was}) — recorded as its place's session`)
     const known = (await this.program.sessions(run.projectPath, [now])).find((one) => one.id === now)
+    if (known?.title) this.learnTitle(known.id, known.title)
     /* A new conversation is called what it is called, which may be nothing yet: never the old one's name. */
     run.label = known?.label || (continued ? run.label : '')
     /* Carried on: the old id is the same conversation a step behind, and is replaced wherever it is. */
@@ -3338,6 +3359,17 @@ export class Runs {
     })
   }
 
+  /** The titles conversations have of their own, beside the name they were given: for the Inbox (`inboxLabel`), the newest few thousand. */
+  private readonly ownTitles = new Map<string, string>()
+
+  learnTitle(id: string, title: string): void {
+    if (!title || this.ownTitles.get(id) === title) return
+    this.ownTitles.delete(id)
+    this.ownTitles.set(id, title)
+    while (this.ownTitles.size > 4096) this.ownTitles.delete(this.ownTitles.keys().next().value!)
+    this.changed()
+  }
+
   /** Ask the program whether this session exists yet, and what it is called; record what it says. */
   async settle(run: Run): Promise<void> {
     if (run.what !== 'session') return
@@ -3349,6 +3381,7 @@ export class Runs {
     run.asked += 1
     const known = (await this.program.sessions(run.projectPath, [run.settled])).find((one) => one.id === run.settled)
     const label = known?.label ?? ''
+    if (known?.title) this.learnTitle(known.id, known.title)
     if (run.place) {
       /* Started here: it belongs here from its first moment, with its token. Said in the log as the
          hook says it (`autoFile`), so whichever of the two files it, the log shows it was filed. */
@@ -3540,7 +3573,7 @@ export class Runs {
       this.toldAdopted.set(key, {
         id: key,
         state: end.state,
-        label: clip((end.label ?? entry?.label ?? '').replace(/\s+/g, ' ').trim() || 'Claude session', ACTIVITY_LABEL),
+        label: clip((end.label ?? inboxLabel(entry?.label ?? '', projectPath, this.ownTitles.get(hit.id))).replace(/\s+/g, ' ').trim() || 'Claude session', ACTIVITY_LABEL),
         ...(Object.keys(place).length > 0 ? { place } : {}),
         since: this.now(),
         detail: clip(end.detail, ACTIVITY_DETAIL),
@@ -3760,6 +3793,8 @@ export class Runs {
     if (run.looking.size > 0) this.keepLooked(run)
     this.tell(run)
     void this.meter(run)
+    /* Called only by its place still: its program may have written its title since. */
+    if (run.settled && isPlaceName(run.label, run.projectPath) && !this.ownTitles.has(run.settled)) void this.settle(run).catch(() => {})
     if (state !== 'needs-you' && state !== 'finished') return
     /* A turn that ended needing the person (protocol 2.55.0: a decision, a refusal, a stall) is told in
        the words of how it ended, and drawn as needing them (`noticeLine`). */
@@ -3784,7 +3819,7 @@ export class Runs {
       seq: this.noticed,
       session: run.settled ?? run.id,
       state,
-      label: run.label,
+      label: inboxLabel(run.label, run.projectPath, this.ownTitles.get(run.settled ?? run.id)) || (run.label ? 'Claude session' : ''),
       projectPath: run.projectPath,
       epic: at?.epic ?? null,
       parts: (at?.parts ?? []).map((id, index) => at?.partNames?.[index] || id),
@@ -3825,7 +3860,7 @@ export class Runs {
   activity(project: string | null = null): ActivityRow[] {
     /* The sessions, and nothing about conversations that belong to no kehikko: that is said on the
        page of the kehikko that has none, not in the Inbox. A host closes an item absent from the list. */
-    return activityRows(this.runs.values(), project, this.unviewed.values(), [...this.extras.values()].flat().concat([...this.toldAdopted.values()]))
+    return activityRows(this.runs.values(), project, this.unviewed.values(), [...this.extras.values()].flat().concat([...this.toldAdopted.values()]), this.ownTitles)
       .filter((row) => !this.outlived(row))
       .slice(0, ACTIVITY_ITEMS)
   }

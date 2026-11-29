@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { listing, runOf, type Listing } from '../doors.ts'
-import { CLOSED, Runs, activityRows, keptProjects, sameProject, TELL_ENV, TICKET, fenced, headless, opening, quoted, readPlace, sayable, tellLine, type Follower, type RunsOptions, type Notice, type Opening, type Pty, type Run, type Stated, type Viewer } from '../live.ts'
+import { CLOSED, Runs, activityRows, inboxLabel, keptProjects, placeName, recordRows, sameProject, TELL_ENV, TICKET, fenced, headless, opening, quoted, readPlace, sayable, tellLine, type Follower, type RunsOptions, type Notice, type Opening, type Pty, type Run, type Stated, type Viewer } from '../live.ts'
 import { placeKey } from '../place.ts'
 import { RESEARCH_LINE, SELF as CONTEXT_SELF, unguardedHook, type GuardAnswer } from '../context.ts'
 import { WORK_QUEUE_FRESH_MS } from '../workQueue.ts'
@@ -269,7 +269,7 @@ function world(options: { found?: string | null; able?: boolean; tells?: boolean
     asked,
     failing,
     /** The program writes its record: from here on the session exists. */
-    records: (projectPath: string, id: string, label = '', next: string[] = []) => held.set(projectPath, [...(held.get(projectPath) ?? []).filter((one) => one.id !== id), { id, label, lastActive: clock, next }]),
+    records: (projectPath: string, id: string, label = '', next: string[] = [], title = '') => held.set(projectPath, [...(held.get(projectPath) ?? []).filter((one) => one.id !== id), { id, label, lastActive: clock, next, ...(title ? { title } : {}) }]),
     later: (ms: number) => {
       clock += ms
     },
@@ -2077,6 +2077,63 @@ describe('a conversation carried on under another id', () => {
     await w.runs.open(ask(dir, null, { ...HERE, partNames: ['Methods'] }), new Watcher())
     await settle()
     expect(w.ptys[0]!.args).toEqual(['--session-id', B, '--name', `${dir.split('/').at(-1)} · thesis · Methods · writing`])
+  })
+})
+
+describe('what the Inbox calls a conversation that has only the name it was given', () => {
+  async function named() {
+    const dir = project()
+    const w = world({ ...TOLD, names: true })
+    const viewer = new Watcher()
+    const run = (await w.runs.open(ask(dir, null, NAMED), viewer)) as Run
+    await settle()
+    const given = placeName(dir, NAMED)
+    const name = (label: string, title = '') => w.records(dir, B, label, [], title)
+    name(given)
+    await w.runs.settle(run)
+    w.runs.look(run, viewer, false)
+    const hear = (event: string) => w.runs.heard(B, secretOf(w.ptys[0]!), event, null, null, {})
+    return { dir, w, run, given, name, hear, label: () => w.runs.activity(dir).find((one) => one.id === B)?.label }
+  }
+
+  test('is not its place, which Kehikot says beside the line; its own title once Claude Code wrote one', async () => {
+    const { w, run, given, name, hear, label } = await named()
+    expect(given).toContain(' · thesis')
+    /* The name itself is as it was: on its command line, in its record and as its label. */
+    expect(w.ptys[0]!.args).toContain(given)
+    expect(run.label).toBe(given)
+    hear('UserPromptSubmit')
+    expect(label()).toBe('Claude session')
+    name(given, 'Tighten the methods')
+    hear('Stop')
+    await settle()
+    expect(label()).toBe('Tighten the methods')
+    expect(run.label).toBe(given)
+  })
+
+  test('a name the person gave it stays', async () => {
+    const { w, run, name, hear, label } = await named()
+    name('my own name', 'Tighten the methods')
+    await w.runs.settle(run)
+    hear('UserPromptSubmit')
+    expect(label()).toBe('my own name')
+  })
+
+  test('nor is it on the lines about work a restart cut off', () => {
+    const dir = project()
+    assign(dir, HERE, A, { label: placeName(dir, HERE) })
+    const read = readPlaces(dir)
+    if (!read.ok) throw new Error(read.error)
+    read.value.sessions[A]!.cutOff = { through: 1, open: [{ at: 1, kind: 'ended', summary: 'x', tasks: 1 }] }
+    expect(recordRows(read.value, dir, 2)[0]!.label).toStartWith('Claude session: ')
+    expect(recordRows(read.value, dir, 2, new Map([[A, 'Tighten it']]))[0]!.label).toStartWith('Tighten it: ')
+  })
+
+  test('a place name is told by its start: the project’s folder, alone or before the rest', () => {
+    expect(inboxLabel('thesis', '/x/thesis')).toBe('')
+    expect(inboxLabel('thesis · intro · an older kehikko name', '/x/thesis', 'Own')).toBe('Own')
+    expect(inboxLabel('thesis work', '/x/thesis', 'Own')).toBe('thesis work')
+    expect(inboxLabel('other · intro', '/x/thesis', 'Own')).toBe('other · intro')
   })
 })
 
