@@ -716,7 +716,7 @@ export interface Run {
    */
   folders?: string[]
   /** Why folders on the project's list were not given to it when it was started (folders.ts `refusedFolders`). */
-  refused?: string[]
+  leftOut?: string[]
   /** Its `--mcp-config` file, removed when the process ends. */
   config: string | null
   /** The plugin folder it was given with `--plugin-dir`, removed when the process ends. */
@@ -3229,7 +3229,7 @@ export class Runs {
       token: woken?.token ?? token,
       doors: woken?.doors ?? doors,
       ...((woken?.folders ?? folders).length ? { folders: woken?.folders ?? folders } : {}),
-      ...(refused.length ? { refused } : {}),
+      ...(refused.length ? { leftOut: refused } : {}),
       config,
       plugin,
       owned,
@@ -3427,7 +3427,7 @@ export class Runs {
       ...(run.joined && !run.owned ? { background: elsewhereOf(run.joined) } : {}),
       ...(run.copyOf ? { copyOf: elsewhereOf(run.copyOf) } : {}),
       ...(run.unchecked ? { unchecked: run.unchecked } : {}),
-      ...(run.refused ? { refused: run.refused } : {}),
+      ...(run.leftOut ? { leftOut: run.leftOut } : {}),
       /* The project's folder was renamed while it ran: the program still has the old one. */
       ...(run.what === 'session' && movedWord(run).moved ? movedWord(run) : {}),
       /* The person changed the project's other folders since it started: they apply when it restarts. */
