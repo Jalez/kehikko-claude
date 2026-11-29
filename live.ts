@@ -3306,6 +3306,10 @@ export class Runs {
       run.stirredAt = this.now()
       run.printedAt = run.stirredAt
       run.screen.write(chunk)
+      if (run.what === 'install') {
+        const kept = this.installs.get(run)
+        if (kept) kept.output = (kept.output + chunk).slice(-INSTALL_LOG)
+      }
       for (const viewer of run.viewers) viewer.output(chunk)
       for (const since of run.joining.values()) since.push(chunk)
       /* A new session exists once the program has written its record, which
@@ -3374,7 +3378,8 @@ export class Runs {
       const found = this.program.find()
       const done = exitCode === 0 && found.file !== null
       code = done ? CLOSED.installed : CLOSED.notInstalled
-      why = done ? `installed at ${found.file}` : exitCode === 0 ? 'the installer finished and no binary was found' : `the installer exited with ${exitCode}`
+      const kept = this.installs.get(run)
+      why = done ? `installed at ${found.file}` : this.program.explain(kept?.output ?? '', exitCode, kept?.line ?? '')
       this.log(`claude: the installer exited with ${exitCode}; ${found.file ?? 'no binary found'}`)
     } else if (run.joined) {
       /* What ended is the view. Whether the session did is the program's to
@@ -4019,6 +4024,9 @@ export class Runs {
    * not a way to run the installer again at will. The command is said on the
    * first line, exactly as it is run, before any of its output.
    */
+  /** What the installer ran and printed, kept to say why it failed; the whole of it is in the terminal. */
+  private installs = new WeakMap<Run, { line: string; output: string }>()
+
   async install(asked: Extract<Opening, { what: 'install' }>, viewer: Viewer): Promise<Run | Refusal> {
     const running = this.runs.get(INSTALL)
     if (running) {
@@ -4102,6 +4110,7 @@ export class Runs {
       prompt: emptyPrompt(),
     }
     this.runs.set(INSTALL, run)
+    this.installs.set(run, { line, output: '' })
     this.log(`claude: installing, on a press in the page — ${line}`)
     run.screen.write(`$ ${line}\r\n`)
     this.follow(run)
@@ -4150,6 +4159,8 @@ export class Runs {
 }
 
 const INSTALL = 'install'
+/** How much of the installer's output is kept to explain a failure. */
+const INSTALL_LOG = 16_000
 
 /** The process and everything it started: the group first, then the pty. */
 function kill(pty: Pty): void {

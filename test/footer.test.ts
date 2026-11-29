@@ -84,7 +84,7 @@ describe('the footer declared', () => {
       ...none,
       moved: { to: long, notMoved: null, working: true, canRestart: true },
       doors: { added: ['Paper'], removed: [], working: false },
-      installFailed: { failed: 'exit 1', line: 'curl -fsSL https://claude.ai/install.sh | bash' },
+      installFailed: { failed: 'The installer exited with 1.', log: false },
     })
     expect(byId(items, 'moved')).toMatchObject({ kind: 'text', level: 'warn' })
     expect((byId(items, 'moved') as { text: string }).text.endsWith('…')).toBe(true)
@@ -96,7 +96,8 @@ describe('the footer declared', () => {
     const moved = parsed({ ...none, doors: { added: [], removed: [], moved: ['paper'], working: false } })
     expect(byId(moved, 'doors')).toMatchObject({ text: 'paper is at an old address in this session. Restart it to reconnect.' })
     expect(byId(moved, FOOT.RESTART_DOORS)).toMatchObject({ kind: 'run', label: 'Restart' })
-    expect(byId(items, 'install-failed')).toMatchObject({ level: 'critical' })
+    expect(byId(items, 'install-failed')).toMatchObject({ level: 'critical', text: 'The installer exited with 1.' })
+    expect(byId(items, FOOT.INSTALL_LOG)).toMatchObject({ kind: 'toggle', label: 'See the log', checked: false, optional: true })
     expect(byId(items, FOOT.TRY_AGAIN)).toMatchObject({ kind: 'run', label: 'Try again' })
     expect(byId(parsed({ ...none, ended: { why: 'the session ended (0)' } }), FOOT.RESUME)).toMatchObject({ kind: 'run', label: 'Resume', icon: 'play' })
   })

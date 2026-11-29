@@ -546,7 +546,7 @@ describe('when the program is not installed', () => {
     expect(container.querySelector('[data-install]')).toBeNull()
   })
 
-  test('an install that does not finish keeps its output on screen, and one sentence says what to run by hand', async () => {
+  test('an install that does not finish says why, with its output a press away', async () => {
     const s = server()
     s.state.found = null
     const { container, getByText } = render(<Sessions theme="dark" at={at()} api={s.api} />)
@@ -556,9 +556,12 @@ describe('when the program is not installed', () => {
     act(() => view('install').tell({ at: 'closed', code: 4011, why: 'the installer exited with 7' }))
     await flush()
     expect(shown(container)).toEqual(['install'])
-    expect(container.querySelector('[data-install-failed]')?.textContent).toBe(
-      'The install did not finish (the installer exited with 7) — run curl -fsSL https://claude.ai/install.sh | bash in a terminal, then try again.Try again',
-    )
+    expect(container.querySelector('[data-install-failed]')?.textContent).toBe('the installer exited with 7See the logTry again')
+    expect(container.querySelector('[data-installing]')?.hasAttribute('hidden')).toBe(true)
+    fireEvent.click(getByText('See the log'))
+    expect(container.querySelector('[data-installing]')?.hasAttribute('hidden')).toBe(false)
+    fireEvent.click(getByText('Hide the log'))
+    expect(container.querySelector('[data-installing]')?.hasAttribute('hidden')).toBe(true)
     fireEvent.click(getByText('Try again'))
     await flush()
     expect(container.textContent).toContain('is not installed')
@@ -1604,6 +1607,33 @@ describe('the footer', () => {
     await flush()
     expect(view('whole@3:a')).not.toBe(before)
     expect(pressFoot(s, 'try-again')).toBe('There is no failed install to try again.')
+  })
+
+  test('an install that does not finish is its reason, a log toggle and Try again in the footer', async () => {
+    const s = footed(true)
+    s.state.found = null
+    const { container, getByText } = render(<Sessions theme="dark" at={at()} api={s.api} hosted={s.hosted} />)
+    await flush()
+    fireEvent.click(getByText('Install'))
+    await flush()
+    const why = "The installer can't write where it was asked to. Check that ~/.local and ~/.claude are yours, then try again."
+    act(() => view('install').tell({ at: 'closed', code: 4011, why }))
+    await flush()
+    expect(container.querySelector('[data-install-failed]')).toBeNull()
+    const items = lastFooter(s.footers)
+    expect(items.map((one) => one.id)).toEqual(['install-failed', 'install-log', 'try-again'])
+    expect(items[0]).toMatchObject({ level: 'critical', tooltip: why })
+    expect(container.querySelector('[data-installing]')?.hasAttribute('hidden')).toBe(true)
+    let answer: unknown
+    act(() => {
+      answer = s.hosted.presses.current?.({ item: 'install-log', value: true, place: 'footer' })
+    })
+    expect(answer).toBe(true)
+    expect(container.querySelector('[data-installing]')?.hasAttribute('hidden')).toBe(false)
+    expect(lastFooter(s.footers).find((one) => one.id === 'install-log')).toMatchObject({ checked: true })
+    expect(pressFoot(s, 'try-again')).toBe(true)
+    await flush()
+    expect(container.textContent).toContain('is not installed')
   })
 
   for (const draws of [false, null, undefined]) {

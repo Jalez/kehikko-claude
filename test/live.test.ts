@@ -871,7 +871,7 @@ describe('installing, which only a press in the page can ask for', () => {
     await settle()
     failed.ptys[0]!.ends(7)
     await settle()
-    expect(one.closed).toEqual({ code: CLOSED.notInstalled, reason: 'the installer exited with 7' })
+    expect(one.closed).toEqual({ code: CLOSED.notInstalled, reason: 'The installer exited with 7. See the log, or run stand-in-installer in a terminal.' })
 
     const nothing = world({ found: null })
     const two = new Watcher()
@@ -879,7 +879,20 @@ describe('installing, which only a press in the page can ask for', () => {
     await settle()
     nothing.ptys[0]!.ends(0)
     await settle()
-    expect(two.closed?.code).toBe(CLOSED.notInstalled)
+    expect(two.closed).toEqual({ code: CLOSED.notInstalled, reason: 'The installer finished, but claude was not found afterwards. See the log.' })
+  })
+
+  test('a failed write is said as what to check, not as the shell’s trace; the terminal keeps all of it', async () => {
+    const w = world({ found: null })
+    const viewer = new Watcher()
+    await w.runs.install(press, viewer)
+    await settle()
+    w.ptys[0]!.says('mkdir: /Users/x/.local/share/claude: \u001b[31mPermission denied\u001b[0m\r\n')
+    await settle()
+    w.ptys[0]!.ends(1)
+    await settle()
+    expect(viewer.closed?.reason).toMatch(/^The installer can't write where it was asked to\. Check that/)
+    expect(viewer.out).toContain('Permission denied')
   })
 
   test('is refused while a usable copy is installed, so the socket cannot run it at will', async () => {
