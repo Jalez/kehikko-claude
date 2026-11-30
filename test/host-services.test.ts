@@ -299,14 +299,15 @@ describe('start', () => {
     for (const run of m.runs.sessions()) m.runs.end(run.id)
   })
 
-  test('a copy that cannot run in the background starts it in a terminal of this module, under the id it minted, the brief typed at its prompt', async () => {
+  test('a copy that cannot run in the background starts it in a terminal of this module, under the id it minted, the brief its first prompt', async () => {
     const dir = project()
     const m = machine({ backgrounds: false })
     const { said } = await started(m, { project: dir, brief: 'Do the thing.', place: AT_WRITING, title: 'Thing' })
     expect(said).toEqual({ outcome: 'started', session: m.minted, why: '', pending: true })
-    /* Reported once it is at its prompt with the brief typed (up to a minute): here, that it is under way. */
+    /* Reported once it has taken the brief (up to a minute, task-brief.test.ts): here, that it is under way. */
     while (!m.ptys[0]) await new Promise((done) => setTimeout(done, 5))
-    expect(m.ptys[0]!.args).toEqual(['--session-id', m.minted])
+    expect(m.ptys[0]!.args).toEqual(['--session-id', m.minted, 'Do the thing.'])
+    expect(m.ptys[0]!.typed).toEqual([])
     expect(homeOf(read(dir), m.minted)).toBe(placeKey(WRITING))
     for (const run of m.runs.sessions()) m.runs.end(run.id)
   })

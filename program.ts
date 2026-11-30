@@ -49,10 +49,11 @@ import { personEnv } from 'kehikot-module-protocol/serve'
  *
  * ## What is never here
  *
- * A prompt of anybody's but the person's: the person types. The one sentence
- * this module ever sends is its own, fixed, to a conversation a restart cut
+ * A prompt of anybody's but the person's: the person types. What this module
+ * sends by itself is its own fixed sentence to a conversation a restart cut
  * off mid-turn, behind a setting the person can turn off (`RESUME_LINE` in
- * live.ts). And no flag
+ * live.ts), and the brief of a task Kehikot starts (`startTask`), as the first
+ * prompt of the conversation started for it. And no flag
  * that widens what the program may do. `fresh` and `resume` name a session;
  * `reports` adds, for a copy that can take it, the one other thing on the
  * command line — the program's own hooks, pointed at this module, and its
@@ -64,7 +65,7 @@ import { personEnv } from 'kehikot-module-protocol/serve'
  * ## Every command line this module ever runs, and it is the whole list
  *
  *     claude --help                                   once per binary: which flags and commands it has
- *     claude --session-id <uuid> [--name <place>] [--settings <json>] [--add-dir <folder>]... [--plugin-dir <plugin>] [--mcp-config <file>]  a new session
+ *     claude --session-id <uuid> [<line>] [--name <place>] [--settings <json>] [--add-dir <folder>]... [--plugin-dir <plugin>] [--mcp-config <file>]  a new session
  *     claude --resume <uuid> [--name <place>] [--settings <json>] [--add-dir <folder>]... [--plugin-dir <plugin>] [--mcp-config <file>]      a session nothing else is running
  *     claude agents --json                            before every resume and every list: what is running. Reads; starts nothing
  *     claude attach <handle>                          a view of a session the program runs in the background
@@ -112,9 +113,11 @@ import { personEnv } from 'kehikot-module-protocol/serve'
  *    conversation is then opened in the terminal as before, where the trust
  *    question is asked.
  *
- * `<line>` is one fixed sentence of this module's (`RESUME_LINE` in live.ts),
- * sent once to a conversation that a restart cut off mid-turn, behind a
- * setting the person can turn off. `stop` is only ever a person's "End" on a
+ * `<line>` is a first prompt: one fixed sentence of this module's (`RESUME_LINE`
+ * in live.ts), sent once to a conversation that a restart cut off mid-turn,
+ * behind a setting the person can turn off; or the brief of a task (`startTask`).
+ * On a session in a terminal it is the program that holds it until it is at its
+ * own prompt, whatever it asks before that: nothing is typed. `stop` is only ever a person's "End" on a
  * conversation this module runs in the background; `rm` only one this module
  * started a moment ago that nobody typed a character into. Never `respawn`.
  */
@@ -167,7 +170,8 @@ export type Backgrounded =
       /** What `agents --json` says of it: its session id among the rest. */
       active: Active
     }
-  | { ok: false; why: string }
+  /** `unsure`: it may have started it all the same, so it is not to be started again elsewhere. */
+  | { ok: false; why: string; unsure?: true }
 
 /**
  * One session the program says is running now, in a process of its own.
@@ -303,8 +307,8 @@ export interface Program {
   newId(): string
   /** Whether a string is spelled like one of this program's session ids. What arrives over the wire is checked with it. */
   isId(id: string): boolean
-  /** The arguments that start a new session known by `id`, called `name` where the copy can take one. */
-  fresh(id: string, name?: string): string[]
+  /** The arguments that start a new session known by `id`, called `name` where the copy can take one, with a first prompt. */
+  fresh(id: string, name?: string, line?: string): string[]
   /** The arguments that reopen the session `id`, called `name` where the copy can take one. */
   resume(id: string, name?: string): string[]
   /**
@@ -1264,6 +1268,9 @@ async function active(file: string, env: NodeJS.ProcessEnv = process.env): Promi
 /** What `--bg` prints when the session is under way: `backgrounded · <handle> · <name>`. */
 const BACKGROUNDED = /backgrounded\s*·\s*([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?![A-Za-z0-9_-])/
 
+/** How long `--bg` is given to say what it started. */
+const BACKGROUND_WAIT = 60_000
+
 /** The first line of what the program said, short, for a log line and a sentence. */
 const saidFirst = (text: string): string => line(text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ''), 200)
 
@@ -1272,16 +1279,21 @@ const saidFirst = (text: string): string => line(text.replace(/\x1b\[[0-9;?]*[A-
  * later (the handle it printed is the short id; the session id is read from the list). Never throws.
  */
 async function background(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<Backgrounded> {
-  const said = await answered(file, ['--bg', ...args], environment(env), { cwd, timeout: 60_000, errors: true })
+  const from = performance.now()
+  const said = await answered(file, ['--bg', ...args], environment(env), { cwd, timeout: BACKGROUND_WAIT, errors: true })
   const handle = BACKGROUNDED.exec(said)?.[1] ?? null
-  if (!handle || !HANDLE.test(handle)) return { ok: false, why: saidFirst(said) || `${BINARY} --bg said nothing` }
+  if (!handle || !HANDLE.test(handle)) {
+    /* A refusal says why. One that said nothing, or was cut off mid-way, may have started it. */
+    const unsure = !saidFirst(said) || performance.now() - from >= BACKGROUND_WAIT
+    return { ok: false, why: saidFirst(said) || `${BINARY} --bg said nothing`, ...(unsure ? { unsure: true as const } : {}) }
+  }
   for (let tries = 0; tries < 10; tries += 1) {
     const running = await active(file, env)
     const found = running.known ? running.active.find((one) => one.kind === 'background' && one.handle === handle) : undefined
     if (found) return { ok: true, handle, active: found }
     await new Promise((done) => setTimeout(done, 300))
   }
-  return { ok: false, why: `${handle} was started in the background and is not in \`agents --json\`` }
+  return { ok: false, why: `${handle} was started in the background and is not in \`agents --json\``, unsure: true }
 }
 
 /** `claude stop|rm <handle>`: whether the program said it did. */
@@ -1304,9 +1316,10 @@ export const PROGRAM: Program = {
   supports,
   newId: () => randomUUID(),
   isId: (id) => SESSION_ID.test(id),
-  /* A session id and nothing else. No prompt, and no flag about permissions:
-     see "What is never here" at the top. `reports` is added by whoever starts it. */
-  fresh: (id, name) => ['--session-id', id, ...named(name)],
+  /* A session id, and the brief of a task when there is one (never read as a flag; right after the
+     id, as `backgroundArgs`). No flag about permissions: see "What is never here" at the top.
+     `reports` is added by whoever starts it. */
+  fresh: (id, name, said) => ['--session-id', id, ...(said && !said.startsWith('-') ? [said] : []), ...named(name)],
   resume: (id, name) => ['--resume', id, ...named(name)],
   settled,
   sessions,
