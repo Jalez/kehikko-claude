@@ -376,7 +376,7 @@ describe('the door answers only the host', () => {
     const start = post(START_PATH, { project: dir, brief: 'the brief', place: null, title: 'A task' })
     expect(await (await d.fn(start.request, start.info))!.json()).toMatchObject({ outcome: 'started', pending: true })
     /* Started after the answer (protocol 2.99.0). */
-    await new Promise((done) => setTimeout(done, 20))
+    while (!d.started.length) await new Promise((done) => setTimeout(done, 5))
     expect(d.started).toEqual(['the brief'])
   })
 
