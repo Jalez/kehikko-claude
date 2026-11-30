@@ -276,7 +276,7 @@ function world(options: { found?: string | null; able?: boolean; tells?: boolean
     asked,
     failing,
     /** The program writes its record: from here on the session exists. */
-    records: (projectPath: string, id: string, label = '', next: string[] = [], title = '') => held.set(projectPath, [...(held.get(projectPath) ?? []).filter((one) => one.id !== id), { id, label, lastActive: clock, next, ...(title ? { title } : {}) }]),
+    records: (projectPath: string, id: string, label = '', next: string[] = [], title = '', more: Partial<Recorded> = {}) => held.set(projectPath, [...(held.get(projectPath) ?? []).filter((one) => one.id !== id), { id, label, lastActive: clock, next, ...(title ? { title } : {}), ...more }]),
     later: (ms: number) => {
       clock += ms
     },
@@ -1758,7 +1758,7 @@ describe('the activity list a page passes to the host', () => {
     expect(lists_).toEqual([[]])
     w.runs.heard(B, secretOf(w.ptys[0]!), 'UserPromptSubmit')
     expect(lists_.at(-1)).toEqual([
-      { id: B, state: 'working', label: 'Claude session', place: { epic: 'thesis', parts: ['methods', 'results'], kehikko: '4072c9e5' }, since: run.stateSince, detail: 'working', project: dir },
+      { id: B, state: 'working', label: expect.stringContaining(B.slice(0, 8)), place: { epic: 'thesis', parts: ['methods', 'results'], kehikko: '4072c9e5' }, since: run.stateSince, detail: 'working', project: dir },
     ])
     w.runs.heard(B, secretOf(w.ptys[0]!), 'PermissionRequest')
     expect(lists_.at(-1)![0]).toMatchObject({ state: 'attention', detail: expect.stringContaining('waiting for you') })
@@ -2534,13 +2534,13 @@ describe('what the Inbox calls a conversation that has only the name it was give
   }
 
   test('is not its place, which Kehikot says beside the line; its own title once Claude Code wrote one', async () => {
-    const { w, run, given, name, hear, label } = await named()
+    const { dir, w, run, given, name, hear, label } = await named()
     expect(given).toContain(' · thesis')
     /* The name itself is as it was: on its command line, in its record and as its label. */
     expect(w.ptys[0]!.args).toContain(given)
     expect(run.label).toBe(given)
     hear('UserPromptSubmit')
-    expect(label()).toBe('Claude session')
+    expect(label()).toMatch(new RegExp(`^${dir.split('/').at(-1)} · ${B.slice(0, 8)} · started `))
     name(given, 'Tighten the methods')
     hear('Stop')
     await settle()
@@ -2562,7 +2562,7 @@ describe('what the Inbox calls a conversation that has only the name it was give
     const read = readPlaces(dir)
     if (!read.ok) throw new Error(read.error)
     read.value.sessions[A]!.cutOff = { through: 1, open: [{ at: 1, kind: 'ended', summary: 'x', tasks: 1 }] }
-    expect(recordRows(read.value, dir, 2)[0]!.label).toStartWith('Claude session: ')
+    expect(recordRows(read.value, dir, 2)[0]!.label).toMatch(new RegExp(`^${dir.split('/').at(-1)} · ${A.slice(0, 8)} · started [^:]+:\\d\\d: `))
     expect(recordRows(read.value, dir, 2, new Map([[A, 'Tighten it']]))[0]!.label).toStartWith('Tighten it: ')
   })
 
@@ -2572,7 +2572,7 @@ describe('what the Inbox calls a conversation that has only the name it was give
     w.runs.subscribe(feed.one)
     hear('UserPromptSubmit')
     hear('Stop')
-    expect(feed.got.at(-1)).toMatchObject({ state: 'finished', label: 'Claude session' })
+    expect(feed.got.at(-1)).toMatchObject({ state: 'finished', label: expect.stringContaining(B.slice(0, 8)) })
     await settle()
     name(given, 'Tighten the methods')
     await w.runs.settle(w.runs.find(B)!)
@@ -2588,7 +2588,7 @@ describe('what the Inbox calls a conversation that has only the name it was give
     const adopted = () => w.runs.activity(dir).find((one) => one.id === A)?.label
     w.runs.tellAdopted(token, 'needs-decision', '')
     w.runs.tellAdopted(token, 'done', '')
-    expect(adopted()).toBe('Claude session')
+    expect(adopted()).toContain(A.slice(0, 8))
     w.runs.learnTitle(A, 'Own title')
     w.runs.tellAdopted(token, 'done', '')
     expect(adopted()).toBe('Own title')
@@ -2611,12 +2611,12 @@ describe('what the Inbox calls a conversation that has only the name it was give
     w.runs.know(dir)
     await w.runs.watch()
     const labels = () => Object.fromEntries(w.runs.activity(dir).map((one) => [one.id, one.label]))
-    expect(labels()).toEqual({ [A]: 'Tighten the methods', [C]: 'Claude session' })
+    expect(labels()).toEqual({ [A]: 'Tighten the methods', [C]: expect.stringContaining(C.slice(0, 8)) })
     const feed = follower()
     w.runs.subscribe(feed.one)
     w.elsewhere.splice(0, 2, listed('done', A, given), listed('done', C, given))
     await w.runs.watch()
-    expect(Object.fromEntries(feed.got.map((one) => [one.session, one.label]))).toEqual({ [A]: 'Tighten the methods', [C]: 'Claude session' })
+    expect(Object.fromEntries(feed.got.map((one) => [one.session, one.label]))).toEqual({ [A]: 'Tighten the methods', [C]: expect.stringContaining(C.slice(0, 8)) })
   })
 
   test('a place name is told by its start: the project’s folder, alone or before the rest', () => {
@@ -2904,6 +2904,152 @@ describe('a project whose folder is renamed while its session runs', () => {
 })
 
 /* ------------------------------------------------------------------ *
+ * An Inbox line says which conversation it is about, and ends
+ * ------------------------------------------------------------------ */
+
+describe('an Inbox line nobody can tell apart is never made', () => {
+  const C = '33333333-3333-4333-8333-333333333333'
+  const D = '44444444-4444-4444-8444-444444444444'
+  /* The project's own place, on no space and no kehikko with a key: its line carries no place at all. */
+  const BARE: NamedPlace = { epic: null, parts: [], kehikko: null }
+  const job = (session: string, state: unknown, name: string, pid: number | null = 4000 + Number(session[0])): Active =>
+    readActive({ ...(pid === null ? {} : { pid }), id: session.slice(0, 8), cwd: '/somewhere/else', kind: 'background', startedAt: 900_000, sessionId: session, name, status: 'idle', state })!
+  const at = (dir: string, place: NamedPlace, id: string, label = '') => {
+    const written = attach(dir, place, id, { label })
+    if (!written.ok) throw new Error(written.error)
+  }
+  /** Conversations of the project's own place, as the program calls them: the name they were started under. */
+  const held = (ids: string[], more: Partial<Recorded>, title = '') => {
+    const dir = project()
+    const w = world()
+    const given = placeName(dir, BARE)
+    for (const id of ids) {
+      w.records(dir, id, given, [], title, more)
+      at(dir, BARE, id, given)
+      w.elsewhere.push(job(id, 'blocked', given))
+    }
+    w.runs.know(dir)
+    return { dir, w, given }
+  }
+
+  test('a background conversation nobody has said anything in asks nobody: the name it was given is no turn', async () => {
+    const { dir, w } = held([A, C, D], { firstPrompt: '', lastPrompt: '' })
+    const feed = follower()
+    w.runs.subscribe(feed.one)
+    await w.runs.watch()
+    expect(w.runs.activity(dir)).toEqual([])
+    /* Not twelve hours later either, and no notice. */
+    w.later(12 * 3_600_000)
+    await w.runs.watch()
+    expect(w.runs.activity(dir)).toEqual([])
+    expect(feed.got).toEqual([])
+  })
+
+  test('a prompt typed in it, and read in its record only afterwards, makes its question one', async () => {
+    const { dir, w, given } = held([A], { firstPrompt: '', lastPrompt: '' })
+    await w.runs.watch()
+    expect(w.runs.activity(dir)).toEqual([])
+    /* A turn shorter than the time between two askings: never seen working. */
+    w.later(30_000)
+    w.records(dir, A, given, [], '', { firstPrompt: 'fix the login page', lastPrompt: 'fix the login page' })
+    await w.runs.watch()
+    expect(w.runs.activity(dir)).toMatchObject([{ id: A, state: 'attention', label: 'fix the login page' }])
+  })
+
+  test('one opened here at an empty prompt, and left, asks nobody; after a prompt it does', async () => {
+    const { dir, w, given } = held([A], { firstPrompt: '', lastPrompt: '' })
+    const viewer = new Watcher()
+    const run = (await w.runs.open(ask(dir, A, BARE), viewer)) as Run
+    if (!isRun(run)) throw new Error('not opened')
+    await settle()
+    w.runs.look(run, viewer, false)
+    await w.runs.watch()
+    expect(run.state).toBeNull()
+    expect(w.runs.activity(dir)).toEqual([])
+    w.later(30_000)
+    w.records(dir, A, given, [], '', { firstPrompt: 'fix the login page', lastPrompt: 'fix the login page' })
+    await w.runs.watch()
+    expect(w.runs.activity(dir)).toMatchObject([{ id: A, state: 'attention', label: 'fix the login page' }])
+  })
+
+  test('with no title it is called by the first thing said in it, then by its title', async () => {
+    const { dir, w, given } = held([A], { firstPrompt: 'fix the login page', lastPrompt: 'and the footer' })
+    await w.runs.watch()
+    expect(w.runs.activity(dir).map((row) => row.label)).toEqual(['fix the login page'])
+    /* A title written later is read, though nothing started or stopped running since. */
+    w.later(30_000)
+    w.records(dir, A, given, [], 'Login page', { firstPrompt: 'fix the login page', lastPrompt: 'and the footer' })
+    await w.runs.watch()
+    expect(w.runs.activity(dir).map((row) => row.label)).toEqual(['Login page'])
+    /* The title slid out of what is read of a long record: never back to the prompt. */
+    w.later(30_000)
+    w.records(dir, A, given, [], '', { firstPrompt: 'fix the login page', lastPrompt: 'x' })
+    await w.runs.watch()
+    expect(w.runs.activity(dir).map((row) => row.label)).toEqual(['Login page'])
+  })
+
+  test('with neither it says the folder, the branch, its short id and when it started: several are told apart', async () => {
+    const { dir, w } = held([A, C], { firstPrompt: '', lastPrompt: 'carry on', branches: ['main', 'fix-login'] })
+    await w.runs.watch()
+    const labels = w.runs.activity(dir).map((row) => row.label)
+    expect(new Set(labels).size).toBe(2)
+    for (const [at, id] of [A, C].entries()) {
+      expect(labels[at]).toStartWith(`${dir.split('/').at(-1)} (fix-login) · ${id.slice(0, 8)} · started `)
+    }
+  })
+
+  test('no line of any kind is called only by this module’s own words', async () => {
+    const { dir, w, given } = held([A], { firstPrompt: '', lastPrompt: 'carry on' })
+    const feed = follower()
+    w.runs.subscribe(feed.one)
+    await w.runs.watch()
+    w.elsewhere.splice(0, 1, job(A, 'done', given))
+    await w.runs.watch()
+    const read = readPlaces(dir)
+    if (!read.ok) throw new Error(read.error)
+    read.value.sessions[A]!.cutOff = { through: 1, open: [{ at: 1, kind: 'ended', summary: 'x', tasks: 1 }] }
+    const said = [...w.runs.activity(dir), ...recordRows(read.value, dir, 2), ...feed.got].map((one) => one.label)
+    expect(said).toHaveLength(3)
+    for (const label of said) expect(label).toContain(A.slice(0, 8))
+    expect(said.join('\n')).not.toContain('Claude session')
+  })
+
+  test('a process that is gone asks nobody, though the program still lists the conversation', async () => {
+    const { dir, w, given } = held([A], { firstPrompt: 'fix the login page', lastPrompt: 'x' })
+    await w.runs.watch()
+    expect(w.runs.activity(dir)).toHaveLength(1)
+    w.elsewhere.splice(0, 1, job(A, 'blocked', given, null))
+    await w.runs.watch()
+    expect(w.runs.activity(dir)).toEqual([])
+  })
+
+  test('what the program has not been able to say for a while is no longer said for it', async () => {
+    const { dir, w } = held([A], { firstPrompt: 'fix the login page', lastPrompt: 'x' })
+    await w.runs.watch()
+    w.failing.now = true
+    await w.runs.watch()
+    w.later(60_000)
+    await w.runs.watch()
+    expect(w.runs.activity(dir)).toHaveLength(1)
+    w.later(10 * 60_000)
+    await w.runs.watch()
+    expect(w.runs.activity(dir)).toEqual([])
+    /* Asked again and answered: the same line, since the same time, so one dismissed stays dismissed. */
+    w.failing.now = false
+    await w.runs.watch()
+    expect(w.runs.activity(dir)).toMatchObject([{ id: A, since: 1_000_000 }])
+  })
+
+  test('several waiting alike are one group', async () => {
+    const { dir, w } = held([A, C, D], { firstPrompt: 'fix the login page', lastPrompt: 'x' })
+    await w.runs.watch()
+    const rows = w.runs.activity(dir)
+    expect(rows.map((row) => row.group)).toEqual(['waiting', 'waiting', 'waiting'])
+    expect(activityItemsSchema.safeParse(rows).success).toBe(true)
+  })
+})
+
+/* ------------------------------------------------------------------ *
  * The background sessions of every place in the project, with no view of them here (#89)
  * ------------------------------------------------------------------ */
 
@@ -2936,7 +3082,7 @@ describe('the background sessions of a project’s places that nobody has a view
     const { dir, w } = setUp()
     await w.runs.watch()
     expect(w.runs.activity()).toEqual([
-      { id: C, state: 'attention', label: 'named 3333', place: { epic: 'defence', kehikko: '4072c9e5' }, since: expect.any(Number), detail: 'waiting for you: a permission or an answer', project: dir },
+      { id: C, state: 'attention', label: 'named 3333', place: { epic: 'defence', kehikko: '4072c9e5' }, since: expect.any(Number), detail: 'waiting for you: a permission or an answer', group: 'waiting', project: dir },
       { id: A, state: 'working', label: 'named 1111', place: { epic: 'thesis', parts: ['results'], kehikko: '4072c9e5' }, since: expect.any(Number), detail: 'working', project: dir },
     ])
     expect(activityItemsSchema.safeParse(w.runs.activity()).success).toBe(true)
