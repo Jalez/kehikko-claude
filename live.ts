@@ -18,7 +18,7 @@ import { limitsNow, mergeLimits, readLimits, type Limits } from './usage.ts'
 import { isKehikkoKey, kehikkoOf, placeKey, sortedParts, type Kehikko } from './place.ts'
 import { readSpace, type SpaceStep } from './spaces.ts'
 import { PERSON_FRAME, cutOffs, cutOffWords, lastPrompt, midTurn, type CutOff } from './cutoff.ts'
-import { PROGRAM, headOf, home, recordFile, sessionName, tailOf, type Active, type ActiveStatus, type Able, type Program, type Running, type State } from './program.ts'
+import { PROGRAM, headOf, home, recordFile, sessionName, tailOf, type Active, type ActiveStatus, type Able, type Program, type Recorded, type Running, type State } from './program.ts'
 import { PLACE_TOKEN, assign, attach, born, byToken, follow, homeOf, isDetached, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedIds, sighted, stayDetached, tokenFor, type KeptDecision, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
 import { decisionReply, endReply, type AnswerWay, type Standing } from './told.ts'
 import { readKeptGuards, writeKeptGuards } from './restarted.ts'
@@ -271,6 +271,10 @@ const STALE_WORK = 2 * 60_000
 const WATCH_EVERY = 7_000
 /** The longest wait between two askings after the asking has failed: it doubles up to this. */
 const WATCH_MOST = 60_000
+/** How long the asking may go on failing before what it last said is no longer said: a line nothing confirms must end. */
+const UNCONFIRMED_AFTER = 10 * 60_000
+/** How often the record of a listed conversation that has no title, or nothing said in it yet, is read again. */
+const REREAD_EVERY = 30_000
 /**
  * How many notices one session may raise in a row, and how long until it may
  * raise one more. A session that finishes and, on the prompt queued behind
@@ -387,6 +391,44 @@ export function isPlaceName(label: string, projectPath: string): boolean {
 export function inboxLabel(label: string, projectPath: string, title = ''): string {
   return isPlaceName(label, projectPath) ? title : label
 }
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+/** A moment, short: `30 Nov 10:43`. */
+const moment = (at: number): string => {
+  const then = new Date(at)
+  return `${then.getDate()} ${MONTHS[then.getMonth()]} ${String(then.getHours()).padStart(2, '0')}:${String(then.getMinutes()).padStart(2, '0')}`
+}
+
+/**
+ * What an Inbox line calls a conversation: its own name (`inboxLabel`), else what tells it from every
+ * other one — its folder and branch, the head of its id, when it started. Never only a word for what
+ * kind of thing it is: several of those are rows nobody can tell apart.
+ */
+export function saidName(one: { label: string; projectPath: string; id: string; words?: string | undefined; branch?: string | undefined; started?: number | null | undefined }): string {
+  const own = inboxLabel(one.label, one.projectPath, one.words).replace(/\s+/g, ' ').trim()
+  if (own) return own
+  const folder = basename(one.projectPath || '')
+  const started = one.started
+  return [
+    [folder, one.branch ? `(${one.branch})` : ''].filter(Boolean).join(' '),
+    one.id.slice(0, 8),
+    typeof started === 'number' && Number.isFinite(started) && started > 0 ? `started ${moment(started)}` : '',
+  ].filter(Boolean).join(' · ')
+}
+
+/**
+ * Whether a conversation's record holds anything said in it. The name it was started under is not:
+ * Claude Code writes that (`--name`) before any prompt.
+ */
+export const spoken = (one: Pick<Recorded, 'label' | 'title' | 'firstPrompt' | 'lastPrompt'>, projectPath: string): boolean =>
+  Boolean(one.firstPrompt || one.lastPrompt || one.title || (one.label && !isPlaceName(one.label, projectPath)))
+
+/**
+ * What a listed session is doing, as far as it can be answered: one that waits with no process behind
+ * it holds no question any more, so it needs nobody.
+ */
+export const stateOf = (listed: Pick<Active, 'state' | 'pid'> | null | undefined): State | null =>
+  !listed?.state || (listed.state === 'needs-you' && listed.pid === null) ? null : listed.state
 
 /**
  * Why a socket was closed, as a number the page can act on. The sentence
@@ -669,6 +711,10 @@ export interface Run {
    * the person nothing, so nothing said of it makes it need them (`needsYou`).
    */
   turned: boolean
+  /** Recorded (`settled`) with nothing said in it yet (`spoken`): no turn either. Read again while it waits. */
+  unsaid?: boolean
+  /** When `unsaid` was last read. */
+  unsaidAt?: number
   /**
    * Whether a person has had it on screen since its state last changed. A question they have seen
    * is no longer news: the Inbox line goes (`needsYou`), and no notice is handed over late.
@@ -921,6 +967,8 @@ export interface ActivityRow {
   event?: string
   /** A question the person can answer from the Inbox (protocol 2.55.0): a decision the agent asked, a refused action. */
   question?: ActivityQuestion
+  /** Rows that wait alike are one group, for a host to show as one with a count (`ACTIVITY_GROUP`). */
+  group?: string
   /**
    * The folder of the project the session runs in (protocol 1.8.0). A session keeps running
    * when the person switches project, and the page framed now is the one that reports it; a
@@ -936,6 +984,9 @@ const ACTIVITY_LABEL = 120
 const ACTIVITY_DETAIL = 200
 const PLACE_PARTS = 16
 
+/** The group of the rows that only wait, each for its own conversation. */
+const WAITING = 'waiting'
+
 const ACTIVITY_STATE = { working: 'working', 'needs-you': 'attention', finished: 'done' } as const
 const ACTIVITY_ORDER = { attention: 0, working: 1, done: 2 } as const
 
@@ -948,7 +999,7 @@ const clip = (text: string, most: number): string => (text.length <= most ? text
  * the protocol refuses a long one; a place with more than 16 parts leaves them out and
  * keeps the epic and the kehikko.
  */
-export function activityRows(runs: Iterable<Run>, project: string | null = null, unviewed: Iterable<Unviewed> = [], more: Iterable<ActivityRow> = [], titles: ReadonlyMap<string, string> = new Map()): ActivityRow[] {
+export function activityRows(runs: Iterable<Run>, project: string | null = null, unviewed: Iterable<Unviewed> = [], more: Iterable<ActivityRow> = [], titles: ReadonlyMap<string, string> = new Map(), branches: ReadonlyMap<string, string> = new Map()): ActivityRow[] {
   const rows: ActivityRow[] = []
   for (const run of runs) {
     if (run.what !== 'session' || run.ended) continue
@@ -1021,10 +1072,15 @@ export function activityRows(runs: Iterable<Run>, project: string | null = null,
     rows.push({
       id: run.settled ?? run.id,
       state,
-      label: clip((end?.label ?? inboxLabel(run.label, run.projectPath, titles.get(run.settled ?? run.id))).replace(/\s+/g, ' ').trim() || 'Claude session', ACTIVITY_LABEL),
+      label: clip(
+        (end?.label ?? '').replace(/\s+/g, ' ').trim() ||
+          saidName({ label: run.label, projectPath: run.projectPath, id: run.settled ?? run.id, words: titles.get(run.settled ?? run.id), branch: branches.get(run.settled ?? run.id), started: run.joined?.startedAt ?? run.startedAt }),
+        ACTIVITY_LABEL,
+      ),
       ...(Object.keys(place).length > 0 ? { place } : {}),
       since: run.stateSince,
       detail: clip(detail, ACTIVITY_DETAIL),
+      ...(state === 'attention' && !end ? { group: WAITING } : {}),
       ...(end?.event ? { event: end.event } : {}),
       /* A decision or a refusal, answered from the Inbox (protocol 2.55.0): only for a conversation with
          an id the host's messages can reach (`settled`), which a session that has had a turn has. */
@@ -1049,8 +1105,9 @@ export function activityRows(runs: Iterable<Run>, project: string | null = null,
     rows.push({
       id: one.session,
       state: ACTIVITY_STATE[one.state],
-      label: clip(inboxLabel(one.label, one.projectPath, titles.get(one.session)).replace(/\s+/g, ' ').trim() || 'Claude session', ACTIVITY_LABEL),
+      label: clip(saidName({ label: one.label, projectPath: one.projectPath, id: one.session, words: titles.get(one.session), branch: branches.get(one.session), started: one.started }), ACTIVITY_LABEL),
       ...(Object.keys(place).length > 0 ? { place } : {}),
+      ...(one.state === 'needs-you' ? { group: WAITING } : {}),
       since: one.since,
       detail: clip(one.state === 'needs-you' ? 'waiting for you: a permission or an answer' : one.state === 'finished' ? 'turn ended' : 'working', ACTIVITY_DETAIL),
       project: one.projectPath,
@@ -1088,7 +1145,7 @@ export function noticeAsks(end: TurnEnd): string {
 }
 
 /** Whether a conversation has had a turn: heard working or finishing, or recorded by the program, which it is from its first prompt on. */
-export const hadTurn = (run: Pick<Run, 'turned' | 'settled'>): boolean => run.turned || run.settled !== null
+export const hadTurn = (run: Pick<Run, 'turned' | 'settled' | 'unsaid'>): boolean => run.turned || (run.settled !== null && !run.unsaid)
 
 /**
  * Whether a session that says it is waiting (`needs-you`) needs the person: it has had a turn — the
@@ -1098,7 +1155,7 @@ export const hadTurn = (run: Pick<Run, 'turned' | 'settled'>): boolean => run.tu
  * back when they look away, nor after a restart (`looked` in the record). Answering, ending the
  * session and a new state all end it as well.
  */
-export function needsYou(run: Pick<Run, 'state' | 'turned' | 'settled' | 'seen' | 'looking'>): boolean {
+export function needsYou(run: Pick<Run, 'state' | 'turned' | 'settled' | 'unsaid' | 'seen' | 'looking'>): boolean {
   return run.state === 'needs-you' && hadTurn(run) && !run.seen && run.looking.size === 0
 }
 
@@ -1136,7 +1193,7 @@ function rowPlace(entry: PlaceEntry | null): ActivityRow['place'] | undefined {
  *    and was woken in the background and told so — until the person has it on screen, types in
  *    it, or a day.
  */
-export function recordRows(places: Places, projectPath: string, now: number, titles: ReadonlyMap<string, string> = new Map()): ActivityRow[] {
+export function recordRows(places: Places, projectPath: string, now: number, titles: ReadonlyMap<string, string> = new Map(), branches: ReadonlyMap<string, string> = new Map()): ActivityRow[] {
   const rows: ActivityRow[] = []
   for (const [id, entry] of Object.entries(places.sessions)) {
     if (entry.ignored) continue
@@ -1158,7 +1215,7 @@ export function recordRows(places: Places, projectPath: string, now: number, tit
       })
     }
     if (!at) continue
-    const title = inboxLabel(entry.label, projectPath, titles.get(id)).replace(/\s+/g, ' ').trim() || 'Claude session'
+    const title = saidName({ label: entry.label, projectPath, id, words: titles.get(id), branch: branches.get(id), started: Date.parse(entry.added) })
     const open = entry.cutOff?.open ?? []
     if (open.length > 0) {
       const { said, detail } = cutOffWords(open)
@@ -1226,6 +1283,8 @@ export interface Unviewed {
   /** The place it belongs to: the one whose `current` it is, else the first that lists it. */
   at: NamedPlace
   label: string
+  /** When it started, as the program or the record says; null for not known. */
+  started: number | null
   state: State | null
   since: number
   /**
@@ -1401,7 +1460,7 @@ export class Runs {
   /** How many feeds each page has open: what it shows is kept only while one is (see `feeds`). */
   private readonly feeding = new Map<string, number>()
   /** Where each project's places' sessions were followed to, kept while the record and what is running are unchanged. */
-  private readonly heads = new Map<string, { stamp: string; heads: Map<string, string>; said: Set<string> }>()
+  private readonly heads = new Map<string, { stamp: string; heads: Map<string, string>; said: Set<string>; at: number }>()
   /** Each watched project's look at what was cut off while this module was not running (`recover`), once per project. */
   private readonly recovering = new Map<string, Promise<void>>()
   /** The Inbox lines the projects' records hold besides the sessions' states (`recordRows`), by project. */
@@ -1730,7 +1789,7 @@ export class Runs {
   /** The Inbox lines of a project's record, read again; said where they changed. */
   private recount(projectPath: string): void {
     const read = readPlaces(projectPath)
-    this.extras.set(projectPath, read.ok ? recordRows(read.value, projectPath, this.now(), this.ownTitles).filter((row) => !row.id.endsWith(':decision') || !this.gone.has(row.id.slice(0, -9))) : [])
+    this.extras.set(projectPath, read.ok ? recordRows(read.value, projectPath, this.now(), this.ownTitles, this.branches).filter((row) => !row.id.endsWith(':decision') || !this.gone.has(row.id.slice(0, -9))) : [])
     this.changed()
   }
 
@@ -1935,8 +1994,11 @@ export class Runs {
       if (!running.known) {
         if (this.watchFailed === 0) this.log(`claude: could not ask what the background sessions are doing (${running.why === 'too-old' ? 'this copy has no `agents --json`' : 'the asking failed'}) — asking less often until it works`)
         this.watchFailed += 1
+        this.failedSince ??= asked
+        if (this.now() - this.failedSince >= UNCONFIRMED_AFTER) this.unconfirmed()
         return
       }
+      this.failedSince = null
       if (this.watchFailed > 0) this.log('claude: asking what the background sessions are doing works again')
       this.watchFailed = 0
       for (const run of this.views()) {
@@ -1945,7 +2007,10 @@ export class Runs {
         const listed = running.active.find((one) => one.kind === 'background' && (one.session === run.joined!.session || (handle !== null && one.handle === handle)))
         if (listed && listed.session !== run.joined!.session) await this.movedOn(run, listed, running)
         this.placed(run, listed ?? null, asked)
-        this.become(run, listed?.state ?? null)
+        const state = stateOf(listed)
+        /* Nothing was said in it when its record was last read: something may have been since. */
+        if (state === 'needs-you' && run.unsaid && !run.turned && this.now() - (run.unsaidAt ?? 0) >= REREAD_EVERY) await this.settle(run)
+        this.become(run, state)
       }
       /* Where each session this module runs in a terminal of its own is: by its process. */
       for (const run of this.runs.values()) {
@@ -1962,6 +2027,18 @@ export class Runs {
     } finally {
       this.watchBusy = false
     }
+  }
+
+  /** Since when the asking has failed; null while it works. */
+  private failedSince: number | null = null
+
+  /** Nothing has confirmed what the background sessions are doing for `UNCONFIRMED_AFTER`: it is not said any more. */
+  private unconfirmed(): void {
+    const gone = [...this.unviewed.values()]
+    this.unviewed.clear()
+    for (const one of gone) this.announce({ session: one.session, state: null, since: this.now() })
+    for (const run of this.views()) this.become(run, null)
+    if (gone.length) this.changed()
   }
 
   /**
@@ -1990,7 +2067,7 @@ export class Runs {
         const places = read.value
         const entries = Object.entries(places.places).sort(([a], [b]) => a.localeCompare(b))
         if (entries.length === 0) continue
-        const { heads, said } = await this.headsOf(projectPath, places, running)
+        const { heads, said } = await this.headsOf(projectPath, places, running, (id) => background.has(id) && !mine.has(id))
         /* The place whose current session it is first, then every other place that lists it. */
         const claims: [PlaceEntry, string][] = [
           ...entries.flatMap(([, entry]) => (entry.current ? [[entry, entry.current] as [PlaceEntry, string]] : [])),
@@ -2001,7 +2078,9 @@ export class Runs {
           const listed = background.get(head)
           if (!listed || mine.has(head) || next.has(head)) continue
           const was = this.unviewed.get(head)
-          const state = listed.state ?? null
+          const state = stateOf(listed)
+          const entered = places.sessions[head] ?? places.sessions[id]
+          const name = places.sessions[head]?.label ?? ''
           next.set(head, {
             session: head,
             projectPath,
@@ -2009,7 +2088,9 @@ export class Runs {
             label: listed.name || places.sessions[head]?.label || places.sessions[id]?.label || '',
             state,
             since: state === null ? (was && was.state === null ? was.since : this.now()) : this.entered(projectPath, head, state),
-            turned: said.has(head) || Boolean(places.sessions[head]?.turned || places.sessions[head]?.label),
+            started: listed.startedAt ?? (entered ? Date.parse(entered.added) : null),
+            /* The name this module started it under is nobody's word: it stands in the record before any prompt. */
+            turned: said.has(head) || Boolean(places.sessions[head]?.turned) || (name !== '' && !isPlaceName(name, projectPath)),
             ...(state === 'needs-you' && places.sessions[head]?.looked ? { seen: true } : {}),
           })
         }
@@ -2033,21 +2114,24 @@ export class Runs {
   /**
    * Where each session `places` names is now (`headOf`): asked of the program's records once, and
    * kept until the record or what is running changes — a conversation is carried on only by a
-   * process starting on it, which changes what is running.
+   * process starting on it, which changes what is running. What is said in a conversation, and its
+   * title, change without any of that: while one that is `listed` has no title or nothing said in
+   * it, the records are read again every `REREAD_EVERY`.
    */
-  private async headsOf(projectPath: string, places: Places, running: Extract<Running, { known: true }>): Promise<{ heads: Map<string, string>; said: Set<string> }> {
+  private async headsOf(projectPath: string, places: Places, running: Extract<Running, { known: true }>, listed: (id: string) => boolean): Promise<{ heads: Map<string, string>; said: Set<string> }> {
     const ids = recordedIds(places)
     const live = new Set<string>(running.active.map((one) => one.session))
     for (const run of this.runs.values()) if (run.settled) live.add(run.settled)
     const stamp = JSON.stringify([ids, [...live].sort()])
     const kept = this.heads.get(projectPath)
-    if (kept?.stamp === stamp) return kept
+    const wanting = (found: { heads: Map<string, string>; said: Set<string> }) => [...found.heads.values()].some((id) => listed(id) && (!found.said.has(id) || !this.titled.has(id)))
+    if (kept?.stamp === stamp && (this.now() - kept.at < REREAD_EVERY || !wanting(kept))) return kept
     const held = new Map((await this.program.sessions(projectPath, ids)).map((one) => [one.id, one]))
-    for (const one of held.values()) if (one.title) this.learnTitle(one.id, one.title)
+    for (const one of held.values()) this.learn(one)
     const heads = new Map(ids.map((id) => [id, headOf(id, held, live)]))
     /* The conversations whose record holds something said in them: they have had a turn (`Unviewed`). */
-    const said = new Set([...held.values()].filter((one) => one.label || one.firstPrompt || one.lastPrompt).map((one) => one.id))
-    const found = { stamp, heads, said }
+    const said = new Set([...held.values()].filter((one) => spoken(one, projectPath)).map((one) => one.id))
+    const found = { stamp, heads, said, at: this.now() }
     this.heads.set(projectPath, found)
     return found
   }
@@ -2068,7 +2152,7 @@ export class Runs {
       seq: this.noticed,
       session: one.session,
       state: one.state,
-      label: inboxLabel(one.label, one.projectPath, this.ownTitles.get(one.session)) || (one.label ? 'Claude session' : ''),
+      label: saidName({ label: one.label, projectPath: one.projectPath, id: one.session, words: this.ownTitles.get(one.session), branch: this.branches.get(one.session), started: one.started }),
       projectPath: one.projectPath,
       epic: at.epic,
       parts: at.parts.map((id, index) => at.partNames?.[index] || id),
@@ -3128,7 +3212,8 @@ export class Runs {
     if (run.joined) run.joined = { ...run.joined, session: now }
     this.log(`claude: the process behind ${run.id} is now on ${now} (${continued ? 'carried on from' : 'switched from'} ${was}) — recorded as its place's session`)
     const known = (await this.program.sessions(run.projectPath, [now])).find((one) => one.id === now)
-    if (known?.title) this.learnTitle(known.id, known.title)
+    this.learn(known)
+    this.heardSaid(run, known)
     /* A new conversation is called what it is called, which may be nothing yet: never the old one's name. */
     run.label = known?.label || (continued ? run.label : '')
     /* Carried on: the old id is the same conversation a step behind, and is replaced wherever it is. */
@@ -3286,6 +3371,9 @@ export class Runs {
           /* Last: the flag takes every word after it until the next flag. */
           ...(config ? ['--mcp-config', config] : []),
         ]
+    /* What its record says of it now; before the pty, which is listened to from the moment it exists. */
+    const recordedId = settled
+    const known = recordedId ? (await this.program.sessions(projectPath, [recordedId])).find((one) => one.id === recordedId) : undefined
     let pty: Pty
     let screen: Screen
     try {
@@ -3371,16 +3459,23 @@ export class Runs {
       prompt: emptyPrompt(),
     }
     this.runs.set(id, run)
+    if (settled) {
+      const recorded = readPlaces(projectPath)
+      if (recorded.ok && Object.hasOwn(recorded.value.sessions, settled) && recorded.value.sessions[settled]!.turned) run.turned = true
+      this.learn(known)
+      this.heardSaid(run, known)
+    }
     /* A view of it now says it: the row listed for it while nobody had one goes. */
     if (settled && this.unviewed.delete(settled)) this.changed()
     /* What the program said the background session is doing when it was asked, a moment ago; asked again on a clock from here (`watch`). */
-    if (joined?.state && (joined.state !== 'needs-you' || hadTurn(run))) {
-      run.state = joined.state
+    const doing = stateOf(joined)
+    if (doing && (doing !== 'needs-you' || hadTurn(run))) {
+      run.state = doing
       /* The same state the background sweep listed it in, since the same time: the view changes who says it, not what. */
-      run.stateSince = this.entered(projectPath, settled, joined.state)
-      if (joined.state !== 'needs-you') run.turned = true
-      run.seen = run.looking.size > 0 || (joined.state === 'needs-you' && this.lookedAt(projectPath, settled))
-      this.markWorking(projectPath, settled, joined.state, false)
+      run.stateSince = this.entered(projectPath, settled, doing)
+      if (doing !== 'needs-you') run.turned = true
+      run.seen = run.looking.size > 0 || (doing === 'needs-you' && this.lookedAt(projectPath, settled))
+      this.markWorking(projectPath, settled, doing, false)
       if (run.looking.size > 0) this.keepLooked(run)
     }
     this.keepWatching()
@@ -3471,13 +3566,46 @@ export class Runs {
 
   /** The titles conversations have of their own, beside the name they were given: for the Inbox (`inboxLabel`), the newest few thousand. */
   private readonly ownTitles = new Map<string, string>()
+  /** Which of those are titles; the rest are the first thing said in the conversation, until it has one. */
+  private readonly titled = new Set<string>()
+  /** The branch each conversation was last on, for one with neither (`saidName`). */
+  private readonly branches = new Map<string, string>()
 
   learnTitle(id: string, title: string): void {
-    if (!title || this.ownTitles.get(id) === title) return
+    if (!title) return
+    this.titled.add(id)
+    this.callIt(id, title)
+  }
+
+  /** What a conversation's record says it is called: its title, else the first thing said in it, and its branch. A title known is never unlearned. */
+  private learn(known: Recorded | undefined): void {
+    if (!known) return
+    const branch = known.branches?.at(-1)
+    if (branch) {
+      this.branches.delete(known.id)
+      this.branches.set(known.id, branch)
+      while (this.branches.size > 4096) this.branches.delete(this.branches.keys().next().value!)
+    }
+    if (known.title) this.learnTitle(known.id, known.title)
+    else if (known.firstPrompt && !this.ownTitles.has(known.id)) this.callIt(known.id, known.firstPrompt)
+  }
+
+  private callIt(id: string, words: string): void {
+    if (this.ownTitles.get(id) === words) return
     this.ownTitles.delete(id)
-    this.ownTitles.set(id, title)
-    while (this.ownTitles.size > 4096) this.ownTitles.delete(this.ownTitles.keys().next().value!)
+    this.ownTitles.set(id, words)
+    while (this.ownTitles.size > 4096) {
+      const oldest = this.ownTitles.keys().next().value!
+      this.ownTitles.delete(oldest)
+      this.titled.delete(oldest)
+    }
     this.changed()
+  }
+
+  /** Whether anything has been said in the conversation a run holds, as its record says now (`unsaid`). */
+  private heardSaid(run: Run, known: Recorded | undefined): void {
+    run.unsaidAt = this.now()
+    run.unsaid = known?.firstPrompt !== undefined && !spoken(known, run.projectPath)
   }
 
   /** Ask the program whether this session exists yet, and what it is called; record what it says. */
@@ -3491,7 +3619,8 @@ export class Runs {
     run.asked += 1
     const known = (await this.program.sessions(run.projectPath, [run.settled])).find((one) => one.id === run.settled)
     const label = known?.label ?? ''
-    if (known?.title) this.learnTitle(known.id, known.title)
+    this.learn(known)
+    this.heardSaid(run, known)
     if (run.place) {
       /* Started here: it belongs here from its first moment, with its token. Said in the log as the
          hook says it (`autoFile`), so whichever of the two files it, the log shows it was filed. */
@@ -3734,7 +3863,11 @@ export class Runs {
       const row: ActivityRow = {
         id: hit.id,
         state: end.state,
-        label: clip((end.label ?? inboxLabel(entry?.label ?? '', projectPath, this.ownTitles.get(hit.id))).replace(/\s+/g, ' ').trim() || 'Claude session', ACTIVITY_LABEL),
+        label: clip(
+          (end.label ?? '').replace(/\s+/g, ' ').trim() ||
+            saidName({ label: entry?.label ?? '', projectPath, id: hit.id, words: this.ownTitles.get(hit.id), branch: this.branches.get(hit.id), started: entry ? Date.parse(entry.added) : null }),
+          ACTIVITY_LABEL,
+        ),
         ...(Object.keys(place).length > 0 ? { place } : {}),
         since: this.now(),
         detail: clip(end.detail, ACTIVITY_DETAIL),
@@ -3962,7 +4095,7 @@ export class Runs {
     this.tell(run)
     void this.meter(run)
     /* Called only by its place still: its program may have written its title since. */
-    if (run.settled && isPlaceName(run.label, run.projectPath) && !this.ownTitles.has(run.settled)) void this.settle(run).catch(() => {})
+    if (run.settled && isPlaceName(run.label, run.projectPath) && !this.titled.has(run.settled)) void this.settle(run).catch(() => {})
     if (state !== 'needs-you' && state !== 'finished') return
     /* A turn that ended needing the person (protocol 2.55.0: a decision, a refusal, a stall) is told in
        the words of how it ended, and drawn as needing them (`noticeLine`). */
@@ -3987,7 +4120,14 @@ export class Runs {
       seq: this.noticed,
       session: run.settled ?? run.id,
       state,
-      label: inboxLabel(run.label, run.projectPath, this.ownTitles.get(run.settled ?? run.id)) || (run.label ? 'Claude session' : ''),
+      label: saidName({
+        label: run.label,
+        projectPath: run.projectPath,
+        id: run.settled ?? run.id,
+        words: this.ownTitles.get(run.settled ?? run.id),
+        branch: this.branches.get(run.settled ?? run.id),
+        started: run.joined?.startedAt ?? run.startedAt,
+      }),
       projectPath: run.projectPath,
       epic: at?.epic ?? null,
       parts: (at?.parts ?? []).map((id, index) => at?.partNames?.[index] || id),
@@ -4028,7 +4168,7 @@ export class Runs {
   activity(project: string | null = null): ActivityRow[] {
     /* The sessions, and nothing about conversations that belong to no kehikko: that is said on the
        page of the kehikko that has none, not in the Inbox. A host closes an item absent from the list. */
-    return activityRows(this.runs.values(), project, this.unviewed.values(), [...this.extras.values()].flat().concat([...this.toldAdopted.values()]), this.ownTitles)
+    return activityRows(this.runs.values(), project, this.unviewed.values(), [...this.extras.values()].flat().concat([...this.toldAdopted.values()]), this.ownTitles, this.branches)
       .filter((row) => !this.outlived(row))
       .slice(0, ACTIVITY_ITEMS)
   }
