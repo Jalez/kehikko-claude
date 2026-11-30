@@ -2217,6 +2217,8 @@ describe('the activity list a page passes to the host', () => {
         const { dir } = await going()
         const token = adopted(dir)
         const { again } = await restarted(dir, [A])
+        /* Now, as the records another test file left of these ids are older. */
+        again.later(Date.now())
         /* A page outside Kehikot, and one of another project, pass nothing of this one on. */
         again.runs.subscribe({ notices: false, state: () => {}, notice: () => {}, activity: () => {} })
         again.runs.subscribe({ notices: true, project: '/somewhere/else', state: () => {}, notice: () => {}, activity: () => {} })
