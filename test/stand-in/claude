@@ -50,6 +50,14 @@
 # neither is in its help, and asking for either is an error.
 # STANDIN_NOMCP=1 makes it one without `--mcp-config` in its help.
 # STANDIN_NOPLUGINS=1 makes it one without `--plugin-dir` in its help.
+# STANDIN_TRUST=1 makes a folder one it does not trust until a person says so, as
+# the real one does: `--bg` refuses it ("Workspace not trusted"), and a session in
+# a terminal asks first, before it is listed, reports or takes a prompt. An empty
+# line or `1` is yes; anything else ends it. Every line the QUESTION read is kept in
+# `$CLAUDE_CONFIG_DIR/trust-heard`, so a test sees what was typed into it.
+#
+# A first prompt right after `--session-id <id>` is taken as a line typed once the
+# session is at its prompt.
 #
 # Given `--mcp-config <file>` (last on its command line, as the module passes
 # it) it says so in its `args:` line, and the typed line
@@ -100,6 +108,12 @@ if [ "$1" = "agents" ]; then
   done
   if [ -z "$out" ]; then echo "[]"; else printf '[%s\n]\n' "$out"; fi
   exit 0
+fi
+
+trusted="$config/trusted$(pwd -P | sed 's/[^a-zA-Z0-9]/-/g')"
+if [ "$1" = "--bg" ] && [ -n "$STANDIN_TRUST" ] && [ ! -f "$trusted" ]; then
+  echo "Workspace not trusted. Run \`claude\` in $(pwd -P) once and accept the trust prompt, then retry." >&2
+  exit 1
 fi
 
 if [ "$1" = "--bg" ] && [ "$2" != "--resume" ] && [ -n "$STANDIN_BG" ]; then
@@ -175,9 +189,22 @@ mode="$1"
 id="$2"
 record="$dir/$id.jsonl"
 settings=""
-if [ "$3" = "--settings" ]; then
-  if [ -n "$STANDIN_MUTE" ]; then echo "error: unknown option '--settings'"; exit 1; fi
-  settings="$4"
+first=""
+if [ "$mode" = "--session-id" ]; then case "$3" in -*) ;; *) first="$3" ;; esac; fi
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--settings" ]; then
+    if [ -n "$STANDIN_MUTE" ]; then echo "error: unknown option '--settings'"; exit 1; fi
+    settings="$arg"
+  fi
+  prev="$arg"
+done
+
+if [ -n "$STANDIN_TRUST" ] && [ ! -f "$trusted" ] && [ "$mode" != "--attached" ]; then
+  echo "Do you trust the files in this folder? 1. Yes, proceed  2. No, exit"
+  IFS= read -r answer || exit 1
+  printf '%s\n' "$answer" >> "$config/trust-heard"
+  case "$answer" in '' | 1) : > "$trusted" ;; *) echo "stand-in claude: not trusted"; exit 1 ;; esac
 fi
 
 # Run what the settings name for an event, handing it what a hook is handed.
@@ -221,7 +248,11 @@ dots() { n=$1; while [ "$n" -gt 0 ]; do printf '.'; sleep 1; n=$((n - 1)); done;
 ask() { fire PreToolUse; fire PermissionRequest; echo "stand-in claude: may I? (the next line is the answer)"; IFS= read -r answer || exit 0; echo "answered: $answer"; fire PostToolUse; fire Stop; }
 
 trap 'quiet; echo "stand-in claude: hung up"; exit 0' HUP TERM
-while printf '> ' && IFS= read -r line; do
+next() {
+  if [ -n "$first" ]; then line="$first"; first=""; return 0; fi
+  IFS= read -r line
+}
+while printf '> ' && next; do
   [ "$line" = "/exit" ] && { quiet; echo "bye"; exit 0; }
   [ "$line" = "/interrupt" ] && { quiet; echo "interrupted"; continue; }
   [ -z "$line" ] && continue

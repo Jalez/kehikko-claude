@@ -409,7 +409,10 @@ rewritten every time it is started or woken.
 
 Where it cannot run in the background — a folder Claude Code does not trust yet (the trust question
 is asked in the terminal), a copy of Claude Code without `--bg` — it is opened in the terminal as
-before, and ends with this module's server; the next open of its place **resumes** it by id.
+before, and ends with this module's server; the next open of its place **resumes** it by id. A task
+Kehikot starts there is given its brief as the first prompt on the command line, so Claude Code holds
+it until the question is answered and nothing is typed into that; a task not taken within a minute is
+reported as failed, with what to do.
 
 ### What a restart cut off anyway
 

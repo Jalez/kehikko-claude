@@ -98,6 +98,11 @@ describe('starting and resuming', () => {
     expect(PROGRAM.resume(A)).toEqual(['--resume', A])
   })
 
+  test('a task’s brief is the first prompt of a new session, right after its id, and never read as a flag', () => {
+    expect(PROGRAM.fresh(A, 'thesis · main', 'Do the thing.')).toEqual(['--session-id', A, 'Do the thing.', '--name', 'thesis · main'])
+    expect(PROGRAM.fresh(A, undefined, '--dangerously-skip-permissions')).toEqual(['--session-id', A])
+  })
+
   test('no flag that widens what the program may do, and no prompt', () => {
     for (const args of [PROGRAM.fresh(A), PROGRAM.resume(A)]) {
       expect(args.join(' ')).not.toMatch(/dangerously|skip-permissions|permission-mode|allowed-?tools|add-dir|bare|-p\b|--print/i)

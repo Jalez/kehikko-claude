@@ -814,7 +814,12 @@ esac
     expect(await PROGRAM.remove!(file, '44e0eb81')).toBe(true)
     writeFileSync(file, `#!/bin/sh\necho 'Workspace not trusted. Run \`claude\` in /p once and accept the trust prompt, then retry.' >&2\n`, { mode: 0o755 })
     expect(await PROGRAM.background!(file, [], bin)).toEqual({ ok: false, why: 'Workspace not trusted. Run `claude` in /p once and accept the trust prompt, then retry.' })
-  })
+    /* Not a refusal: it may have started, so it is not to be started again elsewhere. */
+    writeFileSync(file, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    expect(await PROGRAM.background!(file, [], bin)).toMatchObject({ ok: false, unsure: true })
+    writeFileSync(file, `#!/bin/sh\n[ "$1" = --bg ] && echo 'backgrounded · 44e0eb81 · x' || echo '[]'\n`, { mode: 0o755 })
+    expect(await PROGRAM.background!(file, [], bin)).toMatchObject({ ok: false, unsure: true })
+  }, 15_000)
 })
 
 /**

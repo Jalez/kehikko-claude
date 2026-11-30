@@ -318,7 +318,7 @@ export type Command = keyof typeof COMMANDS
 const ENTER_AFTER = 250
 /** How recently a conversation was used for a message to resume it when it is asleep: older unread messages are never unread (`MESSAGES_UNREAD_MS`). */
 const ASLEEP_FOR = 24 * 60 * 60_000
-/** How long a session resumed for a message, opened here, is given to come to its prompt before what came is typed. */
+/** How long a session resumed for a message, opened here, is given to come to its prompt before what came is typed, and a task's to take its brief. */
 const RESUME_READY_MS = 60_000
 /** The place of the project itself: no epic, no parts, no kehikko (an Inbox line carries no place for it, `rowPlace`). */
 export const NOWHERE: NamedPlace = { epic: null, parts: [], kehikko: null }
@@ -465,8 +465,9 @@ export type Opening =
        */
       unwatched?: true
       /**
-       * The first prompt to wake it with in the background (protocol 2.48.0: messages that came for
-       * it while it was asleep). Never from a page: only `resumeFor` sets it.
+       * Its first prompt: to wake it with in the background (protocol 2.48.0: messages that came for
+       * it while it was asleep), or a new one's, wherever it runs (a task's brief). Never from a page:
+       * only `resumeFor` and `startTask` set it.
        */
       line?: string
       cols: number
@@ -697,7 +698,7 @@ export interface Run {
   unchecked: 'too-old' | 'failed' | null
   /** Put away by `rest`, so that its viewers are told that and not that it ended. */
   rested: boolean
-  /** Woken in the background with a first prompt (`Opening.line`: messages that came for it asleep). */
+  /** Started with its first prompt on its command line (`Opening.line`): nothing is typed into it for that. */
   lined?: true
   /** When the program was last asked which conversation this run's process is showing (see `track`). */
   trackedAt: number
@@ -1748,7 +1749,7 @@ export class Runs {
     settled: string | null,
     place: NamedPlace,
     line?: string,
-  ): Promise<{ ok: true; active: Active; session: string; kept: string; token: string; doors: SessionDoor[]; folders: string[] } | { ok: false; why: string }> {
+  ): Promise<{ ok: true; active: Active; session: string; kept: string; token: string; doors: SessionDoor[]; folders: string[] } | { ok: false; why: string; unsure?: true }> {
     const program = this.program
     if (!program.background || !program.backgroundArgs) return { ok: false, why: `this ${program.name} cannot run a session in the background` }
     const read = settled ? readPlaces(projectPath) : null
@@ -2352,8 +2353,15 @@ export class Runs {
    * Start a NEW conversation for one of Kehikot's own tasks (`agent.tasks`, protocol 2.88.0), fed
    * `brief` as its first prompt, filed under `place` like any conversation a place starts. The way
    * `resumeFor` starts one: `start` with no viewer, in the background with the brief as its first
-   * prompt (`launch`), or — when this copy cannot run one there — in this module's terminal, and the
-   * brief typed in once it is at its prompt. Its id is the one `find`, `bring` and the record use.
+   * prompt (`launch`), or — when this copy cannot run one there — in this module's terminal. Its id is
+   * the one `find`, `bring` and the record use.
+   *
+   * The brief is the first prompt on the command line either way. In a terminal Claude Code may ask the
+   * person something before it takes one (whether to trust the folder), and it is Claude Code that holds
+   * the brief until then and takes it once: nothing is typed here, so nothing is ever typed into that
+   * question. It has the brief when it has recorded the conversation or reported a turn. One that has
+   * not within the wait is a failure, in words, and goes on running for the person to answer; one whose
+   * terminal ends first (answered no, this module stopping) takes the brief with it.
    */
   async startTask(projectPath: string, place: NamedPlace, brief: string, title: string, handle?: string): Promise<{ ok: true; session: string } | { ok: false; why: string }> {
     const root = projectRoot(projectPath)
@@ -2362,8 +2370,8 @@ export class Runs {
     /* The handle `start` answered (protocol 2.99.0) is where the task is, until the program says its id. */
     if (handle) this.taskHandles.set(handle, { session: null, projectPath: project, place })
     this.know(project)
-    /* A first prompt that reads as a flag is not given on the command line (`backgroundArgs`): it is typed in. */
-    const line = brief.trimStart().startsWith('-') ? undefined : brief
+    /* A first prompt is never to read as a flag (`backgroundArgs`, `fresh`). */
+    const line = brief.trimStart().startsWith('-') ? `Task: ${brief}` : brief
     const run = await this.start(project, this.program.newId(), {
       what: 'session',
       projectPath: project,
@@ -2373,7 +2381,7 @@ export class Runs {
       unwatched: true,
       cols: 120,
       rows: 40,
-      ...(line ? { line } : {}),
+      line,
     })
     if ('code' in run) {
       this.log(`claude: a task could not be started in ${project} — ${run.why}`)
@@ -2389,26 +2397,26 @@ export class Runs {
     const written = born(project, place, session, run.token, { label: title })
     if (!written.ok) this.log(`claude: ${written.error}`)
     this.changed()
-    this.log(`claude: a task started ${session} in ${project}${run.lined ? ' with its brief as its first prompt' : ', and its brief is typed in at its prompt'}`)
-    /* In this module's terminal: started once it is at its prompt and has the brief (this runs after
-       `start` answered, protocol 2.99.0, so it is waited for). One that ends first did not start. */
-    if (!run.lined) {
-      const until = this.now() + RESUME_READY_MS
-      while (!run.ended && this.now() < until) {
-        if (this.standing(run).state === 'idle') {
-          void this.deliver(run.settled ?? run.id, brief)
-          return { ok: true, session }
-        }
-        await new Promise((done) => setTimeout(done, 250))
-      }
-      if (run.ended) {
+    this.log(`claude: a task started ${session} in ${project} with its brief as its first prompt`)
+    if (run.joined) return { ok: true, session }
+    /* In this module's terminal: started once it has the brief (this runs after `start` answered,
+       protocol 2.99.0, so it is waited for). One that ends first did not start. */
+    const until = this.now() + RESUME_READY_MS
+    for (;;) {
+      const ended = run.ended
+      await this.settle(run).catch(() => {})
+      if (hadTurn(run)) return { ok: true, session: run.settled ?? session }
+      if (ended) {
         const said = this.backgroundRefused.get(project)
         const why = `${this.program.name} ended before it was ready for the task${said ? ` (${said.replace(/\.$/, '')})` : ''}`
         if (handle) this.taskHandles.set(handle, { session: null, projectPath: project, place, failed: why })
         return { ok: false, why }
       }
+      if (this.now() >= until) break
+      await new Promise((done) => setTimeout(done, 250))
     }
-    return { ok: true, session }
+    this.log(`claude: ${session} has not taken its task within ${Math.round(RESUME_READY_MS / 1000)} s`)
+    return { ok: false, why: `${this.program.name} has not taken the task. It may be asking you something first, such as whether to trust this folder. Open the conversation and answer it: the task is then given, once. If it ends first, start the task again.` }
   }
 
   /**
@@ -3212,6 +3220,9 @@ export class Runs {
         woken = { token: woke.token, doors: woke.doors, folders: woke.folders }
         if (settled) settled = woke.session
         else id = woke.session
+      } else if (woke.unsure && asked.line && !settled) {
+        /* It may be running there with the brief: started here too, the work would be done twice. */
+        return { code: CLOSED.failed, why: `${this.program.name} did not say whether it took the task (${woke.why.replace(/\.$/, '')}). Look among this project's Claude conversations before starting it again.` }
       } else {
         this.log(`claude: ${settled ?? 'a new conversation'} could not be run in the background (${woke.why}) — opened in this terminal instead, where it ends with this module`)
         this.backgroundRefused.set(projectPath, woke.why)
@@ -3261,10 +3272,13 @@ export class Runs {
     const status = !joined && plugin && token && able.tells ? this.statusLineFor(projectPath, plugin) : null
     /* The folders beside the project the person gave this project's sessions (folders.ts): read as the project is, without asking file by file. */
     const folders = joined ? [] : extraFolders(readSettings(projectPath).folders, projectPath)
+    /* A new conversation's first prompt (a task's brief). One resumed here is typed into at its prompt instead (`resumeFor`). */
+    const line = joined || settled ? undefined : asked.line
+    if (line) lined = true
     const args = joined
       ? this.program.attach(joined.handle!)
       : [
-          ...(settled ? this.program.resume(settled, name || undefined) : this.program.fresh(id, name || undefined)),
+          ...(settled ? this.program.resume(settled, name || undefined) : this.program.fresh(id, name || undefined, line)),
           ...(tells ? this.program.reports(tellLine, status ?? {}) : status && this.program.settingsArgs ? this.program.settingsArgs(status) : []),
           ...folderFlags(folders),
           /* Every module's skills, for this one process: nothing is written into the person's config. */
@@ -4123,6 +4137,8 @@ export class Runs {
          session that is done: putting it away would kill that work. It goes on being kept until the
          program says otherwise — its next turn ends with the count — or a person ends it. */
       if (run.background > 0 || run.crons > 0) continue
+      /* A task's conversation that has not taken its brief is asking the person something first: ended, the brief goes with it. */
+      if (run.lined && !run.joined && !hadTurn(run)) continue
       const finished = run.state === 'finished'
       const quietFor = this.now() - (finished ? Math.max(run.stateSince, run.attendedAt) : run.stirredAt)
       if (quietFor < this.quiet) continue
@@ -4140,7 +4156,8 @@ export class Runs {
     run.viewers.delete(viewer)
     run.joining.delete(viewer)
     if (run.looking.delete(viewer) && run.looking.size === 0) this.left(run)
-    if (run.what !== 'session' || run.ended || run.viewers.size + run.joining.size > 0 || run.touched || run.settled || run.idle) return
+    /* Never one started with a first prompt: it holds that, whether or not it has been recorded yet. */
+    if (run.what !== 'session' || run.ended || run.viewers.size + run.joining.size > 0 || run.touched || run.settled || run.lined || run.idle) return
     run.idle = setTimeout(() => {
       run.idle = null
       if (run.ended || run.viewers.size + run.joining.size > 0 || run.touched) return
