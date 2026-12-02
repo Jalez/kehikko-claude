@@ -965,8 +965,10 @@ export interface ActivityRow {
    * turn or subagent that was research. One of the manifest's `events`; absent for none.
    */
   event?: string
-  /** A question the person can answer from the Inbox (protocol 2.55.0): a decision the agent asked, a refused action. */
+  /** A question the agent asked (protocol 2.55.0): a decision, a refused action. Answered in the session (2.120.0); the Inbox notifies. */
   question?: ActivityQuestion
+  /** The session the row is about (protocol 2.120.0): one row per conversation in the Inbox, and where Go to it lands. */
+  session?: string
   /** Rows that wait alike are one group, for a host to show as one with a count (`ACTIVITY_GROUP`). */
   group?: string
   /**
@@ -1041,8 +1043,9 @@ export function activityRows(runs: Iterable<Run>, project: string | null = null,
         since: run.refused.at,
         detail: clip(refused.detail, ACTIVITY_DETAIL),
         event: REFUSED_EVENT,
-        /* Answered from the Inbox (protocol 2.55.0): the answer is typed into this session as the person's. */
+        /* Its words (protocol 2.55.0), answered in this session (2.120.0): the Inbox notifies and Go to it lands here. */
         ...(question && run.settled ? { question } : {}),
+        session: run.settled ?? run.id,
         project: run.projectPath,
       })
     }
@@ -1059,6 +1062,7 @@ export function activityRows(runs: Iterable<Run>, project: string | null = null,
         detail: clip(run.decision.detail, ACTIVITY_DETAIL),
         event: DECISION_EVENT,
         ...(question && run.settled ? { question } : {}),
+        session: run.settled ?? run.id,
         project: run.projectPath,
       })
       /* The turn that asked it: that item is the decision's, said once. */
@@ -1082,9 +1086,10 @@ export function activityRows(runs: Iterable<Run>, project: string | null = null,
       detail: clip(detail, ACTIVITY_DETAIL),
       ...(state === 'attention' && !end ? { group: WAITING } : {}),
       ...(end?.event ? { event: end.event } : {}),
-      /* A decision or a refusal, answered from the Inbox (protocol 2.55.0): only for a conversation with
-         an id the host's messages can reach (`settled`), which a session that has had a turn has. */
+      /* A decision or a refusal (protocol 2.55.0), answered in this session (2.120.0): only for a
+         conversation with an id (`settled`), which a session that has had a turn has. */
       ...(end && run.settled && turnQuestion(end, to) ? { question: turnQuestion(end, to)! } : {}),
+      session: run.settled ?? run.id,
       project: run.projectPath,
     })
   }
@@ -1211,6 +1216,7 @@ export function recordRows(places: Places, projectPath: string, now: number, tit
         detail: clip(end.detail, ACTIVITY_DETAIL),
         event: DECISION_EVENT,
         question: turnQuestion(end, { module: ID, session: id })!,
+        session: id,
         project: projectPath,
       })
     }
@@ -3873,6 +3879,7 @@ export class Runs {
         detail: clip(end.detail, ACTIVITY_DETAIL),
         ...(end.event ? { event: end.event } : {}),
         ...(question ? { question } : {}),
+        session: hit.id,
         project: projectPath,
       }
       this.toldAdopted.set(hit.id, row)

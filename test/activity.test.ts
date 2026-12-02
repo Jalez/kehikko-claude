@@ -72,7 +72,9 @@ describe('how a turn ended, as the protocol takes it (protocol 2.55.0)', () => {
       run({ id: 'f', settled: 'f', state: 'working', refused: { tool: 'Bash', action: 'rm -rf build', reason: '[Irreversible Local Destruction]', at: 5 }, crons: 0 }),
     ])
     expect(activityItemsSchema.safeParse(rows).success).toBe(true)
-    expect(rows.find((one) => one.id === 'd')!.question).toEqual({ text: 'Which branch?', choices: ['main', 'release'], to: { module: 'kehikot.claude', session: 'd' } })
+    /* Protocol 2.120.0: answered in the session, without choices; the row names its session. */
+    expect(rows.find((one) => one.id === 'd')!.question).toEqual({ text: 'Which branch?', to: { module: 'kehikot.claude', session: 'd' } })
+    expect(rows.find((one) => one.id === 'd')!.session).toBe('d')
     expect(rows.find((one) => one.id === 'e')!.question).toBeUndefined()
     expect(rows.find((one) => one.id === 'f:refused')).toMatchObject({ state: 'attention', event: 'action-refused', question: { to: { module: 'kehikot.claude', session: 'f' } } })
   })

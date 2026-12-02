@@ -505,15 +505,16 @@ the person is the protocol's rule (`turnEnd`), applied at `Stop`:
 
 | the turn ended… | Inbox item |
 |---|---|
-| with `tell_finished({ event: "needs-decision", label, choices })` | `attention`, "Needs your decision", the question and its choices on the item, answerable from the Inbox |
+| with `tell_finished({ event: "needs-decision", label })`, the question asked in the reply | `attention`, "Needs your decision", the question's words and the session on the item (protocol 2.120.0); the person answers in the session |
 | with `tell_finished({ event: "done" })` or `"research-complete"` | `done` |
 | after auto mode refused an action (`PermissionDenied`), with nothing declared | `attention`, "Action refused": "Allow Bash: git push --force?", why, and what granting it means |
 | with background tasks or scheduled wake-ups still pending (`background_tasks`, `session_crons` in `Stop`) | `done`, "turn ended; N background tasks still running" |
 | any other way | `attention`, "Stopped without finishing" (plain `done` when the person watched it stop) |
 
 A refusal is an item of its own the moment it happens (`<session>:refused`), until the next prompt.
-An answer from the Inbox is typed into the session as the person's message; the prompt it makes
-withdraws the item. **Remind the agent to say how its turn ended** (`remindTurnEnd`, the protocol's
+The person answers in the session itself (since protocol 2.120.0 the Inbox notifies and does not
+answer); the prompt they type withdraws the item. An answer sent from the Inbox before that is an
+ordinary stored message and is still delivered once. **Remind the agent to say how its turn ended** (`remindTurnEnd`, the protocol's
 `REMIND_TURN_SETTING`, on by default since 1.30.0; before it, "Send a stalled turn back once",
 `sendBackStalls`, off) answers a stall's `Stop` hook once a prompt with a block of `tell.sh`'s own
 words: call `tell_finished` with done, or with needs-decision and the question, or set up a wake (a
@@ -531,7 +532,13 @@ a chime — so only a new turn or a new question moves it. `entered` in live.ts.
 or with Next — the host comes to its place and says which item (`kehikot.opened`, protocol 2.35.0).
 The page puts that conversation on screen, as an ask to show it is: with several conversations at one
 place, the one the item is about, not whichever the place opened. On screen is looked at, so its
-"needs you" goes.
+"needs you" goes. **Go to it** (protocol 2.120.0, `opened.go`): once that conversation is on screen the
+page lands on the question (`kehikot-agent-kit/page/land-on`): the foot of the screen for a question
+Claude Code draws now (a permission dialog), else the decision's or refusal's last line searched for in
+the scrollback; not found, it says "Opened the conversation; the question is further up." It answers the
+host once (`land`: `question`, `conversation`, or `none` when the conversation did not come on screen in
+4 s). From the press until a key is let go, a held key's repeats reach no session (`keyGate`). Nothing is
+typed.
 
 **Told, not read.** Claude Code runs a command of the caller's choosing when those things happen — its
 hooks. This module attaches them to the sessions it starts, and to nothing else, by adding one thing to

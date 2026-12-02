@@ -245,3 +245,16 @@ export function itemSession(item: string): string | null {
   const bare = item.replace(/^(?:cut-off|resumed):/, '').replace(/:(?:decision|refused|agent:.*)$/, '')
   return bare.length > 0 && !bare.includes(':') ? bare : null
 }
+
+/**
+ * Whether an item's question is drawn by the program NOW, at the foot of its screen (protocol 2.120.0,
+ * Go to it): the session's own item while it waits for the person (a permission dialog). A decision or
+ * a refused action (`:decision`, `:refused`) was asked in the agent's reply, further up: it is searched for.
+ */
+export const asksLive = (item: string): boolean => itemSession(item) === item
+
+/** How long Go to it waits for its conversation to be on screen before it says it could not open it, in ms. */
+export const LAND_WITHIN_MS = 4000
+
+/** What Go to it says when the conversation did not come on screen in time. */
+export const NOT_OPENED = 'The conversation could not be opened here: it may be another place’s, or no longer this module’s.'
