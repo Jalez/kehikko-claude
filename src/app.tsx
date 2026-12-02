@@ -15,7 +15,7 @@ import { api as realApi, type Api } from './api.ts'
 import { NoConversationBar } from './view/bar.tsx'
 import { ToldPanel } from './view/told.tsx'
 import type { Told } from './api.ts'
-import { DISCONNECT, LAND_WITHIN_MS, MAKE_OWN, NOT_CONNECTED, NOT_OPENED, RESUME, TOLD, VIEW, asksLive, connected, disconnectedLine, itemSession, resumeToggle, showStep, STATUS_LINE, statusLineToggle, viewHeader, NEW } from './view/conversations.ts'
+import { DISCONNECT, MAKE_OWN, NOT_CONNECTED, NOT_OPENED, RESUME, TOLD, VIEW, asksLive, connected, disconnectedLine, itemSession, landingStep, resumeToggle, showStep, STATUS_LINE, statusLineToggle, viewHeader, NEW } from './view/conversations.ts'
 import type { Landed } from 'kehikot-agent-kit/page/land-on'
 import { ElsewhereQuestion } from './view/elsewhere.tsx'
 import { FOOT, SAID_MS, USAGE_TICK_MS, WORKING, doorsWords, footerItems, type FooterState } from './view/footer.ts'
@@ -119,7 +119,6 @@ export interface Hosted {
   expand?: () => Promise<unknown>
 }
 
-/** Whether the host's greeting says it takes `activity.set`, and so makes notices from it. */
 /** Go to it (protocol 2.120.0): what the page that hears `kehikot.opened` reads of the view that lands. */
 export interface GoTo {
   lander: MutableRefObject<((question: string | null, live: boolean) => Landed | null) | null>
@@ -127,6 +126,7 @@ export interface GoTo {
   doings: MutableRefObject<readonly ActivityItem[]>
 }
 
+/** Whether the host's greeting says it takes `activity.set`, and so makes notices from it. */
 export function holdsActivity(answers: readonly string[] | null | undefined): boolean {
   return Array.isArray(answers) && answers.includes('activity.set')
 }
@@ -173,12 +173,12 @@ export function App() {
       const started = Date.now()
       landingTimer.current = setInterval(() => {
         const landed = viewNow.current === session && lander.current ? lander.current(question, asksLive(item)) : null
-        if (!landed && Date.now() - started < LAND_WITHIN_MS) return
+        const said = landingStep(landed, Date.now() - started)
+        if (!said) return
         if (landingTimer.current) clearInterval(landingTimer.current)
         landingTimer.current = null
-        if (!landed) land('none', NOT_OPENED)
-        else if (landed.landed === 'question') land('question')
-        else land('conversation', landed.why)
+        if (said.landed === 'question') land('question')
+        else land(said.landed, said.why)
       }, 250)
     },
   }, {

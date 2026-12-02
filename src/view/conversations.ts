@@ -1,4 +1,5 @@
 import type { HeaderItemInput } from 'kehikot-module-protocol'
+import type { Landed } from 'kehikot-agent-kit/page/land-on'
 
 import type { Listing, Row } from '../../doors.ts'
 import { MARKS, ago } from './places.ts'
@@ -258,3 +259,16 @@ export const LAND_WITHIN_MS = 4000
 
 /** What Go to it says when the conversation did not come on screen in time. */
 export const NOT_OPENED = 'The conversation could not be opened here: it may be another place’s, or no longer this module’s.'
+
+/** What Go to it says back to the host (`land` of `kehikot.opened`, protocol 2.120.0). */
+export type Landing = { landed: 'question' } | { landed: 'conversation' | 'none'; why: string }
+
+/**
+ * One look while Go to it waits for its conversation (protocol 2.120.0): `landed` is what the view on
+ * screen did (`landOn`), null while the conversation is not on screen yet. Null back is "look again";
+ * past `LAND_WITHIN_MS` with nothing landed it is `none`, said, and never cleared by the host.
+ */
+export function landingStep(landed: Landed | null, waited: number): Landing | null {
+  if (landed) return landed.landed === 'question' ? { landed: 'question' } : { landed: 'conversation', why: landed.why }
+  return waited < LAND_WITHIN_MS ? null : { landed: 'none', why: NOT_OPENED }
+}
