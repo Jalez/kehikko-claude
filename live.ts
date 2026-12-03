@@ -3534,6 +3534,8 @@ export class Runs {
 
   private follow(run: Run): void {
     let asked = 0
+    let askAgain: ReturnType<typeof setTimeout> | null = null
+    const unsettled = () => run.what === 'session' && (!run.settled || (!run.label && run.asked < LABEL_TRIES))
     run.pty.onData((chunk) => {
       run.stirredAt = this.now()
       run.printedAt = run.stirredAt
@@ -3546,13 +3548,30 @@ export class Runs {
       for (const since of run.joining.values()) since.push(chunk)
       /* A new session exists once the program has written its record, which
          is when the person first says something. Asked when the program
-         speaks rather than on a clock, and not more often than this. */
-      if (run.what === 'session' && (!run.settled || (!run.label && run.asked < LABEL_TRIES)) && this.now() - asked >= SETTLE_EVERY) {
+         speaks rather than on a clock, and not more often than this. What it
+         says inside that wait is asked about once more when the wait is over:
+         the program writes its record a moment after it starts to answer a
+         first prompt, so the ask that answer brings can come too soon, and a
+         program that then goes quiet would not be known as recorded until it
+         spoke again. */
+      const since = this.now() - asked
+      if (unsettled() && since >= SETTLE_EVERY) {
         asked = this.now()
         void this.settle(run)
-      } else if (run.what === 'session' && run.settled && this.now() - run.trackedAt >= TRACK_EVERY) {
+      } else {
+        if (unsettled() && !askAgain) {
+          askAgain = setTimeout(
+            () => {
+              askAgain = null
+              if (run.ended || !unsettled()) return
+              asked = this.now()
+              void this.settle(run).catch(() => {})
+            },
+            Math.min(SETTLE_EVERY, Math.max(0, SETTLE_EVERY - since)),
+          )
+        }
         /* Which conversation is on screen is asked while the program speaks, and not more often than this. */
-        void this.track(run).catch(() => {})
+        if (run.what === 'session' && run.settled && this.now() - run.trackedAt >= TRACK_EVERY) void this.track(run).catch(() => {})
       }
     })
     run.pty.onExit(({ exitCode }) => {
@@ -3560,6 +3579,7 @@ export class Runs {
       removeConfig(run.config)
       removePlugin(run.plugin)
       if (run.idle) clearTimeout(run.idle)
+      if (askAgain) clearTimeout(askAgain)
       this.runs.delete(run.id)
       /* Gone: no state to show for it, and nothing held about it is still true. */
       if (run.what === 'session') {
