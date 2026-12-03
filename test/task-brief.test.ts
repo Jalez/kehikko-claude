@@ -194,6 +194,9 @@ describe('a task whose program asks something before it takes the brief', () => 
     m.later(5 * 60 * 60_000)
     expect(m.runs.rest()).toEqual([])
     expect(run.ended).toBe(false)
+    /* The start has stopped waiting for it: answered from here on, nothing but what the program prints says it took the brief. */
+    await until(() => m.reports.length > 0)
+    expect(m.reports[0]).toMatchObject({ outcome: 'failed' })
     m.runs.type(run, '\r')
     await until(() => m.given().length > 0)
     expect(m.given()).toEqual(['Review !4721.'])
