@@ -4,11 +4,11 @@ import { foldersIssue } from './folders.ts'
 import { SETTINGS, SETTINGS_FILE } from './settings.ts'
 import { isSetupKey, readSetup, writeSetup } from './setup.ts'
 
-import { TICKET, elsewhereOf, sameProject, theRuns, type Elsewhere, type Run, type Runs } from './live.ts'
+import { NOWHERE, TICKET, elsewhereOf, placeOf, sameProject, theRuns, type Elsewhere, type Run, type Runs } from './live.ts'
 import { ADOPT, DELIVER_PATH, ID, MANIFEST as DECLARED, VERSION } from './manifest.ts'
 import { isKehikkoKey, kehikkoOf, placeKey, readPlaceKey, type Place } from './place.ts'
 import { PROGRAM, headOf, home, type Program, type Recorded, type Running, type State } from './program.ts'
-import { PLACE_TOKEN, WHERE, assign, detach, follow, homeOf, isDetached, ownOf, projectRoot, readPlaces, readSettings, recordedIds, rekey, sessionsAt, writeSettings, type Places } from './record.ts'
+import { PLACE_TOKEN, WHERE, assign, detach, follow, homeOf, isDetached, ownOf, projectRoot, readPlaces, readSettings, recordedIds, rekey, sessionsAt, writeSettings, type NamedPlace, type Places } from './record.ts'
 import { enable, enabled, hookCommand, settingsFile } from './hook.ts'
 import { here } from './here.ts'
 import { placeSpace } from './spaces.ts'
@@ -869,7 +869,9 @@ export async function answer(
     const id = query.get('session') ?? ''
     if (!PROGRAM.isId(id)) return bad('that is not a session id')
     const runs = theRuns()
-    const at = runs.taskAt(id)
+    /* Protocol 2.121.0: ANY conversation this module keeps, by its own id — not only a task's. A conversation no run
+       holds is looked up in the record of the project the host's greeting named (`projectPath`). */
+    const at = runs.taskAt(id) ?? keptAt(query.get('projectPath'), id)
     /* A handle `start` answered (protocol 2.99.0): the conversation it stands for, or null while Claude Code starts it. */
     const handled = runs.handled(id)
     return ok({
@@ -1059,3 +1061,17 @@ export const stream: Stream = (method, path, query, emit, ticket) => {
   return { close }
 }
 
+
+/**
+ * Where a conversation this module keeps is filed, for the page that shows it alone (`agent.tasks`'s view, protocol
+ * 2.121.0): the project's record names it, at its home place or at none. Null for a project with no record, or an id
+ * the record does not name — nothing is guessed.
+ */
+export function keptAt(projectPath: string | null | undefined, id: string): { projectPath: string; place: NamedPlace } | null {
+  if (!projectPath) return null
+  const read = readPlaces(projectPath)
+  if (!read.ok || !recordedIds(read.value).includes(id)) return null
+  const home = homeOf(read.value, id)
+  const entry = home ? read.value.places[home] : undefined
+  return { projectPath, place: entry ? placeOf(entry) : NOWHERE }
+}
