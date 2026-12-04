@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 
-import { KEHIKOT_DIR, kehikotDir, messageChoicesSchema, moduleDir, moduleFile, within } from 'kehikot-module-protocol'
+import { KEHIKOT_DIR, kehikotDir, messageChoicesSchema, moduleDir, moduleFile, taskStepSchema, within } from 'kehikot-module-protocol'
 
 import type { CutOff } from './cutoff.ts'
 import { foldersOf, refusedFolders } from './folders.ts'
@@ -231,6 +231,12 @@ export interface SessionEntry {
    * `at` is the item's `since`: a dismissed one stays dismissed. Gone once the person answers.
    */
   decision?: KeptDecision
+  /**
+   * The step of a plan it was started for (`agent.tasks`'s `start`, protocol 2.117.0), as the host wrote it:
+   * what `/api/kehikot/place` says beside its place (protocol 2.124.0), a hint the host checks against its
+   * own record of the start. Written once, when the task starts.
+   */
+  step?: { module: string; epic: string; id: string }
 }
 
 /** A question as it is kept: when it was asked, its whole text and its choices. */
@@ -452,6 +458,7 @@ export function follow(projectPath: string | null | undefined, from: string, to:
     const now = places.sessions[to]!
     if (was?.home && !now.home) now.home = was.home
     if (was?.token && !now.token) now.token = was.token
+    if (was?.step && !now.step) now.step = was.step
     /* Its question too: asked by the conversation, not by the step behind it. */
     if (was?.decision) {
       now.decision ??= was.decision
@@ -559,13 +566,14 @@ export function born(
   place: NamedPlace,
   id: string,
   token: string | null,
-  about: { label?: string; lastActive?: number } = {},
+  about: { label?: string; lastActive?: number; step?: { module: string; epic: string; id: string } } = {},
   now = Date.now(),
 ): Result<Places> {
   return change(projectPath, (places) => {
     describe(places, id, about, now)
     const entry = places.sessions[id]!
     if (token && PLACE_TOKEN.test(token)) entry.token = token
+    if (about.step) entry.step = { module: about.step.module, epic: about.step.epic, id: about.step.id }
     /* A disconnected one opened again at a place is not started there: it stays disconnected. */
     if (isDetached(places, id)) return
     listAt(places, place, id)
@@ -712,6 +720,7 @@ function describe(places: Places, id: string, about: { label?: string; lastActiv
     ...(was?.resumed ? { resumed: was.resumed } : {}),
     ...(was?.cutOff ? { cutOff: was.cutOff } : {}),
     ...(was?.decision ? { decision: was.decision } : {}),
+    ...(was?.step ? { step: was.step } : {}),
   }
 }
 
@@ -899,6 +908,7 @@ function tidy(raw: unknown): Places {
         resumed?: { at?: unknown; told?: unknown }
         cutOff?: { through?: unknown; open?: unknown }
         decision?: { at?: unknown; text?: unknown; choices?: unknown }
+        step?: unknown
       }
       const via = entry.seen?.via
       const cut = cutOffOf(entry.cutOff)
@@ -924,10 +934,17 @@ function tidy(raw: unknown): Places {
         ...(typeof entry.resumed?.at === 'string' ? { resumed: { at: entry.resumed.at, ...(entry.resumed.told === true ? { told: true } : {}) } } : {}),
         ...(cut ? { cutOff: cut } : {}),
         ...(decision ? { decision } : {}),
+        ...(stepOf(entry.step) ? { step: stepOf(entry.step)! } : {}),
       }
     }
   }
   return out
+}
+
+/** A kept step as read back (`taskStepSchema`'s shape), or null for anything that is not one. */
+function stepOf(raw: unknown): { module: string; epic: string; id: string } | null {
+  const read = taskStepSchema.safeParse(raw)
+  return read.success ? { module: read.data.module, epic: read.data.epic, id: read.data.id } : null
 }
 
 /** A kept question as read back, or null for anything that is not one. */

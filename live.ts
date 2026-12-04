@@ -17,7 +17,9 @@ import { contextOf, readStatus, type Context, type Status } from './meter.ts'
 import { limitsNow, mergeLimits, readLimits, type Limits } from './usage.ts'
 import { isKehikkoKey, kehikkoOf, placeKey, sortedParts, type Kehikko } from './place.ts'
 import { readSpace, type SpaceStep } from './spaces.ts'
-import { PERSON_FRAME, cutOffs, cutOffWords, lastPrompt, midTurn, type CutOff } from './cutoff.ts'
+import { PERSON_FRAME, cutOffs, cutOffWords, lastPrompt, lastPromptSaid, midTurn, type CutOff } from './cutoff.ts'
+import type { TurnRecorder } from 'kehikot-agent-kit/record/turns'
+import type { AgentTaskStopResult, TaskStep } from 'kehikot-module-protocol'
 import { PROGRAM, headOf, home, recordFile, sessionName, tailOf, type Active, type ActiveStatus, type Able, type Program, type Recorded, type Running, type State } from './program.ts'
 import { PLACE_TOKEN, assign, attach, born, byToken, follow, homeOf, isDetached, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedIds, sighted, stayDetached, tokenFor, type KeptDecision, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
 import { decisionReply, endReply, type AnswerWay, type Standing } from './told.ts'
@@ -32,6 +34,7 @@ import { AGENT_ID, AGENT_TYPE, FOUND_MOST, isResearch, subagentMeta, type Found,
 import { context, guard, readTold, toldWords, unguardedHook, type GuardAnswer, type HookAnswer, type Said, type Started } from './context.ts'
 import type { PlacedGuard } from 'kehikot-module-protocol'
 import { ID } from './manifest.ts'
+import { stepRecorder } from './stepRecord.ts'
 
 /**
  * The sessions that are running, and the socket a page watches one through.
@@ -813,6 +816,8 @@ export interface RecordedPlace {
   parts: string[]
   /** The kehikko's key; null for a place with none, or filed under an older host's row number. */
   kehikko: string | null
+  /** The step it was started for (protocol 2.124.0): a hint the host checks against its own record of the start. Absent for none. */
+  step?: TaskStep
 }
 
 export type Refusal = { code: number; why: string; elsewhere?: Elsewhere }
@@ -1408,6 +1413,8 @@ export interface RunsOptions {
   runtime?: string
   /** Asks the host who provides the work queue (`askedProviders`, protocol 2.81.0); a test stands one in. Absent: none is provided. */
   services?: FindProviders
+  /** Adds a step's conversation's turns to the step's record (stepRecord.ts, protocol 2.124.0). Absent: nothing is recorded. */
+  recorder?: TurnRecorder | null
 }
 
 /**
@@ -1416,6 +1423,8 @@ export interface RunsOptions {
  */
 export class Runs {
   readonly runs = new Map<string, Run>()
+  /** What adds a step's conversation's turns to the step's record (stepRecord.ts); null for none. */
+  private readonly recorder: TurnRecorder | null
   /** The guards the host last handed for each session token (protocol 2.61.0), for its Bash hook. In memory: a restart asks again. */
   private readonly guardsKept = new Map<string, { at: number; guards: PlacedGuard[] }>()
   /** The work queue the host names (workQueue.ts): what a session is told about handing it heavy work, in its own words. */
@@ -1505,6 +1514,7 @@ export class Runs {
     this.port = options.port ?? (() => null)
     this.now = options.now ?? Date.now
     this.log = options.log ?? (() => {})
+    this.recorder = options.recorder ?? null
     const every = options.every === undefined ? Math.min(REST_EVERY, this.quiet) : options.every
     if (every !== null) setInterval(() => this.rest(), every).unref?.()
     this.watchEvery = options.watchEvery === undefined ? WATCH_EVERY : options.watchEvery
@@ -2453,7 +2463,7 @@ export class Runs {
    * not within the wait is a failure, in words, and goes on running for the person to answer; one whose
    * terminal ends first (answered no, this module stopping) takes the brief with it.
    */
-  async startTask(projectPath: string, place: NamedPlace, brief: string, title: string, handle?: string): Promise<{ ok: true; session: string } | { ok: false; why: string }> {
+  async startTask(projectPath: string, place: NamedPlace, brief: string, title: string, handle?: string, step?: TaskStep): Promise<{ ok: true; session: string } | { ok: false; why: string }> {
     const root = projectRoot(projectPath)
     if (!root.ok) return { ok: false, why: root.error }
     const project = root.value
@@ -2479,12 +2489,12 @@ export class Runs {
       return { ok: false, why: run.why }
     }
     const session = run.settled ?? run.id
-    this.tasks.set(session, { projectPath: project, place })
+    this.tasks.set(session, { projectPath: project, place, ...(step ? { step } : {}) })
     if (handle) this.taskHandles.set(handle, { session, projectPath: project, place })
     while (this.taskHandles.size > 256) this.taskHandles.delete(this.taskHandles.keys().next().value!)
     if (this.tasks.size > 256) this.tasks.delete(this.tasks.keys().next().value!)
     /* Filed under its place at once, with its title, before its program has recorded it. */
-    const written = born(project, place, session, run.token, { label: title })
+    const written = born(project, place, session, run.token, { label: title, ...(step ? { step } : {}) })
     if (!written.ok) this.log(`claude: ${written.error}`)
     this.changed()
     this.log(`claude: a task started ${session} in ${project} with its brief as its first prompt`)
@@ -2524,7 +2534,7 @@ export class Runs {
   }
 
   /** The tasks started here (`startTask`), by session: where each was started. */
-  private readonly tasks = new Map<string, { projectPath: string; place: NamedPlace }>()
+  private readonly tasks = new Map<string, { projectPath: string; place: NamedPlace; step?: TaskStep }>()
 
   /** What Claude Code last said when it would not run a conversation in the background, by project: the reason a task gives when its terminal also ends. */
   private readonly backgroundRefused = new Map<string, string>()
@@ -3003,7 +3013,10 @@ export class Runs {
     const said = (conversation: string, key: string | null): RecordedPlace | null => {
       const place = key ? readPlaceKey(key) : null
       if (!place) return null
-      return { conversation, epic: place.epic, parts: place.parts, kehikko: place.kehikko && 'key' in place.kehikko ? place.kehikko.key : null }
+      /* The step it was started for (protocol 2.124.0), as the record keeps it, or the task started here before the record has it. */
+      const entry = recorded && Object.hasOwn(recorded.sessions, conversation) ? recorded.sessions[conversation] : undefined
+      const step = entry?.step ?? this.tasks.get(conversation)?.step
+      return { conversation, epic: place.epic, parts: place.parts, kehikko: place.kehikko && 'key' in place.kehikko ? place.kehikko.key : null, ...(step ? { step } : {}) }
     }
     if (run) {
       const conversation = run.settled ?? run.id
@@ -3583,6 +3596,7 @@ export class Runs {
       this.runs.delete(run.id)
       /* Gone: no state to show for it, and nothing held about it is still true. */
       if (run.what === 'session') {
+        void this.recorder?.forget(run.settled ?? run.id)
         run.state = null
         this.tell(run)
       }
@@ -4080,6 +4094,7 @@ export class Runs {
         if (run.settled) this.keepDecision(run.projectPath, run.settled, run.decision)
       }
       run.told = null
+      this.recordTurn(run, end)
     }
     const state = this.program.signal(event)
     /* The counts of background tasks still running and scheduled wake-ups, which only a turn's end
@@ -4512,6 +4527,51 @@ export class Runs {
   }
 
   /**
+   * A turn of a conversation ended: added to its step's record when it was started for one (stepRecord.ts,
+   * protocol 2.124.0). The person's words are read from Claude Code's transcript only then, and only for a
+   * conversation with a step: the last prompt they typed, by the rule `lastPrompt` keeps (cutoff.ts).
+   */
+  private recordTurn(run: Run, end: TurnEnd): void {
+    if (!this.recorder || !run.token) return
+    const settled = run.settled
+    const projectPath = run.projectPath
+    const words = async (): Promise<string | null> => {
+      const file = settled ? await recordFile(projectPath, settled) : null
+      return file ? (lastPromptSaid(await tailOfFile(file, CUTOFF_TAIL))?.words ?? null) : null
+    }
+    this.recorder.turn(settled ?? run.id, { token: run.token, end, words })
+  }
+
+  /** What a step's record is owed is added now (a test; the gap is the recorder's own otherwise). */
+  recorderSettled(): Promise<void> {
+    return this.recorder?.settle() ?? Promise.resolve()
+  }
+
+  /**
+   * Stop a task this module started (`agent.tasks`'s `stop`, protocol 2.122.0, relayed for a module since
+   * 2.125.0): by the handle `start` answered or by the conversation's id. Its process ends as on a person's
+   * End; a conversation this module runs in the background is stopped (`claude stop`), and kept. `gone`
+   * for a conversation no task here started; `cannot`, in words, for one this module only views.
+   */
+  stopTask(asked: string): AgentTaskStopResult {
+    const handled = this.taskHandles.get(asked)
+    const session = handled?.session ?? asked
+    if (!handled && !this.tasks.has(session)) return { outcome: 'gone', why: '' }
+    if (handled && !handled.session && !handled.failed) {
+      return { outcome: 'cannot', why: `${this.program.name} is still starting this task, so there is nothing to stop yet. Ask again once it has started.` }
+    }
+    const run = this.find(session)
+    /* Not running here: it already stopped (or never started), and stopping a stopped run says so. */
+    if (!run || run.what !== 'session' || run.ended) return { outcome: 'stopped', why: '' }
+    if (run.joined && !run.owned) {
+      return { outcome: 'cannot', why: `${this.program.name} runs this conversation in the background, started outside this module, so it can only be stopped where it was started.` }
+    }
+    this.end(run.id)
+    this.log(`claude: stopped task ${session}, as the host asked`)
+    return { outcome: 'stopped', why: '' }
+  }
+
+  /**
    * End a session because a person chose to. False when nothing by that id is
    * running. For a view of a background session what ends is the view: the
    * pty holds `claude attach`, and hanging that up leaves the session running.
@@ -4635,6 +4695,7 @@ export function theRuns(log: (line: string) => void = () => {}): Runs {
     },
     screen: headless,
     services: askedProviders(ID),
+    recorder: stepRecorder(),
   })
   held[HELD] = runs
   /* A message to a session idle at its prompt wakes it (protocol 2.43.0): the protocol's rule, typed through `wake`. */
