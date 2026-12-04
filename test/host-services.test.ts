@@ -60,6 +60,7 @@ function needs(held: string[] = [], told: unknown[] = []): HostNeeds {
     holds: (id) => held.includes(id),
     told: (projectPath, assigned) => void told.push([projectPath, assigned]),
     start: async () => ({ ok: false, why: 'not here' }),
+    stop: () => ({ outcome: 'gone', why: '' }),
     vouch: async () => ({ ok: true }),
   }
 }

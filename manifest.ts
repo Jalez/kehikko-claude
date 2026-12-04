@@ -118,6 +118,9 @@ export const PREFERRED_PORT = 8010
  * - **`uses: ['services:read']`** (protocol 2.81.0): `services.find` for `work.queue`, so what a session
  *   is told about handing heavy work to a queue (after a restart, when its guards went unasked) is the
  *   providing module's own words from its descriptor. With none provided, no queue is mentioned.
+ * - **`uses: ['steps:record']`** (protocol 2.124.0): a conversation started for a step adds each turn to
+ *   the step's record with `record.add` (stepRecord.ts): what the person said and what the agent did, one
+ *   summary line each. A host before 2.124.0 does not answer it; nothing is said and nothing fails.
  * - **`uses: ['events:emit']`, `emits: [NOTICES]`.** The one thing it asks a
  *   host: to carry a line saying that a session a person is not looking at
  *   has finished, or has stopped to wait for them. Reading the context is not
@@ -202,7 +205,7 @@ export const MANIFEST: Manifest = manifestSchema.parse({
   reveal: 'over',
   declares: {
     protocol: `>=${PROTOCOL} <${PROTOCOL + 1}`,
-    uses: ['events:emit', 'activity:report', 'agents:message', 'view:expand', 'state:keep', 'services:read'],
+    uses: ['events:emit', 'activity:report', 'agents:message', 'view:expand', 'state:keep', 'services:read', 'steps:record'],
     /* This module runs Claude Code sessions and loads the kehikko-bound skills of the modules on a
        session's kehikko into them (protocol 2.21.0). A host routes those skills to a module that
        says so; one built with 2.21.0 that says nothing is not treated as a skill loader. */
@@ -217,7 +220,8 @@ export const MANIFEST: Manifest = manifestSchema.parse({
      server is answered (`vouchHost`). */
   services: {
     'conversations.finder': { name: 'Claude', program: 'Claude Code', find: '/api/conversations/find', bring: '/api/conversations/bring' },
-    'agent.tasks': { name: 'Claude', program: 'Claude Code', start: '/api/tasks/start', view: '/app?session={session}' },
+    /* `stop` (protocol 2.122.0, asked for a module since 2.125.0): a task's conversation is stopped as on a person's End. */
+    'agent.tasks': { name: 'Claude', program: 'Claude Code', start: '/api/tasks/start', view: '/app?session={session}', stop: '/api/tasks/stop' },
     /* Its program's setup outside Kehikot (protocol 2.91.0): this module holds the choice (`setup.ts`); the host writes Claude Code's config. */
     /* Messaging is the host's (protocol 2.96.0); this module delivers to its conversations and places an outside one (`/kehikot-here`). */
     'agent.delivery': { name: 'Claude', program: 'Claude Code', deliver: DELIVER_PATH, adopt: ADOPT },

@@ -837,6 +837,28 @@ its list again, its bar goes, and it puts that conversation on screen):
   serves the text at `GET /kehikot/skills/kehikot-here.md`; the host shows it and installs it on
   the person's press.
 
+## A step's record
+
+A conversation Kehikot started for a step (`agent.tasks`'s `start` with `step`) adds each of its turns to
+that step's record (protocol 2.124.0, `record.add`, `stepRecord.ts` over `kehikot-agent-kit/record/turns`):
+
+- **What the person said**, as a `said` row: the last prompt they typed, read from the conversation's
+  transcript by the rule the cut-off notices use (`lastPromptSaid` in cutoff.ts), at the turn's end and
+  only for a conversation that has a step.
+- **What the agent did**, as a `did` row: what it declared with `tell_finished`, or how its turn ended
+  (asked a decision, an action refused, stopped without finishing). Never its reply or a tool's output.
+- One line each, at most the protocol's line; an address, a folder outside the project and anything that
+  looks like a secret are left out. Turns ending close together are added as one row each kind.
+- The step is what the HOST's place answer says for the conversation's token, and the row goes with that
+  token, so the host adds it only to that step. The module's own record keeps the step too (`step` on the
+  session), said beside the place at `/api/kehikot/place` as the protocol's hint.
+- A host that does not answer `record.add` (before 2.124.0) is not told anything, and nothing fails.
+
+`agent.tasks`'s `stop` (`/api/tasks/stop`, protocol 2.122.0, asked for a module since 2.125.0) stops a task
+started here as a person's End does: its process ends, a background one is stopped with `claude stop`, and
+the conversation is kept. A conversation no task here started is `gone`; one this module only views is
+`cannot`, in words.
+
 ## Where its data lives
 
 `<project>/.kehikot/claude/places.json`, and nowhere else:

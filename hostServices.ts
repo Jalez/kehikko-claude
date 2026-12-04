@@ -2,11 +2,15 @@ import {
   CONVERSATION_MATCHES,
   LIMITS,
   agentTaskStartParams,
+  agentTaskStopParams,
   conversationsBringParams,
   conversationsFindParams,
   sameConversationPlace,
   type AgentTaskStartParams,
   type AgentTaskStartResult,
+  type AgentTaskStopParams,
+  type AgentTaskStopResult,
+  type TaskStep,
   type ConversationCandidate,
   type ConversationMatch,
   type ConversationPlace,
@@ -180,7 +184,9 @@ export interface HostNeeds {
   /** The record changed under this project: what `here.ts` tells (`Runs.told`). */
   told(projectPath: string, assigned?: { key: string; session: string }): void
   /** Start a new conversation with a first prompt (`Runs.startTask`); `handle`, what `start` answered, is followed to it. */
-  start(projectPath: string, place: NamedPlace, brief: string, title: string, handle?: string): Promise<{ ok: true; session: string } | { ok: false; why: string }>
+  start(projectPath: string, place: NamedPlace, brief: string, title: string, handle?: string, step?: TaskStep): Promise<{ ok: true; session: string } | { ok: false; why: string }>
+  /** Stop a task started here (`Runs.stopTask`): by the handle `start` answered, or the conversation's id. */
+  stop(session: string): AgentTaskStopResult
   /** Where `tasks.report` goes, for a test (the host this module was started by, otherwise). */
   report?: { env?: Record<string, string | undefined>; fetch?: typeof fetch; log?: (line: string) => void }
   /** Whether the host's server sent this request (`vouchHost`). */
@@ -306,11 +312,21 @@ export async function startTask(asked: AgentTaskStartParams, needs: Pick<HostNee
   return acceptTask(
     handle,
     async () => {
-      const started = await needs.start(root.value, place, asked.brief, asked.title, handle)
+      const started = await needs.start(root.value, place, asked.brief, asked.title, handle, asked.step)
       return started.ok ? { ok: true, conversation: started.session } : { ok: false, why: clip(started.why, LIMITS.REASON) }
     },
     { module: ID, ...needs.report, log: needs.report?.log ?? ((line) => console.log(`claude: ${line}`)) },
   )
+}
+
+/**
+ * `stop` (protocol 2.122.0; a module may have the host ask it since 2.125.0): stop a task started here. Its
+ * process ends as on a person's End, and the conversation is kept. A conversation no task here started is
+ * `gone`; one this module cannot stop is `cannot`, in words.
+ */
+export function stopTask(asked: AgentTaskStopParams, needs: Pick<HostNeeds, 'stop'>): AgentTaskStopResult {
+  const said = needs.stop(asked.session)
+  return { outcome: said.outcome, why: clip(said.why, LIMITS.REASON) }
 }
 
 /* ------------------------------------------------------------------ the door */
@@ -319,17 +335,18 @@ export async function startTask(asked: AgentTaskStartParams, needs: Pick<HostNee
 export const FIND_PATH = '/api/conversations/find'
 export const BRING_PATH = '/api/conversations/bring'
 export const START_PATH = '/api/tasks/start'
+export const STOP_PATH = '/api/tasks/stop'
 
 /** The largest body read: a brief is up to 32 000 characters, and JSON may spell each in six bytes. */
 const BODY_MOST = 256 * 1024
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
 
-/** The three routes as one `Before`, each held to the host before its body is read. */
+/** The four routes as one `Before`, each held to the host before its body is read. */
 export function hostDoor(needs: () => HostNeeds): Before {
   return async (request, { url }) => {
     const path = url.pathname
-    if (path !== FIND_PATH && path !== BRING_PATH && path !== START_PATH) return undefined
+    if (path !== FIND_PATH && path !== BRING_PATH && path !== START_PATH && path !== STOP_PATH) return undefined
     if (request.method !== 'POST') return json({ ok: false, error: 'this door takes POST' }, 405)
     const said = needs()
     const vouched = await said.vouch(request.headers)
@@ -352,6 +369,11 @@ export function hostDoor(needs: () => HostNeeds): Before {
       if (!parsed.success) return json({ ok: false, error: 'that is not a bring: { project, session, to, from }' }, 400)
       return json(await bringConversation(parsed.data, said))
     }
+    if (path === STOP_PATH) {
+      const parsed = agentTaskStopParams.safeParse(body)
+      if (!parsed.success) return json({ ok: false, error: 'that is not a stop: { project, session, why }' }, 400)
+      return json(stopTask(parsed.data, said))
+    }
     const parsed = agentTaskStartParams.safeParse(body)
     if (!parsed.success) return json({ ok: false, error: 'that is not a task: { project, brief, place, title }' }, 400)
     return json(await startTask(parsed.data, said))
@@ -368,7 +390,8 @@ export const HOST_DOOR: Before = hostDoor(() => {
       return Boolean(run && !run.ended)
     },
     told: (projectPath, assigned) => runs.told(projectPath, assigned),
-    start: (projectPath, place, brief, title, handle) => runs.startTask(projectPath, place, brief, title, handle),
+    start: (projectPath, place, brief, title, handle, step) => runs.startTask(projectPath, place, brief, title, handle, step),
+    stop: (session) => runs.stopTask(session),
     vouch: (headers) => vouchHost(headers),
   }
 })
