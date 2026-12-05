@@ -50,6 +50,10 @@
 # neither is in its help, and asking for either is an error.
 # STANDIN_NOMCP=1 makes it one without `--mcp-config` in its help.
 # STANDIN_NOPLUGINS=1 makes it one without `--plugin-dir` in its help.
+# STANDIN_NOREADS=1 makes it one without `--permission-mode` and `--disallowedTools` in its help.
+# STANDIN_RUNS=<file> appends each run that holds a conversation (not --help, agents,
+# attach, stop or rm) as one line of its arguments to that file, so a test reads how
+# each was run (protocol 2.126.0: whether it was held to reading).
 # STANDIN_TRUST=1 makes a folder one it does not trust until a person says so, as
 # the real one does: `--bg` refuses it ("Workspace not trusted"), and a session in
 # a terminal asks first, before it is listed, reports or takes a prompt. An empty
@@ -75,6 +79,10 @@ if [ "$1" = "--help" ]; then
     [ -z "$STANDIN_NOMCP" ] && echo "  --mcp-config <configs...>  Load MCP servers from JSON files or strings (space-separated)"
     [ -z "$STANDIN_NOPLUGINS" ] && echo "  --plugin-dir <path>      Load a plugin from a directory or .zip for this session only"
     [ -n "$STANDIN_BG" ] && echo "  --bg, --background       Start the session in the background and return immediately"
+    if [ -z "$STANDIN_NOREADS" ]; then
+      echo "  --permission-mode <mode>  Permission mode to use for the session (choices: \"acceptEdits\", \"bypassPermissions\", \"default\", \"plan\")"
+      echo "  --disallowedTools, --disallowed-tools <tools...>  Comma or space-separated list of tool names to deny"
+    fi
     if [ -z "$STANDIN_NOAGENTS" ]; then
       echo "Commands:"
       echo "  agents [options]         Manage background agents"
@@ -89,6 +97,7 @@ if [ "$1" = "--help" ]; then
 fi
 
 config="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+case "$1" in agents|attach|stop|rm) ;; *) [ -n "$STANDIN_RUNS" ] && { printf '%s ' "$@" | tr '\n' ' '; echo; } >> "$STANDIN_RUNS" ;; esac
 running="$config/sessions"
 jobs="$config/jobs"
 
@@ -131,6 +140,10 @@ if [ "$1" = "--bg" ] && [ "$2" != "--resume" ] && [ -n "$STANDIN_BG" ]; then
   bg=$!
   printf '{"pid":%s,"id":"%s","cwd":"%s","kind":"background","startedAt":%s000,"sessionId":"%s","name":"stand-in","status":"busy","state":"working"}' "$bg" "$short" "$(pwd -P)" "$(date +%s)" "$id" > "$running/$bg.json"
   printf '%s' "$bg" > "$jobs/$short/pid"; printf '%s' "$id" > "$jobs/$short/session"; pwd -P > "$jobs/$short/cwd"
+  # Its first prompt is taken at once, so it keeps a record, as the real one does once it has a turn.
+  newfolder=$(pwd -P | sed 's/[^a-zA-Z0-9]/-/g')
+  mkdir -p "$config/projects/$newfolder"
+  printf '{"type":"user","isSidechain":false,"sessionId":"%s","cwd":"%s","message":{"role":"user","content":"a task"}}\n' "$id" "$(pwd -P)" >> "$config/projects/$newfolder/$id.jsonl"
   echo "backgrounded · $short · stand-in"
   exit 0
 fi

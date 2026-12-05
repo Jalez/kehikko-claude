@@ -221,7 +221,16 @@ export const MANIFEST: Manifest = manifestSchema.parse({
   services: {
     'conversations.finder': { name: 'Claude', program: 'Claude Code', find: '/api/conversations/find', bring: '/api/conversations/bring' },
     /* `stop` (protocol 2.122.0, asked for a module since 2.125.0): a task's conversation is stopped as on a person's End. */
-    'agent.tasks': { name: 'Claude', program: 'Claude Code', start: '/api/tasks/start', view: '/app?session={session}', stop: '/api/tasks/stop' },
+    /* `prepare` (protocol 2.126.0): a conversation that only reads, held to it by Claude Code's own plan mode and refused tools (`readOnly` in program.ts). */
+    'agent.tasks': {
+      name: 'Claude',
+      program: 'Claude Code',
+      start: '/api/tasks/start',
+      view: '/app?session={session}',
+      stop: '/api/tasks/stop',
+      takes: ['prepare'],
+      reads: 'Claude Code runs in plan mode with Edit, Write, MultiEdit, NotebookEdit, Bash and ExitPlanMode refused, on every start and resume; its Kehikot doors list it only tools that read.',
+    },
     /* Its program's setup outside Kehikot (protocol 2.91.0): this module holds the choice (`setup.ts`); the host writes Claude Code's config. */
     /* Messaging is the host's (protocol 2.96.0); this module delivers to its conversations and places an outside one (`/kehikot-here`). */
     'agent.delivery': { name: 'Claude', program: 'Claude Code', deliver: DELIVER_PATH, adopt: ADOPT },

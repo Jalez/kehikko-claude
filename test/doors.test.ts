@@ -182,10 +182,18 @@ describe('what a place holds', () => {
       const old = 'epic=thesis;parts=-;kehikko=3'
       const keyed = 'epic=thesis;parts=-;kehikko=key:4072c9e5'
       const file = join(dir, '.kehikot', 'claude', 'places.json')
+      /*
+       * The first read of a project begins this module's look at what a restart cut off there (`recover`), which may
+       * write its own mark on a conversation (`cutOff`) — asynchronously, so before or after the read below depending on
+       * the machine. That look is not a rekey: it is let finish first, and only then is the file taken as it stands.
+       */
+      await listing(dir, old, runs)
+      await runs.recovered(dir)
       const before = readFileSync(file, 'utf8')
 
-      /* Reading the keyed place finds nothing, and moves nothing. */
+      /* Reading the keyed place finds nothing, and moves nothing — also once everything it began has finished. */
       expect(((await listing(dir, keyed, runs)) as Listing).sessions).toEqual([])
+      await runs.recovered(dir)
       expect(readFileSync(file, 'utf8')).toBe(before)
 
       const body = { projectPath: dir, kehikko: { key: '4072c9e5', name: 'writing', id: 28 } }

@@ -184,7 +184,7 @@ export interface HostNeeds {
   /** The record changed under this project: what `here.ts` tells (`Runs.told`). */
   told(projectPath: string, assigned?: { key: string; session: string }): void
   /** Start a new conversation with a first prompt (`Runs.startTask`); `handle`, what `start` answered, is followed to it. */
-  start(projectPath: string, place: NamedPlace, brief: string, title: string, handle?: string, step?: TaskStep): Promise<{ ok: true; session: string } | { ok: false; why: string }>
+  start(projectPath: string, place: NamedPlace, brief: string, title: string, handle?: string, step?: TaskStep, prepare?: boolean): Promise<{ ok: true; session: string } | { ok: false; why: string }>
   /** Stop a task started here (`Runs.stopTask`): by the handle `start` answered, or the conversation's id. */
   stop(session: string): AgentTaskStopResult
   /** Where `tasks.report` goes, for a test (the host this module was started by, otherwise). */
@@ -312,7 +312,7 @@ export async function startTask(asked: AgentTaskStartParams, needs: Pick<HostNee
   return acceptTask(
     handle,
     async () => {
-      const started = await needs.start(root.value, place, asked.brief, asked.title, handle, asked.step)
+      const started = await needs.start(root.value, place, asked.brief, asked.title, handle, asked.step, asked.prepare === true)
       return started.ok ? { ok: true, conversation: started.session } : { ok: false, why: clip(started.why, LIMITS.REASON) }
     },
     { module: ID, ...needs.report, log: needs.report?.log ?? ((line) => console.log(`claude: ${line}`)) },
@@ -390,7 +390,7 @@ export const HOST_DOOR: Before = hostDoor(() => {
       return Boolean(run && !run.ended)
     },
     told: (projectPath, assigned) => runs.told(projectPath, assigned),
-    start: (projectPath, place, brief, title, handle, step) => runs.startTask(projectPath, place, brief, title, handle, step),
+    start: (projectPath, place, brief, title, handle, step, prepare) => runs.startTask(projectPath, place, brief, title, handle, step, prepare),
     stop: (session) => runs.stopTask(session),
     vouch: (headers) => vouchHost(headers),
   }
