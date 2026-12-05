@@ -76,13 +76,13 @@ describe('finding the binary', () => {
 
 describe('whether a copy can do what is asked of it', () => {
   test('one with both flags can', async () => {
-    expect(await PROGRAM.supports(STAND_IN)).toEqual({ ok: true, missing: null, tells: true, lists: true, names: false, configures: true, plugins: true, backgrounds: false })
+    expect(await PROGRAM.supports(STAND_IN)).toEqual({ ok: true, missing: null, tells: true, lists: true, names: false, configures: true, plugins: true, backgrounds: false, reads: true })
   })
 
   test('one whose help has no --session-id is too old, and the flag is named', async () => {
     const bin = scratch('old')
     writeFileSync(join(bin, 'claude'), `#!/bin/sh\nSTANDIN_OLD=1 exec "${STAND_IN}" "$@"\n`, { mode: 0o755 })
-    expect(await PROGRAM.supports(join(bin, 'claude'))).toEqual({ ok: false, missing: '--session-id', tells: false, lists: false, names: false, configures: false, plugins: false, backgrounds: false })
+    expect(await PROGRAM.supports(join(bin, 'claude'))).toEqual({ ok: false, missing: '--session-id', tells: false, lists: false, names: false, configures: false, plugins: false, backgrounds: false, reads: false })
   })
 
   test('one whose help cannot be read is not called too old: nothing was learned', async () => {
@@ -322,7 +322,7 @@ describe('asking what is running', () => {
 
   test('a copy with `agents` and `attach` in its help can be asked; one without either cannot, and is not called too old to use', async () => {
     expect((await PROGRAM.supports(STAND_IN)).lists).toBe(true)
-    expect(await PROGRAM.supports(wrapped('noagents', 'STANDIN_NOAGENTS=1'))).toEqual({ ok: true, missing: null, tells: true, lists: false, names: false, configures: true, plugins: true, backgrounds: false })
+    expect(await PROGRAM.supports(wrapped('noagents', 'STANDIN_NOAGENTS=1'))).toEqual({ ok: true, missing: null, tells: true, lists: false, names: false, configures: true, plugins: true, backgrounds: false, reads: true })
   })
 
   test('the option `--agents` in an older help is not the command `agents`', async () => {
@@ -505,5 +505,17 @@ describe('what Claude Code appends to a record', () => {
   test('a place’s name is one line, never a flag', () => {
     expect(sessionName(['hippos-portal', 'kiosk-info-reel', '', 'main'])).toBe('hippos-portal · kiosk-info-reel · main')
     expect(sessionName(['--yolo\n', 'x'])).toBe('yolo · x')
+  })
+})
+
+describe('a conversation that only reads (protocol 2.126.0)', () => {
+  test('is run in plan mode with every tool that changes something refused, ExitPlanMode among them, each flag one argument', () => {
+    expect(PROGRAM.readOnly!()).toEqual(['--permission-mode', 'plan', '--disallowedTools=Edit,Write,MultiEdit,NotebookEdit,Bash,ExitPlanMode'])
+  })
+  test('a copy without the two flags cannot be held to it', async () => {
+    const bin = scratch('noreads')
+    writeFileSync(join(bin, 'claude'), `#!/bin/sh\nSTANDIN_NOREADS=1 exec "${STAND_IN}" "$@"\n`, { mode: 0o755 })
+    expect((await PROGRAM.supports(join(bin, 'claude'))).reads).toBe(false)
+    expect((await PROGRAM.supports(STAND_IN)).reads).toBe(true)
   })
 })

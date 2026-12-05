@@ -1,5 +1,5 @@
 import { afterAll, test } from 'bun:test'
-import { copyFileSync, chmodSync, existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs'
+import { copyFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 
@@ -9,7 +9,7 @@ import { answer } from '../doors.ts'
 import { HOST_DOOR, START_PATH } from '../hostServices.ts'
 import { freshToken } from '../doorConfig.ts'
 import { here, type HereNeeds } from '../here.ts'
-import { Runs, deliveryOf, headless } from '../live.ts'
+import { Runs, deliveryOf, headless, theRuns } from '../live.ts'
 import { ID, MANIFEST } from '../manifest.ts'
 import { placeKey } from '../place.ts'
 import { PROGRAM, type Active, type Program } from '../program.ts'
@@ -48,8 +48,9 @@ function standIn(behaviour: { bootMs: number; fails?: boolean }): () => void {
   const bin = dir()
   copyFileSync(join(import.meta.dir, 'stand-in', 'claude'), join(bin, 'claude'))
   chmodSync(join(bin, 'claude'), 0o755)
-  const had = { PATH: process.env.PATH, STANDIN_BG: process.env.STANDIN_BG, STANDIN_BOOT_MS: process.env.STANDIN_BOOT_MS, STANDIN_BOOT_FAILS: process.env.STANDIN_BOOT_FAILS }
+  const had = { PATH: process.env.PATH, STANDIN_BG: process.env.STANDIN_BG, STANDIN_BOOT_MS: process.env.STANDIN_BOOT_MS, STANDIN_BOOT_FAILS: process.env.STANDIN_BOOT_FAILS, STANDIN_RUNS: process.env.STANDIN_RUNS }
   process.env.PATH = `${bin}${delimiter}${process.env.PATH ?? ''}`
+  process.env.STANDIN_RUNS = RUNS
   process.env.STANDIN_BG = '1'
   process.env.STANDIN_BOOT_MS = String(behaviour.bootMs)
   if (behaviour.fails) process.env.STANDIN_BOOT_FAILS = '1'
@@ -70,6 +71,31 @@ function standIn(behaviour: { bootMs: number; fails?: boolean }): () => void {
           /* Gone already. */
         }
       }
+    }
+  }
+}
+
+/** Every run of the stand-in that held a conversation, one line of its arguments each (protocol 2.126.0). */
+const RUNS = join(dir(), 'runs')
+const runLines = (): string[] => (existsSync(RUNS) ? readFileSync(RUNS, 'utf8').split('\n').filter(Boolean) : [])
+/** Held to reading, by Claude Code's own measure: plan mode, and every tool that changes something refused. */
+/* Named here, not read from program.ts: the measure is Claude Code's tools, not the module's own list. */
+const WRITING_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash', 'ExitPlanMode']
+const heldToReading = (line: string): boolean => {
+  const denied = /--disallowedTools=(\S+)/.exec(line)?.[1]?.split(',') ?? []
+  return line.includes('--permission-mode plan') && WRITING_TOOLS.every((tool) => denied.includes(tool))
+}
+
+/** Stop the stand-in's background process of one conversation, so the next open runs the program again for it. */
+function asleep(conversation: string): void {
+  const sessions = join(process.env.CLAUDE_CONFIG_DIR ?? '', 'sessions')
+  if (!existsSync(sessions)) return
+  for (const file of readdirSync(sessions)) {
+    if (!readFileSync(join(sessions, file), 'utf8').includes(conversation)) continue
+    try {
+      process.kill(Number(file.replace(/\.json$/, '')))
+    } catch {
+      /* Gone already. */
     }
   }
 }
@@ -131,6 +157,29 @@ test('meets the agent-module conformance', async () => {
     tasks: {
       start: startThroughTheDoor,
       program: async (behaviour) => standIn(behaviour),
+      /* Protocol 2.126.0: a conversation that only reads is run in plan mode with the changing tools refused, started or resumed. */
+      prepare: {
+        held: () => runLines().map(heldToReading),
+        resume: async (conversation) => {
+          asleep(conversation)
+          /* Its loop ends at its next second. */
+          await Bun.sleep(1500)
+          const runs = theRuns()
+          const at = runs.taskAt(conversation)
+          if (!at) return { ok: false, why: 'This module started no such conversation.' }
+          const run = await (runs as unknown as { start(path: string, id: string, asked: unknown): Promise<{ code?: number; why?: string }> }).start(at.projectPath, conversation, {
+            what: 'session',
+            projectPath: at.projectPath,
+            projectId: null,
+            place: at.place,
+            session: conversation,
+            unwatched: true,
+            cols: 120,
+            rows: 40,
+          })
+          return 'code' in run ? { ok: false, why: run.why ?? 'it would not resume' } : { ok: true }
+        },
+      },
     },
   })
 }, 60_000)

@@ -5,7 +5,7 @@ import type { IncomingMessage } from 'node:http'
 import { basename, join } from 'node:path'
 import type { Duplex } from 'node:stream'
 
-import { PROJECT_ID, projectFile, readProjectFile } from 'kehikot-module-protocol'
+import { PREPARE_SAYS, PROJECT_ID, projectFile, readProjectFile } from 'kehikot-module-protocol'
 import type { RunSockets } from 'kehikot-module-protocol/run'
 import { workFactsOf, HOST_DOOR_MODULE, askHost, isStableDoor, messageDelivery, mintTicket, pasted, sameTicket, startingHost, watchKnownProjects, type DeliverySession, type KnownProjects, type KnownProjectsOptions } from 'kehikot-module-protocol/serve'
 import type { DeliveryState, KehikkoSkill, RecordedPlaceResult, SessionFacts } from 'kehikot-module-protocol'
@@ -21,7 +21,7 @@ import { PERSON_FRAME, cutOffs, cutOffWords, lastPrompt, lastPromptSaid, midTurn
 import type { TurnRecorder } from 'kehikot-agent-kit/record/turns'
 import type { AgentTaskStopResult, TaskStep } from 'kehikot-module-protocol'
 import { PROGRAM, headOf, home, recordFile, sessionName, tailOf, type Active, type ActiveStatus, type Able, type Program, type Recorded, type Running, type State } from './program.ts'
-import { PLACE_TOKEN, assign, attach, born, byToken, follow, homeOf, isDetached, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedIds, sighted, stayDetached, tokenFor, type KeptDecision, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
+import { PLACE_TOKEN, assign, attach, born, readsOnly, byToken, follow, homeOf, isDetached, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedIds, sighted, stayDetached, tokenFor, type KeptDecision, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
 import { decisionReply, endReply, type AnswerWay, type Standing } from './told.ts'
 import { readKeptGuards, writeKeptGuards } from './restarted.ts'
 import { repair as repairHook } from './hook.ts'
@@ -515,6 +515,8 @@ export type Opening =
        * only `resumeFor` and `startTask` set it.
        */
       line?: string
+      /** Protocol 2.126.0: a new conversation that only reads (a task's `prepare`). One recorded so is held to reading whatever this says (`readsOnly`). */
+      prepare?: true
       cols: number
       rows: number
     }
@@ -1824,6 +1826,7 @@ export class Runs {
     settled: string | null,
     place: NamedPlace,
     line?: string,
+    prepare = false,
   ): Promise<{ ok: true; active: Active; session: string; kept: string; token: string; doors: SessionDoor[]; folders: string[] } | { ok: false; why: string; unsure?: true }> {
     const program = this.program
     if (!program.background || !program.backgroundArgs) return { ok: false, why: `this ${program.name} cannot run a session in the background` }
@@ -1837,7 +1840,8 @@ export class Runs {
     const kept = keptDirOf(token, this.options.configBase, this.host())
     const legacy = legacyKeptDirOf(token, this.options.configBase)
     /* Woken with no flag only when its saved options name the folder written now; otherwise it is given this one, and carried on as a copy. */
-    const saved = Boolean(entry?.background) && sameFolders(entry?.folders ?? [], folders) && (legacy === null || legacy === kept)
+    /* One that only reads (protocol 2.126.0) is never woken with no flag: it is given its read-only flags every time. */
+    const saved = !prepare && Boolean(entry?.background) && sameFolders(entry?.folders ?? [], folders) && (legacy === null || legacy === kept)
     this.moved.delete(token)
     this.issue(token, { projectPath, projectId, place }, kept)
     let doors: SessionDoor[] = []
@@ -1865,6 +1869,7 @@ export class Runs {
     const status = plugin && able.tells ? this.statusLineFor(projectPath, plugin) : null
     const args = [
       ...program.backgroundArgs(settled, name || undefined, saved, line),
+      ...(prepare && program.readOnly ? program.readOnly() : []),
       /* Saved options are the session's own: a flag here would carry it on as a copy. Last: `--mcp-config` takes every word after it. */
       ...(saved ? [] : [...(status && program.settingsArgs ? program.settingsArgs(status) : []), ...folderFlags(folders), ...(plugin ? ['--plugin-dir', plugin] : []), ...(config ? ['--mcp-config', config] : [])]),
     ]
@@ -2463,15 +2468,16 @@ export class Runs {
    * not within the wait is a failure, in words, and goes on running for the person to answer; one whose
    * terminal ends first (answered no, this module stopping) takes the brief with it.
    */
-  async startTask(projectPath: string, place: NamedPlace, brief: string, title: string, handle?: string, step?: TaskStep): Promise<{ ok: true; session: string } | { ok: false; why: string }> {
+  async startTask(projectPath: string, place: NamedPlace, brief: string, title: string, handle?: string, step?: TaskStep, prepare = false): Promise<{ ok: true; session: string } | { ok: false; why: string }> {
     const root = projectRoot(projectPath)
     if (!root.ok) return { ok: false, why: root.error }
     const project = root.value
     /* The handle `start` answered (protocol 2.99.0) is where the task is, until the program says its id. */
     if (handle) this.taskHandles.set(handle, { session: null, projectPath: project, place })
     this.know(project)
-    /* A first prompt is never to read as a flag (`backgroundArgs`, `fresh`). */
-    const line = brief.trimStart().startsWith('-') ? `Task: ${brief}` : brief
+    /* A first prompt is never to read as a flag (`backgroundArgs`, `fresh`). One that only reads is told so first (protocol 2.126.0). */
+    const said = prepare ? `${PREPARE_SAYS.brief}\n\n${brief}` : brief
+    const line = said.trimStart().startsWith('-') ? `Task: ${said}` : said
     const run = await this.start(project, this.program.newId(), {
       what: 'session',
       projectPath: project,
@@ -2482,6 +2488,7 @@ export class Runs {
       cols: 120,
       rows: 40,
       line,
+      ...(prepare ? { prepare: true as const } : {}),
     })
     if ('code' in run) {
       this.log(`claude: a task could not be started in ${project} — ${run.why}`)
@@ -2494,7 +2501,7 @@ export class Runs {
     while (this.taskHandles.size > 256) this.taskHandles.delete(this.taskHandles.keys().next().value!)
     if (this.tasks.size > 256) this.tasks.delete(this.tasks.keys().next().value!)
     /* Filed under its place at once, with its title, before its program has recorded it. */
-    const written = born(project, place, session, run.token, { label: title, ...(step ? { step } : {}) })
+    const written = born(project, place, session, run.token, { label: title, ...(step ? { step } : {}), ...(prepare ? { prepare: true } : {}) })
     if (!written.ok) this.log(`claude: ${written.error}`)
     this.changed()
     this.log(`claude: a task started ${session} in ${project} with its brief as its first prompt`)
@@ -3313,9 +3320,12 @@ export class Runs {
     }
     /* Started now, and not one that is running already: it was given its folders when it was started. */
     const refused = joined ? [] : readRefusedFolders(projectPath)
+    /* Protocol 2.126.0: a conversation that only reads is held to it on every start and resume, or not run at all. */
+    const prepare = asked.prepare === true || readsOnly(projectPath, settled)
+    if (prepare && !joined && !able.reads) return { code: CLOSED.failed, why: `This ${this.program.name} cannot be held to reading (it has no plan mode or no --disallowedTools), so the conversation that only reads was not run. Update ${this.program.name}.` }
     let lined = false
     if (!joined && !copyOf && !unchecked && able.backgrounds && able.lists) {
-      const woke = await this.launch(found.file, able, projectPath, asked.projectId ?? projectIdAt(projectPath), settled, asked.place, asked.line)
+      const woke = await this.launch(found.file, able, projectPath, asked.projectId ?? projectIdAt(projectPath), settled, asked.place, asked.line, prepare)
       if (woke.ok) {
         lined = Boolean(asked.line)
         joined = woke.active
@@ -3383,6 +3393,8 @@ export class Runs {
       ? this.program.attach(joined.handle!)
       : [
           ...(settled ? this.program.resume(settled, name || undefined) : this.program.fresh(id, name || undefined, line)),
+          /* Protocol 2.126.0: held to reading, before the flags that take every word after them. */
+          ...(prepare && this.program.readOnly ? this.program.readOnly() : []),
           ...(tells ? this.program.reports(tellLine, status ?? {}) : status && this.program.settingsArgs ? this.program.settingsArgs(status) : []),
           ...folderFlags(folders),
           /* Every module's skills, for this one process: nothing is written into the person's config. */

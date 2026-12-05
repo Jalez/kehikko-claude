@@ -54,7 +54,8 @@ import { personEnv } from 'kehikot-module-protocol/serve'
  * off mid-turn, behind a setting the person can turn off (`RESUME_LINE` in
  * live.ts), and the brief of a task Kehikot starts (`startTask`), as the first
  * prompt of the conversation started for it. And no flag
- * that widens what the program may do. `fresh` and `resume` name a session;
+ * that widens what the program may do. One flag pair narrows it: a conversation that only reads (protocol 2.126.0)
+ * is run in plan mode with the tools that change something refused (`readOnly`), on every start and resume. `fresh` and `resume` name a session;
  * `reports` adds, for a copy that can take it, the one other thing on the
  * command line — the program's own hooks, pointed at this module, and its
  * status line (`statusLine`, which runs the person's own first, or prints
@@ -154,6 +155,8 @@ export interface Able {
   configures?: boolean
   /** Whether this copy loads a plugin for one process (`--plugin-dir`): how a session is given `/kehikot-here`. */
   plugins?: boolean
+  /** Whether this copy can be held to reading (`--permission-mode` and `--disallowedTools`): what a conversation that only reads is run with (`readOnly`). */
+  reads?: boolean
   /**
    * Whether this copy runs a session in the background and can stop one (`--bg`, `stop`, `rm`):
    * how a conversation outlives this module's process. Only with `lists`, since a background
@@ -366,6 +369,8 @@ export interface Program {
    * of this module's own to send it, or nothing.
    */
   backgroundArgs?(resume: string | null, name: string | undefined, saved: boolean, line?: string): string[]
+  /** Protocol 2.126.0: the flags that hold a run to reading, added to every start and resume of a conversation that only reads. */
+  readOnly?(): string[]
   /** Start or wake a session in the background, in `cwd`: `claude --bg <args>`. Only for a copy whose `supports()` said `backgrounds`. */
   background?(file: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv): Promise<Backgrounded>
   /** Stop a background session by its handle; its conversation is kept. False when the program did not say it did. */
@@ -518,6 +523,20 @@ const CONFIGURES = '--mcp-config <'
 const PLUGINS = '--plugin-dir <'
 
 /**
+ * The two flags a conversation that only reads is run with (protocol 2.126.0, `readOnly`), on every start and every
+ * resume: plan mode, in which Claude Code reads and proposes and changes nothing, and the tools that change something
+ * refused outright, ExitPlanMode among them, so the conversation cannot leave plan mode even when the person answers
+ * yes in its terminal. Bash is refused whole: Claude Code cannot tell a command that reads from one that writes, and
+ * Read, Grep and Glob read the project. MCP tools the host's doors hold (they list such a caller only read-only tools,
+ * and refuse the rest). From the help:
+ *
+ *     --permission-mode <mode>      Permission mode to use for the session (choices: "acceptEdits", "bypassPermissions", "default", "plan")
+ *     --disallowedTools, --disallowed-tools <tools...>  Comma or space-separated list of tool names to deny (e.g. "Bash(git:*) Edit")
+ */
+const READS = ['--permission-mode <', '--disallowedTools']
+export const READ_ONLY_DENIED = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash', 'ExitPlanMode'] as const
+
+/**
  * What a copy that runs sessions in the background has: the flag, and the commands that stop and
  * remove one. From the help of 2.1.306:
  *
@@ -581,11 +600,11 @@ async function supports(file: string): Promise<Able> {
   /* Nothing was learned, so nothing extra is passed either: a flag this copy
      turned out not to have would stop it from starting at all. */
   const said: Able = !stdout
-    ? { ok: true, missing: null, tells: false, lists: false, names: false, configures: false, plugins: false, backgrounds: false }
+    ? { ok: true, missing: null, tells: false, lists: false, names: false, configures: false, plugins: false, backgrounds: false, reads: false }
     : (() => {
         const missing = NEEDS.find((flag) => !stdout.includes(flag)) ?? null
         const lists = LISTS.every((command) => command.test(stdout))
-        return { ok: missing === null, missing, tells: stdout.includes(TELLS), lists, names: stdout.includes(NAMES), configures: stdout.includes(CONFIGURES), plugins: stdout.includes(PLUGINS), backgrounds: lists && BACKGROUNDS.every((one) => one.test(stdout)) }
+        return { ok: missing === null, missing, tells: stdout.includes(TELLS), lists, names: stdout.includes(NAMES), configures: stdout.includes(CONFIGURES), plugins: stdout.includes(PLUGINS), backgrounds: lists && BACKGROUNDS.every((one) => one.test(stdout)), reads: READS.every((one) => stdout.includes(one)) }
       })()
   able.set(stamp, said)
   return said
@@ -1349,6 +1368,8 @@ export const PROGRAM: Program = {
     return saved ? ['--resume', resume, ...words] : ['--resume', resume, ...words, ...named(name)]
   },
   background,
+  /* Protocol 2.126.0. One argument each, so no flag takes a word that follows it. */
+  readOnly: () => ['--permission-mode', 'plan', `--disallowedTools=${READ_ONLY_DENIED.join(',')}`],
   stop: (file, handle, env) => command('stop', file, handle, env),
   remove: (file, handle, env) => command('rm', file, handle, env),
 }
