@@ -48,9 +48,10 @@ function standIn(behaviour: { bootMs: number; fails?: boolean }): () => void {
   const bin = dir()
   copyFileSync(join(import.meta.dir, 'stand-in', 'claude'), join(bin, 'claude'))
   chmodSync(join(bin, 'claude'), 0o755)
-  const had = { PATH: process.env.PATH, STANDIN_BG: process.env.STANDIN_BG, STANDIN_BOOT_MS: process.env.STANDIN_BOOT_MS, STANDIN_BOOT_FAILS: process.env.STANDIN_BOOT_FAILS, STANDIN_RUNS: process.env.STANDIN_RUNS }
+  const had = { PATH: process.env.PATH, STANDIN_BG: process.env.STANDIN_BG, STANDIN_BOOT_MS: process.env.STANDIN_BOOT_MS, STANDIN_BOOT_FAILS: process.env.STANDIN_BOOT_FAILS, STANDIN_RUNS: process.env.STANDIN_RUNS, STANDIN_WHERE: process.env.STANDIN_WHERE }
   process.env.PATH = `${bin}${delimiter}${process.env.PATH ?? ''}`
   process.env.STANDIN_RUNS = RUNS
+  process.env.STANDIN_WHERE = WHERE
   process.env.STANDIN_BG = '1'
   process.env.STANDIN_BOOT_MS = String(behaviour.bootMs)
   if (behaviour.fails) process.env.STANDIN_BOOT_FAILS = '1'
@@ -77,6 +78,13 @@ function standIn(behaviour: { bootMs: number; fails?: boolean }): () => void {
 
 /** Every run of the stand-in that held a conversation, one line of its arguments each (protocol 2.126.0). */
 const RUNS = join(dir(), 'runs')
+/** Where each of those runs was (protocol 2.117.0): its working folder and the GIT_CEILING_DIRECTORIES it saw. */
+const WHERE = join(dir(), 'where')
+const ran = () =>
+  (existsSync(WHERE) ? readFileSync(WHERE, 'utf8').split('\n').filter(Boolean) : []).map((line) => {
+    const [cwd = '', ceiling = ''] = line.split('\t')
+    return { cwd, ceiling: ceiling || null }
+  })
 const runLines = (): string[] => (existsSync(RUNS) ? readFileSync(RUNS, 'utf8').split('\n').filter(Boolean) : [])
 /** Held to reading, by Claude Code's own measure: plan mode, and every tool that changes something refused. */
 /* Named here, not read from program.ts: the measure is Claude Code's tools, not the module's own list. */
@@ -100,6 +108,34 @@ function asleep(conversation: string): void {
   }
 }
 
+/** git in the test project only: no config of the person's, a test's own name. */
+const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid' }
+function git(cwd: string, ...args: string[]): void {
+  const done = Bun.spawnSync(['git', ...args], { cwd, env: GIT_ENV })
+  if (done.exitCode !== 0) throw new Error(`git ${args.join(' ')}: ${done.stderr.toString()}`)
+}
+
+/** Run the program again for a conversation started here once its process is gone, as opening it does: or why it would not. */
+async function resumeAsleep(conversation: string): Promise<{ ok: true } | { ok: false; why: string }> {
+  asleep(conversation)
+  /* Its loop ends at its next second. */
+  await Bun.sleep(1500)
+  const runs = theRuns()
+  const at = runs.taskAt(conversation)
+  if (!at) return { ok: false, why: 'This module started no such conversation.' }
+  const run = await (runs as unknown as { start(path: string, id: string, asked: unknown): Promise<{ code?: number; why?: string }> }).start(at.projectPath, conversation, {
+    what: 'session',
+    projectPath: at.projectPath,
+    projectId: null,
+    place: at.place,
+    session: conversation,
+    unwatched: true,
+    cols: 120,
+    rows: 40,
+  })
+  return 'code' in run ? { ok: false, why: run.why ?? 'it would not resume' } : { ok: true }
+}
+
 /** A request from the host to `start`, through this module's real door. */
 async function startThroughTheDoor(body: unknown, headers: Record<string, string>): Promise<{ status: number; body: unknown }> {
   const url = new URL(`http://127.0.0.1:1${START_PATH}`)
@@ -114,6 +150,10 @@ const WRITING = { epic: 'thesis', parts: [], kehikko: { key: 'k1a2b3c4' }, kehik
 
 test('meets the agent-module conformance', async () => {
   const project = dir()
+  /* A repository, for the worktrees a task is sent to (protocol 2.117.0). */
+  git(project, 'init', '-q', '-b', 'main')
+  git(project, 'commit', '-q', '--allow-empty', '-m', 'start')
+  let worktrees = 0
   const running: Active[] = [{ session: OUTSIDE, kind: 'interactive', called: 'interactive', handle: null, pid: 4242, cwd: project, startedAt: 1, name: '' }]
   const program: Program = {
     ...PROGRAM,
@@ -160,25 +200,25 @@ test('meets the agent-module conformance', async () => {
       /* Protocol 2.126.0: a conversation that only reads is run in plan mode with the changing tools refused, started or resumed. */
       prepare: {
         held: () => runLines().map(heldToReading),
-        resume: async (conversation) => {
-          asleep(conversation)
-          /* Its loop ends at its next second. */
-          await Bun.sleep(1500)
-          const runs = theRuns()
-          const at = runs.taskAt(conversation)
-          if (!at) return { ok: false, why: 'This module started no such conversation.' }
-          const run = await (runs as unknown as { start(path: string, id: string, asked: unknown): Promise<{ code?: number; why?: string }> }).start(at.projectPath, conversation, {
-            what: 'session',
-            projectPath: at.projectPath,
-            projectId: null,
-            place: at.place,
-            session: conversation,
-            unwatched: true,
-            cols: 120,
-            rows: 40,
-          })
-          return 'code' in run ? { ok: false, why: run.why ?? 'it would not resume' } : { ok: true }
+        resume: resumeAsleep,
+      },
+      /* Protocol 2.117.0: run in the worktree it is sent, with git kept there, started and resumed. */
+      folder: {
+        worktree: async (where) => {
+          worktrees += 1
+          const branch = `space-${worktrees}`
+          const folder = where === 'inside' ? join(project, `wt-${worktrees}`) : join(dir(), `wt-${worktrees}`)
+          git(project, 'worktree', 'add', '-q', '-b', branch, folder)
+          const real = realpathSync(folder)
+          /* Asked more than once (and after the folder is put back empty): its files go, and git forgets it. */
+          const remove = () => {
+            rmSync(real, { recursive: true, force: true })
+            git(project, 'worktree', 'prune')
+          }
+          return { folder: real, branch, remove }
         },
+        ran,
+        resume: resumeAsleep,
       },
     },
   })

@@ -1770,10 +1770,11 @@ describe('the activity list a page passes to the host', () => {
     expect(lists_).toEqual([[]])
     w.runs.heard(B, secretOf(w.ptys[0]!), 'UserPromptSubmit')
     expect(lists_.at(-1)).toEqual([
-      { id: B, state: 'working', label: expect.stringContaining(B.slice(0, 8)), place: { epic: 'thesis', parts: ['methods', 'results'], kehikko: '4072c9e5' }, since: run.stateSince, detail: 'working', session: B, project: dir },
+      { id: B, state: 'working', label: expect.stringContaining(B.slice(0, 8)), place: { epic: 'thesis', parts: ['methods', 'results'], space: ['thesis'], kehikko: '4072c9e5' }, since: run.stateSince, detail: 'working', session: B, project: dir },
     ])
     w.runs.heard(B, secretOf(w.ptys[0]!), 'PermissionRequest')
-    expect(lists_.at(-1)![0]).toMatchObject({ state: 'attention', detail: expect.stringContaining('waiting for you') })
+    /* A PermissionRequest with no payload names no tool: it can't tell, never a guess (the kit's `needsYouDetail`). */
+    expect(lists_.at(-1)![0]).toMatchObject({ state: 'attention', detail: 'can’t tell what it’s waiting for' })
     w.runs.heard(B, secretOf(w.ptys[0]!), 'Stop')
     /* Nothing declared and nothing set up to wake it: a stall (protocol 2.55.0). */
     expect(lists_.at(-1)![0]).toMatchObject({ state: 'attention', event: 'stalled', detail: 'stopped without finishing or asking' })
@@ -2439,8 +2440,8 @@ describe('the activity list a page passes to the host', () => {
     w.runs.heard(two, secretOf(w.ptys[1]!), 'UserPromptSubmit')
     /* The first stopped without a word (a stall, protocol 2.55.0): it needs the person, so it is first. */
     expect(lists_.at(-1)!.map((row) => [row.id, row.state, row.place])).toEqual([
-      [one, 'attention', { epic: 'thesis', parts: ['methods', 'results'], kehikko: '4072c9e5' }],
-      [two, 'working', { epic: 'notes', kehikko: 'aaaa1111' }],
+      [one, 'attention', { epic: 'thesis', parts: ['methods', 'results'], space: ['thesis'], kehikko: '4072c9e5' }],
+      [two, 'working', { epic: 'notes', space: ['notes'], kehikko: 'aaaa1111' }],
     ])
     w.runs.heard(one, secretOf(w.ptys[0]!), 'PermissionRequest')
     expect(lists_.at(-1)!.map((row) => row.state)).toEqual(['attention', 'working'])
@@ -2484,8 +2485,8 @@ describe('the activity list a page passes to the host', () => {
   test('more than 16 picked parts leave the parts out; more than 64 sessions are cut, finished last', () => {
     const many = (n: number): Run =>
       ({ what: 'session', ended: false, state: 'finished', id: `s${n}`, settled: `s${n}`, label: '', at: { epic: 'e', parts: Array.from({ length: n }, (_, i) => `p${i}`), kehikko: { id: 3 } }, stateSince: n, background: 0, turned: true, seen: false, looking: new Set() }) as unknown as Run
-    expect(activityRows([many(16)])[0]!.place).toEqual({ epic: 'e', parts: Array.from({ length: 16 }, (_, i) => `p${i}`) })
-    expect(activityRows([many(17)])[0]!.place).toEqual({ epic: 'e' })
+    expect(activityRows([many(16)])[0]!.place).toEqual({ epic: 'e', parts: Array.from({ length: 16 }, (_, i) => `p${i}`), space: ['e'] })
+    expect(activityRows([many(17)])[0]!.place).toEqual({ epic: 'e', space: ['e'] })
     const sixty = Array.from({ length: 70 }, (_, i) => ({ ...many(1), id: `x${i}`, settled: `x${i}`, stateSince: i, state: i === 0 ? 'needs-you' : 'finished' }) as unknown as Run)
     const rows = activityRows(sixty)
     expect(rows.length).toBe(64)
@@ -3120,8 +3121,8 @@ describe('the background sessions of a project’s places that nobody has a view
     const { dir, w } = setUp()
     await w.runs.watch()
     expect(w.runs.activity()).toEqual([
-      { id: C, state: 'attention', label: 'named 3333', place: { epic: 'defence', kehikko: '4072c9e5' }, since: expect.any(Number), detail: 'waiting for you: a permission or an answer', group: 'waiting', project: dir },
-      { id: A, state: 'working', label: 'named 1111', place: { epic: 'thesis', parts: ['results'], kehikko: '4072c9e5' }, since: expect.any(Number), detail: 'working', project: dir },
+      { id: C, state: 'attention', label: 'named 3333', place: { epic: 'defence', space: ['defence'], kehikko: '4072c9e5' }, since: expect.any(Number), detail: 'can’t tell what it’s waiting for', group: 'waiting', project: dir },
+      { id: A, state: 'working', label: 'named 1111', place: { epic: 'thesis', parts: ['results'], space: ['thesis', 'results'], kehikko: '4072c9e5' }, since: expect.any(Number), detail: 'working', project: dir },
     ])
     expect(activityItemsSchema.safeParse(w.runs.activity()).success).toBe(true)
     /* One project's list is that project's; another's has none of them. */

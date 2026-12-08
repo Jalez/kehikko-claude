@@ -2,6 +2,7 @@ import { PLACE_FACTS_PARAM, PROJECT_ID, doorContext, doorSpace, epicPartsOf, man
 import { answerMessageTool, callToken, deliveryReply, messageToolsFor, establishBuild, hostHasProject, hostVouches, refuseTicket, sameTicket, settingsDoor, type Reply, type Stream } from 'kehikot-module-protocol/serve'
 import { foldersIssue } from './folders.ts'
 import { agentSettingIssue } from 'kehikot-agent-kit/serve/settings'
+import { waitingWords } from 'kehikot-agent-kit/serve/needs-you'
 import { SETTINGS, SETTINGS_FILE } from './settings.ts'
 import { isSetupKey, readSetup, writeSetup } from './setup.ts'
 
@@ -9,12 +10,16 @@ import { NOWHERE, TICKET, elsewhereOf, placeOf, sameProject, theRuns, type Elsew
 import { ADOPT, DELIVER_PATH, ID, MANIFEST as DECLARED, VERSION } from './manifest.ts'
 import { isKehikkoKey, kehikkoOf, placeKey, readPlaceKey, spaceKeyOf, type Place } from './place.ts'
 import { PROGRAM, headOf, home, type Program, type Recorded, type Running, type State } from './program.ts'
+import { inRecordedFolders } from './runFolder.ts'
 import { PLACE_TOKEN, WHERE, assign, detach, follow, homeOf, isDetached, ownOf, projectRoot, readPlaces, readSettings, recordedIds, rekey, sessionsAt, writeSettings, type NamedPlace, type Places, type Settings } from './record.ts'
 import { enable, enabled, hookCommand, settingsFile } from './hook.ts'
 import { here } from './here.ts'
 import { placeSpace } from './spaces.ts'
 import { isSkillPath, serveFrom, skillAt, skillDeclarations } from './skills.ts'
 import { contextWords, costSaid, percentOf, type Context } from './meter.ts'
+
+/** Claude Code, asked about each conversation in the folder it ran in (the kit's `inFolders`). */
+const FOLDERED = inRecordedFolders(PROGRAM)
 
 /**
  * The HTTP doors, as one function: `answer` takes a request and returns a
@@ -265,7 +270,7 @@ export function runOf(live: readonly Run[], id: string): Run | undefined {
 }
 
 /** A state in words an agent reads without the key to `needs-you`. */
-const DOING = { working: 'working on a turn', 'needs-you': 'waiting for its person (a permission or an answer)', finished: 'its turn is over; at its prompt' } as const
+const DOING = { working: 'working on a turn', 'needs-you': 'waiting for its person', finished: 'its turn is over; at its prompt' } as const
 
 /** A running session's state, as the fields a row carries: nothing when nothing is known. */
 const stated = (run: Run | undefined): { state?: State; since?: number } => (run?.state ? { state: run.state, since: run.stateSince } : {})
@@ -324,7 +329,7 @@ export async function listing(
   projectPath: string,
   key: string,
   runs: Runs = theRuns(),
-  program: Program = PROGRAM,
+  program: Program = FOLDERED,
   /** The project's permanent id (`context.projectId`), when the page has one: what a run is matched by. */
   projectId: string | null = null,
 ): Promise<Listing | { ok: false; error: string }> {
@@ -585,7 +590,7 @@ async function call(name: string, args: Record<string, unknown>): Promise<string
   const read = readPlaces(root.value)
   if (!read.ok) throw new Error(read.error)
   const epic = named.epic
-  const recorded = await PROGRAM.sessions(root.value, recordedIds(read.value))
+  const recorded = await FOLDERED.sessions(root.value, recordedIds(read.value))
   const held = new Map(recorded.map((one) => [one.id, one]))
   const runs = theRuns()
   const live = runs.sessions()
@@ -603,7 +608,7 @@ async function call(name: string, args: Record<string, unknown>): Promise<string
       firstPrompt: held.get(id)?.label || kept?.label || '',
       lastActive: at ? new Date(at).toISOString() : (kept?.lastActive ?? null),
       running: Boolean(run),
-      ...(run?.state ? { state: run.state, doing: DOING[run.state], since: new Date(run.stateSince).toISOString() } : {}),
+      ...(run?.state ? { state: run.state, doing: run.state === 'needs-you' ? `waiting for its person: ${waitingWords(run.waiting)}` : DOING[run.state], since: new Date(run.stateSince).toISOString() } : {}),
       ...(elsewhere ? { runningElsewhere: { kind: elsewhere.called || elsewhere.kind, since: elsewhere.since ? new Date(elsewhere.since).toISOString() : null, pid: elsewhere.pid, cwd: elsewhere.cwd } } : {}),
       ...(held.has(id) || run ? {} : { missing: true }),
       ...(contexts.get(id) ? { context: contextSaid(contexts.get(id)!) } : {}),
@@ -764,9 +769,9 @@ export async function answer(
       {
         crons: /^\d{1,3}$/.test(crons) ? Number(crons) : null,
         again: query.get('again') === '1',
-        /* The hook's own payload, on PermissionDenied only (protocol 2.55.0, `refusalOf`): a few words of
-           the tool, its input and the reason are kept, nothing else. */
-        payload: event === 'PermissionDenied' ? body : undefined,
+        /* The hook's own payload, on PermissionDenied and PermissionRequest only (protocol 2.55.0, `refusalOf`): a
+           few words of the tool, its input and the reason are kept, nothing else. */
+        payload: event === 'PermissionDenied' || event === 'PermissionRequest' ? body : undefined,
       },
     )
     /* A stall to be sent back once to say how it ended (`remindTurnEnd`, on unless the person turned it off): the one word tell.sh answers with a block of its own words. */

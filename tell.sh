@@ -22,11 +22,12 @@
 #     wake-ups it has (`session_crons`) and whether this turn already went on
 #     because of a stop hook (`stop_hook_active`): a number and a yes. No other
 #     word of those payloads is sent, stored or shown.
-#   - The one exception is `PermissionDenied` (auto mode's permission check
-#     refused an action): its payload is handed to this module's server as it
-#     is, on a pipe, because the person is to be shown the specific ask — the
-#     tool, a short form of the action, the reason. The server keeps a few words
-#     of those three and nothing else (`refusalOf` in the protocol).
+#   - The exceptions are `PermissionDenied` (auto mode's permission check
+#     refused an action) and `PermissionRequest` (a permission question is on
+#     screen): the payload is handed to this module's server as it is, on a
+#     pipe, because the person is to be shown the specific ask — the tool, a
+#     short form of the action, the reason. The server keeps a few words of
+#     those three and nothing else (`refusalOf` in the protocol).
 #   - Nothing is interpolated into a command. The three values come from this
 #     module's own environment, each is checked for its exact spelling before
 #     it is used, and the secret never appears on a command line: it goes to
@@ -126,9 +127,10 @@ fi
 
 url="http://127.0.0.1:$port/api/state?event=$event&session=$session$extra"
 
-# On PermissionDenied only: the payload, as it is, to the server (see the top). The secret goes to
-# curl on its standard input as before; the payload on descriptor 3, a pipe, never a file or an argument.
-if [ "$event" = PermissionDenied ] && [ ! -t 0 ]; then
+# On PermissionDenied and PermissionRequest only: the payload, as it is, to the server (see the top). The
+# secret goes to curl on its standard input as before; the payload on descriptor 3, a pipe, never a file or
+# an argument.
+if { [ "$event" = PermissionDenied ] || [ "$event" = PermissionRequest ]; } && [ ! -t 0 ]; then
   /usr/bin/head -c 61440 2>/dev/null | {
     printf 'header = "x-module-ticket: %s"\n' "$secret" |
       "$curl" -q --config - --silent --max-time 2 --connect-timeout 1 --noproxy '*' --output /dev/null \
