@@ -24,6 +24,8 @@ import { NOWHERE, theRuns } from './live.ts'
 import { ID } from './manifest.ts'
 import { isKehikkoKey, placeKey, readPlaceKey, samePlace, sortedParts, spaceOf } from './place.ts'
 import { PROGRAM, headOf, type Program, type Recorded } from './program.ts'
+import { checkFolder, inRecordedFolders } from './runFolder.ts'
+import { startFolder } from 'kehikot-agent-kit/serve/folder'
 import { assign, disconnect, homeOf, projectRoot, readPlaces, recordedIds, tokenFor, type NamedPlace, type PlaceEntry, type Places } from './record.ts'
 
 /**
@@ -189,7 +191,7 @@ export interface HostNeeds {
   /** The record changed under this project: what `here.ts` tells (`Runs.told`). */
   told(projectPath: string, assigned?: { key: string; session: string }): void
   /** Start a new conversation with a first prompt (`Runs.startTask`); `handle`, what `start` answered, is followed to it. */
-  start(projectPath: string, place: NamedPlace, brief: string, title: string, handle?: string, step?: TaskStep, prepare?: boolean): Promise<{ ok: true; session: string } | { ok: false; why: string }>
+  start(projectPath: string, place: NamedPlace, brief: string, title: string, handle?: string, step?: TaskStep, prepare?: boolean, folder?: string | null): Promise<{ ok: true; session: string } | { ok: false; why: string }>
   /** Stop a task started here (`Runs.stopTask`): by the handle `start` answered, or the conversation's id. */
   stop(session: string): AgentTaskStopResult
   /** Where `tasks.report` goes, for a test (the host this module was started by, otherwise). */
@@ -312,12 +314,15 @@ export async function startTask(asked: AgentTaskStartParams, needs: Pick<HostNee
   const root = projectRoot(asked.project)
   if (!root.ok) return { outcome: 'declined', session: null, why: clip(root.error, LIMITS.REASON), pending: false }
   if (!needs.program.find().file) return { outcome: 'declined', session: null, why: `${needs.program.name} is not installed on this computer.`, pending: false }
+  /* Protocol 2.117.0: in the folder it was sent (the space's worktree), or declined in the check's words; never run elsewhere instead. */
+  const where = startFolder(root.value, asked.folder, checkFolder(root.value))
+  if (!where.ok) return { outcome: 'declined', session: null, why: clip(where.why, LIMITS.REASON), pending: false }
   const handle = needs.program.newId()
   const place = namedPlace(asked.place)
   return acceptTask(
     handle,
     async () => {
-      const started = await needs.start(root.value, place, asked.brief, asked.title, handle, asked.step, asked.prepare === true)
+      const started = await needs.start(root.value, place, asked.brief, asked.title, handle, asked.step, asked.prepare === true, where.folder)
       return started.ok ? { ok: true, conversation: started.session } : { ok: false, why: clip(started.why, LIMITS.REASON) }
     },
     { module: ID, ...needs.report, log: needs.report?.log ?? ((line) => console.log(`claude: ${line}`)) },
@@ -389,13 +394,13 @@ export function hostDoor(needs: () => HostNeeds): Before {
 export const HOST_DOOR: Before = hostDoor(() => {
   const runs = theRuns()
   return {
-    program: PROGRAM,
+    program: inRecordedFolders(PROGRAM),
     holds: (session) => {
       const run = runs.find(session)
       return Boolean(run && !run.ended)
     },
     told: (projectPath, assigned) => runs.told(projectPath, assigned),
-    start: (projectPath, place, brief, title, handle, step, prepare) => runs.startTask(projectPath, place, brief, title, handle, step, prepare),
+    start: (projectPath, place, brief, title, handle, step, prepare, folder) => runs.startTask(projectPath, place, brief, title, handle, step, prepare, folder),
     stop: (session) => runs.stopTask(session),
     vouch: (headers) => vouchHost(headers),
   }

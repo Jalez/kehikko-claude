@@ -18,13 +18,17 @@ import { limitsNow, mergeLimits, readLimits, type Limits } from './usage.ts'
 import { isKehikkoKey, kehikkoOf, olderKey, placeKey, sortedParts, spaceOf, type Kehikko } from './place.ts'
 import { isPlaceName, placeName as kitPlaceName, saidName as kitSaidName } from 'kehikot-agent-kit/serve/names'
 import { CLOSED_ORPHANED, ORPHANED, type Top } from 'kehikot-agent-kit/serve/top'
+import { inFolders, resumeFolder, startFolder, type RunFolder } from 'kehikot-agent-kit/serve/folder'
+import { checkFolder } from './runFolder.ts'
+import { liveState } from 'kehikot-agent-kit/serve/live'
+import { activityPlace, needsYouDetail, needsYouQuestion, type Waiting } from 'kehikot-agent-kit/serve/needs-you'
 import { readSpace, type SpaceStep } from './spaces.ts'
 import { PERSON_FRAME, cutOffs, cutOffWords, lastPrompt, lastPromptSaid, midTurn, type CutOff } from './cutoff.ts'
 import type { TurnRecorder } from 'kehikot-agent-kit/record/turns'
 import type { AgentTaskStopResult, TaskStep } from 'kehikot-module-protocol'
 import { modelFlags } from './settings.ts'
 import { PROGRAM, headOf, home, recordFile, tailOf, type Active, type ActiveStatus, type Able, type Program, type Recorded, type Running, type State } from './program.ts'
-import { PLACE_TOKEN, assign, attach, born, readsOnly, byToken, follow, homeOf, isDetached, placeAt, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedIds, sighted, stayDetached, tokenFor, type KeptDecision, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
+import { PLACE_TOKEN, assign, attach, born, readsOnly, byToken, follow, homeOf, isDetached, placeAt, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedFolder, recordedIds, sighted, stayDetached, tokenFor, type KeptDecision, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
 import { decisionReply, endReply, type AnswerWay, type Standing } from 'kehikot-agent-kit/serve/told'
 import { readKeptGuards, writeKeptGuards } from './restarted.ts'
 import { repair as repairHook } from './hook.ts'
@@ -487,6 +491,11 @@ export type Opening =
       line?: string
       /** Protocol 2.126.0: a new conversation that only reads (a task's `prepare`). One recorded so is held to reading whatever this says (`readsOnly`). */
       prepare?: true
+      /**
+       * Protocol 2.117.0: the folder a new conversation runs in (a task's `folder`, the space's worktree), checked by
+       * `startFolder`. Never from a page. A conversation recorded with one is resumed there whatever this says.
+       */
+      folder?: string
       cols: number
       rows: number
     }
@@ -625,6 +634,12 @@ export interface Run {
    * folder (macOS keeps a running process's directory), but under the old name.
    */
   cwd: string
+  /**
+   * The folder it was started in when that is not the project (protocol 2.117.0: a task's worktree, kept in the
+   * record as `folder`); null or absent for the project. Its `cwd` differs from the project for this reason, not a
+   * rename (`runHome`).
+   */
+  folder?: string | null
   /** The project's permanent id: the host's, or read off `.kehikot/project.json` when it started. Null when neither said. */
   projectId: string | null
   /** Ended by a person to be started again where the project is now (`restartIn`): its viewers are told so. */
@@ -664,6 +679,11 @@ export interface Run {
    * (`PermissionDenied`, tell.sh): an Inbox item of its own, the specific ask, until they answer.
    */
   refused: (Refused & { at: number }) | null
+  /**
+   * What it waits for while it needs the person (`PermissionRequest`, tell.sh): the permission's tool and command, or
+   * the question it asks. Null when the program did not say, and once it moves on (`become`).
+   */
+  waiting?: Waiting | null
   /**
    * The decision its agent asked the person for (`needs-decision`) and they have not answered: an
    * Inbox item of its own, kept through the turns that follow — a background task's notice, a module's report
@@ -838,9 +858,12 @@ export function sameProject(
 }
 
 /** The sentence for a session whose project's folder was renamed under it: the run's word to its viewers. */
-export function movedWord(run: Pick<Run, 'cwd' | 'projectPath'>): { moved: string | null; cwd: string } {
-  return { moved: run.cwd && run.cwd !== run.projectPath ? run.projectPath : null, cwd: run.cwd }
+export function movedWord(run: Pick<Run, 'cwd' | 'projectPath' | 'folder'>): { moved: string | null; cwd: string } {
+  return { moved: run.cwd && run.cwd !== runHome(run) ? run.projectPath : null, cwd: run.cwd }
 }
+
+/** Where a run belongs: the folder it was started in (a task's worktree), else its project's. */
+export const runHome = (run: Pick<Run, 'projectPath' | 'folder'>): string => run.folder ?? run.projectPath
 
 /**
  * Where a session is running that this module did not start, as a page is
@@ -932,7 +955,7 @@ export interface ActivityRow {
   id: string
   state: 'working' | 'attention' | 'done'
   label: string
-  place?: { epic?: string; parts?: string[]; kehikko?: string }
+  place?: { epic?: string; parts?: string[]; kehikko?: string; space?: string[] }
   since: number
   detail: string
   /** How pressing it is (protocol 1.7.0): absent is `normal`. */
@@ -957,11 +980,10 @@ export interface ActivityRow {
   project: string
 }
 
-/** The protocol's limits (`LIMITS.ACTIVITY_*`, `PLACE_PARTS`), spelled here because the server does not import the client. */
+/** The protocol's limits (`LIMITS.ACTIVITY_*`), spelled here because the server does not import the client. */
 const ACTIVITY_ITEMS = 64
 const ACTIVITY_LABEL = 120
 const ACTIVITY_DETAIL = 200
-const PLACE_PARTS = 16
 
 /** The group of the rows that only wait, each for its own conversation. */
 const WAITING = 'waiting'
@@ -985,12 +1007,9 @@ export function activityRows(runs: Iterable<Run>, project: string | null = null,
     /* One project's only, for a follower that asked for one; a page asks for every project's
        and each row says its own (`project`). */
     if (project !== null && !sameProject(run, project)) continue
-    const at = run.at
-    const parts = at?.parts ?? []
-    const place: NonNullable<ActivityRow['place']> = {}
-    if (at?.epic) place.epic = at.epic
-    if (parts.length > 0 && parts.length <= PLACE_PARTS) place.parts = [...parts]
-    if (at?.kehikko && 'key' in at.kehikko) place.kehikko = at.kehikko.key
+    /* Its place, always (the kit's `activityPlace`): the space by its whole path, and the kehikko. */
+    const placed = activityPlace(run.at)
+    const place: NonNullable<ActivityRow['place']> = placed ?? {}
     /* Its subagents' finished research (research.ts): an item each, until the person opens the session. */
     for (const one of run.found ?? []) {
       rows.push({
@@ -1049,7 +1068,9 @@ export function activityRows(runs: Iterable<Run>, project: string | null = null,
     /* A question the person has already seen, or a conversation with no turn yet, is no Inbox line. */
     if (run.state === 'needs-you' && !needsYou(run)) continue
     const state = end ? end.state : ACTIVITY_STATE[run.state]
-    const detail = end ? end.detail : run.state === 'needs-you' ? 'waiting for you: a permission or an answer' : 'working'
+    /* What it waits for, in the program's words (the kit's `needsYouDetail`): the permission's tool and command, or its question, or that it can't tell. */
+    const detail = end ? end.detail : run.state === 'needs-you' ? needsYouDetail(run.waiting, placed) : 'working'
+    const waits = !end && run.state === 'needs-you' ? needsYouQuestion(run.waiting, to) : null
     rows.push({
       id: run.settled ?? run.id,
       state,
@@ -1066,6 +1087,8 @@ export function activityRows(runs: Iterable<Run>, project: string | null = null,
       /* A decision or a refusal (protocol 2.55.0), answered in this session (2.120.0): only for a
          conversation with an id (`settled`), which a session that has had a turn has. */
       ...(end && run.settled && turnQuestion(end, to) ? { question: turnQuestion(end, to)! } : {}),
+      /* What it waits for, answered in this session (protocol 2.120.0, the kit's `needsYouQuestion`). */
+      ...(waits && run.settled ? { question: waits } : {}),
       session: run.settled ?? run.id,
       project: run.projectPath,
     })
@@ -1079,11 +1102,8 @@ export function activityRows(runs: Iterable<Run>, project: string | null = null,
     if (one.state === 'needs-you' && (!one.turned || one.seen)) continue
     if (project !== null && one.projectPath !== project) continue
     said.add(one.session)
-    const parts = one.at.parts
-    const place: NonNullable<ActivityRow['place']> = {}
-    if (one.at.epic) place.epic = one.at.epic
-    if (parts.length > 0 && parts.length <= PLACE_PARTS) place.parts = [...parts]
-    if (one.at.kehikko && 'key' in one.at.kehikko) place.kehikko = one.at.kehikko.key
+    const placed = activityPlace(one.at)
+    const place: NonNullable<ActivityRow['place']> = placed ?? {}
     rows.push({
       id: one.session,
       state: ACTIVITY_STATE[one.state],
@@ -1091,7 +1111,8 @@ export function activityRows(runs: Iterable<Run>, project: string | null = null,
       ...(Object.keys(place).length > 0 ? { place } : {}),
       ...(one.state === 'needs-you' ? { group: WAITING } : {}),
       since: one.since,
-      detail: clip(one.state === 'needs-you' ? 'waiting for you: a permission or an answer' : one.state === 'finished' ? 'turn ended' : 'working', ACTIVITY_DETAIL),
+      /* A background session nobody views: its program says no more than that it waits (`needsYouDetail` says it can't tell what). */
+      detail: clip(one.state === 'needs-you' ? needsYouDetail(null, placed) : one.state === 'finished' ? 'turn ended' : 'working', ACTIVITY_DETAIL),
       project: one.projectPath,
     })
   }
@@ -1126,6 +1147,24 @@ export function noticeAsks(end: TurnEnd): string {
   return clip(end.label ? `${says}: ${end.label}` : says, ACTIVITY_LABEL)
 }
 
+/** The question tool's name: its permission dialog is a question, not a permission. */
+const QUESTION_TOOL = 'AskUserQuestion'
+
+/**
+ * What a session waits for, from its `PermissionRequest` payload (`tool_name`, `tool_input`): the permission's tool
+ * and its command (a few words, the protocol's `refusalOf`), or — for the question tool — its first question. Null when
+ * the payload says neither: the item then says it can't tell (the kit's `needsYouDetail`).
+ */
+export function waitingOf(payload: unknown): Waiting | null {
+  if (payload && typeof payload === 'object' && (payload as { tool_name?: unknown }).tool_name === QUESTION_TOOL) {
+    const questions = (payload as { tool_input?: { questions?: unknown } }).tool_input?.questions
+    const first = Array.isArray(questions) ? (questions[0] as { question?: unknown } | undefined)?.question : undefined
+    return typeof first === 'string' && first.trim() ? { question: first } : null
+  }
+  const asked = refusalOf(payload)
+  return asked ? { permission: { tool: asked.tool, command: asked.action || null } } : null
+}
+
 /** Whether a conversation has had a turn: heard working or finishing, or recorded by the program, which it is from its first prompt on. */
 export const hadTurn = (run: Pick<Run, 'turned' | 'settled' | 'unsaid'>): boolean => run.turned || (run.settled !== null && !run.unsaid)
 
@@ -1154,11 +1193,8 @@ export function placeEntryFor(places: Places, id: string): PlaceEntry | null {
 /** A place as an Inbox line carries it (`ActivityRow['place']`). */
 function rowPlace(entry: PlaceEntry | null): ActivityRow['place'] | undefined {
   if (!entry) return undefined
-  const place: NonNullable<ActivityRow['place']> = {}
-  if (entry.epic) place.epic = entry.epic
-  if (entry.parts.length > 0 && entry.parts.length <= PLACE_PARTS) place.parts = [...entry.parts]
-  if (entry.kehikko?.key) place.kehikko = entry.kehikko.key
-  return Object.keys(place).length > 0 ? place : undefined
+  /* Only the key of its kehikko is carried: the rest of what the record kept is nobody's business here. */
+  return activityPlace({ ...entry, kehikko: entry.kehikko?.key ? { key: entry.kehikko.key } : null }) ?? undefined
 }
 
 /**
@@ -1337,7 +1373,7 @@ export interface SessionsChanged {
 
 /** A subagent's type and description, from the sidecar beside the session's record (research.ts). */
 async function defaultSubagentOf(projectPath: string, session: string, agent: string): Promise<{ agentType: string | null; description: string | null } | null> {
-  const file = await recordFile(projectPath, session)
+  const file = await recordFile(recordedFolder(projectPath, session) ?? projectPath, session)
   return file ? subagentMeta(file, session, agent) : null
 }
 
@@ -1480,7 +1516,8 @@ export class Runs {
   private readonly metered = new WeakMap<Run, string>()
 
   constructor(private readonly options: RunsOptions) {
-    this.program = options.program ?? PROGRAM
+    /* Every conversation is asked of its program in the folder it ran in (the kit's `inFolders`), the project for one with none. */
+    this.program = inFolders(options.program ?? PROGRAM, (projectPath, id) => this.folderFor(projectPath, id))
     this.grace = options.grace ?? UNTOUCHED_GRACE
     this.quiet = options.quiet ?? QUIET_REST
     this.stale = options.stale ?? STALE_WORK
@@ -1643,7 +1680,7 @@ export class Runs {
    */
   private async legacyOf(projectPath: string, id: string, entry: SessionEntry): Promise<{ grewAgoMs: number; midTurn: boolean } | null> {
     if (entry.cutOff || entry.background || entry.resumed) return null
-    const file = await recordFile(projectPath, id)
+    const file = await recordFile(this.folderFor(projectPath, id) ?? projectPath, id)
     if (!file) return null
     let grewAgoMs: number
     try {
@@ -1674,7 +1711,7 @@ export class Runs {
       if (entry.decision && !(await this.program.settled(projectPath, id, 0))) this.gone.add(id)
       else this.gone.delete(id)
       if (entry.ignored || !placeEntryFor(read.value, id)) continue
-      const file = await recordFile(projectPath, id)
+      const file = await recordFile(this.folderFor(projectPath, id) ?? projectPath, id)
       if (!file) continue
       let stamp = ''
       let grown = 0
@@ -1799,6 +1836,7 @@ export class Runs {
     place: NamedPlace,
     line?: string,
     prepare = false,
+    where: { cwd: string; env: Readonly<Record<string, string>> } = { cwd: projectPath, env: {} },
   ): Promise<{ ok: true; active: Active; session: string; kept: string; token: string; doors: SessionDoor[]; folders: string[] } | { ok: false; why: string; unsure?: true }> {
     const program = this.program
     if (!program.background || !program.backgroundArgs) return { ok: false, why: `this ${program.name} cannot run a session in the background` }
@@ -1845,7 +1883,8 @@ export class Runs {
       /* Saved options are the session's own: a flag here would carry it on as a copy. Last: `--mcp-config` takes every word after it. */
       ...(saved ? [] : [...(status && program.settingsArgs ? program.settingsArgs(status) : []), ...folderFlags(folders), ...modelFlags(readSettings(projectPath).model), ...(plugin ? ['--plugin-dir', plugin] : []), ...(config ? ['--mcp-config', config] : [])]),
     ]
-    const woke = await program.background(file, args, projectPath, program.environment())
+    /* In the folder it runs in (a task's worktree, `serve/folder`), with git kept in it. */
+    const woke = await program.background(file, args, where.cwd, { ...program.environment(), ...where.env })
     if (!woke.ok) return woke
     const session = woke.active.session
     if (settled && session !== settled) {
@@ -2185,7 +2224,7 @@ export class Runs {
   /** A session's context, from its transcript (read as it grows) and its own status line. Null when neither says anything. */
   async contextOf(projectPath: string, session: string): Promise<Context | null> {
     if (!this.program.isId(session)) return null
-    const file = await recordFile(projectPath, session)
+    const file = await recordFile(this.folderFor(projectPath, session) ?? projectPath, session)
     return contextOf(await this.gauges.read(file), this.statuses.get(session) ?? null)
   }
 
@@ -2443,7 +2482,7 @@ export class Runs {
    * not within the wait is a failure, in words, and goes on running for the person to answer; one whose
    * terminal ends first (answered no, this module stopping) takes the brief with it.
    */
-  async startTask(projectPath: string, place: NamedPlace, brief: string, title: string, handle?: string, step?: TaskStep, prepare = false): Promise<{ ok: true; session: string } | { ok: false; why: string }> {
+  async startTask(projectPath: string, place: NamedPlace, brief: string, title: string, handle?: string, step?: TaskStep, prepare = false, folder?: string | null): Promise<{ ok: true; session: string } | { ok: false; why: string }> {
     const root = projectRoot(projectPath)
     if (!root.ok) return { ok: false, why: root.error }
     const project = root.value
@@ -2464,6 +2503,7 @@ export class Runs {
       rows: 40,
       line,
       ...(prepare ? { prepare: true as const } : {}),
+      ...(folder ? { folder } : {}),
     })
     if ('code' in run) {
       this.log(`claude: a task could not be started in ${project} — ${run.why}`)
@@ -2476,7 +2516,7 @@ export class Runs {
     while (this.taskHandles.size > 256) this.taskHandles.delete(this.taskHandles.keys().next().value!)
     if (this.tasks.size > 256) this.tasks.delete(this.tasks.keys().next().value!)
     /* Filed under its place at once, with its title, before its program has recorded it. */
-    const written = born(project, place, session, run.token, { label: title, ...(step ? { step } : {}), ...(prepare ? { prepare: true } : {}) })
+    const written = born(project, place, session, run.token, { label: title, ...(step ? { step } : {}), ...(prepare ? { prepare: true } : {}), folder: run.folder ?? null })
     if (!written.ok) this.log(`claude: ${written.error}`)
     this.changed()
     this.log(`claude: a task started ${session} in ${project} with its brief as its first prompt`)
@@ -2505,6 +2545,17 @@ export class Runs {
    * Where a conversation is, for the page that shows it alone (`agent.tasks`'s view): the project and
    * place of the run holding it, or of a task started here. Null for one this process knows nothing of.
    */
+  /**
+   * The folder a conversation runs in when it is not its project (the kit's `inFolders`): its live run's, else the one
+   * its record kept at birth (`folder`), else null — the project, as for every conversation recorded before.
+   */
+  folderFor(projectPath: string, id: string): string | null {
+    for (const run of this.runs.values()) {
+      if (run.what === 'session' && (run.settled === id || run.id === id) && run.folder) return run.folder
+    }
+    return recordedFolder(projectPath, id)
+  }
+
   taskAt(asked: string): { projectPath: string; place: NamedPlace } | null {
     /* A handle `start` answered (protocol 2.99.0): its conversation once known, where it was started until then. */
     const handled = this.taskHandles.get(asked)
@@ -3127,7 +3178,7 @@ export class Runs {
   restartIn(id: string, why: 'moved' | 'doors' | 'folders' = 'moved'): true | string {
     const run = this.find(id)
     if (!run) return 'That session is not running.'
-    if (why === 'moved' && run.cwd === run.projectPath) return 'That session already runs in its project’s folder.'
+    if (why === 'moved' && run.cwd === runHome(run)) return 'That session already runs in its project’s folder.'
     if (run.joined && !(run.owned && (why === 'doors' || why === 'folders'))) return 'That is a view of a session running in the background: it runs where it was started.'
     if (run.state === 'working') return 'It is working. Restart it when it is idle.'
     run.restarting = true
@@ -3308,6 +3359,20 @@ export class Runs {
       }
     }
 
+    /* Where it runs (protocol 2.117.0, the kit's `serve/folder`): a new one in the folder it was sent, a recorded one in
+       the folder it was started in, checked again — or nothing runs at all, and the person is told why. A view of one
+       running already runs where it was started. */
+    const checked: RunFolder = joined
+      ? { ok: true, cwd: this.folderFor(projectPath, settled!) ?? projectPath, env: {}, folder: this.folderFor(projectPath, settled!) }
+      : settled
+        ? resumeFolder(projectPath, this.folderFor(projectPath, settled), checkFolder(projectPath))
+        : startFolder(projectPath, asked.folder, checkFolder(projectPath))
+    if (!checked.ok) {
+      this.log(`claude: ${settled ?? 'a new conversation'} was not run — ${checked.why}`)
+      return { code: CLOSED.refused, why: checked.why }
+    }
+    const where = checked
+
     /* Run it in the BACKGROUND (see "The background" in program.ts): what this pty holds is then
        only a view, and the conversation outlives it, this module's process and the app. A copy
        that cannot, a folder not yet trusted, a copy a person asked for beside another process, or
@@ -3334,7 +3399,7 @@ export class Runs {
     if (prepare && !joined && !able.reads) return { code: CLOSED.failed, why: `This ${this.program.name} cannot be held to reading (it has no plan mode or no --disallowedTools), so the conversation that only reads was not run. Update ${this.program.name}.` }
     let lined = false
     if (!joined && !copyOf && !unchecked && able.backgrounds && able.lists) {
-      const woke = await this.launch(found.file, able, projectPath, asked.projectId ?? projectIdAt(projectPath), settled, asked.place, asked.line, prepare)
+      const woke = await this.launch(found.file, able, projectPath, asked.projectId ?? projectIdAt(projectPath), settled, asked.place, asked.line, prepare, where)
       if (woke.ok) {
         lined = Boolean(asked.line)
         joined = woke.active
@@ -3421,11 +3486,13 @@ export class Runs {
     try {
       screen = await this.options.screen(asked.cols, asked.rows)
       pty = await this.options.spawn(found.file, args, {
-        cwd: projectPath,
+        cwd: where.cwd,
         cols: asked.cols,
         rows: asked.rows,
         env: {
           ...this.program.environment(),
+          /* Git kept in the folder it runs in (`serve/folder`): nothing for one in the project. */
+          ...where.env,
           TERM,
           /* The secret travels here and nowhere else: not in `args`, which any
              process on the machine can list, and not in a file. */
@@ -3445,7 +3512,8 @@ export class Runs {
       id,
       settled,
       projectPath,
-      cwd: projectPath,
+      cwd: where.cwd,
+      folder: where.folder,
       projectId,
       restarting: false,
       place: asked.place,
@@ -3511,12 +3579,13 @@ export class Runs {
     if (settled && this.unviewed.delete(settled)) this.changed()
     /* What the program said the background session is doing when it was asked, a moment ago; asked again on a clock from here (`watch`). */
     const doing = stateOf(joined)
-    if (doing && (doing !== 'needs-you' || hadTurn(run))) {
+    const live = doing ? liveState(null, { said: doing, turned: hadTurn(run), looking: run.looking.size > 0, looked: doing === 'needs-you' && this.lookedAt(projectPath, settled) }) : null
+    if (doing && live) {
       run.state = doing
       /* The same state the background sweep listed it in, since the same time: the view changes who says it, not what. */
       run.stateSince = this.entered(projectPath, settled, doing)
-      if (doing !== 'needs-you') run.turned = true
-      run.seen = run.looking.size > 0 || (doing === 'needs-you' && this.lookedAt(projectPath, settled))
+      run.turned = live.turned
+      run.seen = live.seen
       this.markWorking(projectPath, settled, doing, false)
       if (run.looking.size > 0) this.keepLooked(run)
     }
@@ -3909,10 +3978,7 @@ export class Runs {
       const told = { kind: kind as TurnKind, label: words }
       const end = turnEnd({ told, waking: 0 })
       const at = hit.home ? placeAt(read.value, hit.home) : null
-      const place: NonNullable<ActivityRow['place']> = {}
-      if (at?.epic) place.epic = at.epic
-      if (at && at.parts.length > 0 && at.parts.length <= PLACE_PARTS) place.parts = [...at.parts]
-      if (at?.kehikko && 'key' in at.kehikko) place.kehikko = at.kehikko.key
+      const place: NonNullable<ActivityRow['place']> = activityPlace(at) ?? {}
       const entry = read.value.sessions[hit.id]
       const question = turnQuestion(end, { module: ID, session: hit.id })
       /* A decision is its own item (`:decision`), kept in the record through the turns that follow until the
@@ -4086,6 +4152,9 @@ export class Runs {
       this.notice(run, 'needs-you', clip(`Action refused: ${refusalWords(refusal).label}`, ACTIVITY_LABEL))
       return true
     }
+    /* A permission question on screen (`PermissionRequest`): what it waits for, in the program's own words — the tool
+       and its command, or the question the question tool asks (`waitingOf`). Its state is the signal's, below. */
+    if (event === 'PermissionRequest') run.waiting = waitingOf(more.payload)
     /* A new prompt: what the last turn was tagged with, or was about to be, is over. A refusal or a
        decision it was waiting on is not: a background task's notice or a typed-in report is a prompt
        too, and only the person answers (`answered`). */
@@ -4142,17 +4211,21 @@ export class Runs {
    */
   private become(run: Run, state: State | null): void {
     if (run.state === state) return
-    /* A conversation with no turn yet is at an empty prompt: it has asked nothing (`needsYou`). Asked
-       again on the next report, by which time a prompt sent may have been recorded. */
-    if (state === 'needs-you' && !hadTurn(run)) {
+    /* The kit's one live state (`liveState`): a conversation with no turn yet is at an empty prompt and has asked
+       nothing (asked again on the next report, by which time a prompt sent may have been recorded); working or
+       finishing is a turn; seen is on screen now, or a question looked at before. Null is a run that stopped. */
+    const live = state === null ? null : liveState(run.state, { said: state, turned: hadTurn(run), looking: run.looking.size > 0, looked: state === 'needs-you' && this.lookedAt(run.projectPath, run.settled) })
+    if (state !== null && !live) {
       /* Said once for a report; a background session's state is asked on a clock, and not logged each time. */
       if (!run.joined) this.log(`claude: ${run.settled ?? run.id} said it is waiting before its first turn — not taken as needing anyone`)
       return
     }
     run.state = state
     run.stateSince = this.entered(run.projectPath, run.settled ?? run.id, state)
-    if (state === 'working' || state === 'finished') run.turned = true
-    run.seen = run.looking.size > 0 || (state === 'needs-you' && this.lookedAt(run.projectPath, run.settled))
+    if (live) run.turned = live.turned
+    run.seen = live ? live.seen : run.looking.size > 0
+    /* What it waits for is the question's own: gone when it moves on (`waitingOf`). */
+    if (state !== 'needs-you') run.waiting = null
     if (state === 'finished' && run.secret !== null) run.idleAt = Math.max(run.idleAt, run.stateSince)
     this.markWorking(run.projectPath, run.settled, state, !run.joined, (run.background || 0) + (run.crons || 0))
     /* Seen because somebody has it on screen as it comes to wait: written, so that it stays seen. */
@@ -4559,7 +4632,7 @@ export class Runs {
     const settled = run.settled
     const projectPath = run.projectPath
     const words = async (): Promise<string | null> => {
-      const file = settled ? await recordFile(projectPath, settled) : null
+      const file = settled ? await recordFile(this.folderFor(projectPath, settled) ?? projectPath, settled) : null
       return file ? (lastPromptSaid(await tailOfFile(file, CUTOFF_TAIL))?.words ?? null) : null
     }
     this.recorder.turn(settled ?? run.id, { token: run.token, end, words })

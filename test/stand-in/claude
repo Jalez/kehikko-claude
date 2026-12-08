@@ -54,6 +54,8 @@
 # STANDIN_RUNS=<file> appends each run that holds a conversation (not --help, agents,
 # attach, stop or rm) as one line of its arguments to that file, so a test reads how
 # each was run (protocol 2.126.0: whether it was held to reading).
+# STANDIN_WHERE=<file> appends, for the same runs, its working folder and the
+# GIT_CEILING_DIRECTORIES it saw, tab-separated (protocol 2.117.0: where it ran).
 # STANDIN_TRUST=1 makes a folder one it does not trust until a person says so, as
 # the real one does: `--bg` refuses it ("Workspace not trusted"), and a session in
 # a terminal asks first, before it is listed, reports or takes a prompt. An empty
@@ -98,6 +100,7 @@ fi
 
 config="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 case "$1" in agents|attach|stop|rm) ;; *) [ -n "$STANDIN_RUNS" ] && { printf '%s ' "$@" | tr '\n' ' '; echo; } >> "$STANDIN_RUNS" ;; esac
+case "$1" in agents|attach|stop|rm) ;; *) [ -n "$STANDIN_WHERE" ] && printf '%s\t%s\n' "$(pwd -P)" "${GIT_CEILING_DIRECTORIES:-}" >> "$STANDIN_WHERE" ;; esac
 running="$config/sessions"
 jobs="$config/jobs"
 
