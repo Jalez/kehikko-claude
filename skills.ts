@@ -381,8 +381,8 @@ export function writeComposer(dir: string, runtime: string | null): boolean {
   }
 }
 
-/** The events a session is told of its place at: its start (any kind), each prompt, and each subagent's start (protocol 2.61.0). */
-export const CONTEXT_EVENTS = ['SessionStart', 'UserPromptSubmit', 'SubagentStart'] as const
+/** The events a session is told of its place at: its start (any kind), each prompt, each subagent's start (protocol 2.61.0), and between its tool calls (#558). */
+export const CONTEXT_EVENTS = ['SessionStart', 'UserPromptSubmit', 'SubagentStart', 'PostToolUse'] as const
 
 /** The script a session's Bash commands are held to the placed modules' guards by (see `guard.sh`, guards.ts). */
 export const GUARD_SCRIPT = join(import.meta.dirname, 'guard.sh')
