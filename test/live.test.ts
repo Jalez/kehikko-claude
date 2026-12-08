@@ -13,7 +13,7 @@ import { WORK_QUEUE_FRESH_MS } from '../workQueue.ts'
 import { KEHIKKO_SKILLS_HEAD, NOTES_VERSION, UPDATED_HEAD, finishLine, kehikkoSkillText, mapLine, parentLine, sessionNotes, type KehikkoSkill } from 'kehikot-module-protocol'
 import { readFileSync as fsRead, writeFileSync as fsWrite } from 'node:fs'
 import { PROGRAM, REFUSAL_EVENTS, SUBAGENT_EVENTS, readActive, type Active, type Program, type Recorded } from '../program.ts'
-import { assign, attach, detach, ignore, markSession, readPlaces, sessionsAt, tokenFor, writeSettings, type NamedPlace } from '../record.ts'
+import { assign, attach, projectRoot, detach, ignore, markSession, readPlaces, sessionsAt, tokenFor, writeSettings, type NamedPlace } from '../record.ts'
 import type { AbsentModule, PlacedGuard, ServiceProvider, WorkQueue } from 'kehikot-module-protocol'
 import { freshToken, keptDirOf, writeKeptPlace, type DoorsAsked, type HostPlace, type ModuleOn, type SessionDoor } from '../doorConfig.ts'
 import { readKeptGuards } from '../restarted.ts'
@@ -3463,7 +3463,8 @@ describe('a session started here knows its place and its kehikko’s modules, an
     const args = w.ptys[0]!.args
     const plugin = args[args.indexOf('--plugin-dir') + 1]!
     const hooks = JSON.parse(readFileSync(join(plugin, 'hooks', 'hooks.json'), 'utf8'))
-    expect(Object.keys(hooks.hooks)).toEqual(['SessionStart', 'UserPromptSubmit', 'SubagentStart', 'PreToolUse'])
+    expect(Object.keys(hooks.hooks)).toEqual(['SessionStart', 'UserPromptSubmit', 'SubagentStart', 'PostToolUse', 'PreToolUse'])
+    expect(hooks.hooks.PostToolUse[0].hooks[0].command).toBe('/bin/sh "${CLAUDE_PLUGIN_ROOT}/context.sh" PostToolUse')
     expect(hooks.hooks.PreToolUse[0].matcher).toBe('Bash|Edit|Write|MultiEdit|NotebookEdit')
     expect(hooks.hooks.PreToolUse[0].hooks[0].command).toBe('/bin/sh "${CLAUDE_PLUGIN_ROOT}/guard.sh" PreToolUse')
     expect(readFileSync(join(plugin, 'guard.sh'), 'utf8')).toBe(readFileSync(join(import.meta.dir, '..', 'guard.sh'), 'utf8'))
@@ -3482,6 +3483,25 @@ describe('a session started here knows its place and its kehikko’s modules, an
   }
   const GUARD_DEV: PlacedGuard = { module: 'kehikot.dev', name: 'Dev servers', guard: { id: 'no-vite', tool: 'shell', match: { commands: ['vite'] }, action: 'deny', why: 'Ask Dev servers for a lease.' } }
   const bash = (command: string, session = B) => ({ session_id: session, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command, description: 'Run it', timeout: 60000 }, agent_id: 'agent-1' })
+
+  test('between tool calls the host is asked only after it knocked for the project, or a minute on (Jalez/kehikko#558)', async () => {
+    const dir = project()
+    const h = host([NOTES])
+    const { w, token } = await started(h, dir)
+    expect(said(await w.runs.context('UserPromptSubmit', B, token))).toContain('belongs to project')
+    h.asked.length = 0
+    /* Told at the prompt, nothing knocked: the next tool call asks nobody and adds nothing. */
+    expect(await w.runs.context('PostToolUse', B, token)).toBeNull()
+    expect(h.asked).toHaveLength(0)
+    /* A message came for the project: the next tool call asks, as a prompt would, under its own event. */
+    const root = projectRoot(dir)
+    w.runs.between.knocked(root.ok ? root.value : dir)
+    const answer = await w.runs.context('PostToolUse', B, token)
+    expect(h.asked).toHaveLength(1)
+    if (answer) expect(answer.hookSpecificOutput.hookEventName).toBe('PostToolUse')
+    expect(await w.runs.context('PostToolUse', B, token)).toBeNull()
+    expect(h.asked).toHaveLength(1)
+  })
 
   test('a subagent is told the place, what the modules say to agents and the guards — without messages being asked for (protocol 2.61.0)', async () => {
     const dir = project()

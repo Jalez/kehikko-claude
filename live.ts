@@ -24,6 +24,7 @@ import { liveState } from 'kehikot-agent-kit/serve/live'
 import { activityPlace, needsYouDetail, needsYouQuestion, type Waiting } from 'kehikot-agent-kit/serve/needs-you'
 import { readSpace, type SpaceStep } from './spaces.ts'
 import { PERSON_FRAME, cutOffs, cutOffWords, lastPrompt, lastPromptSaid, midTurn, type CutOff } from './cutoff.ts'
+import { betweenTools } from 'kehikot-agent-kit/serve/between-tools'
 import type { TurnRecorder } from 'kehikot-agent-kit/record/turns'
 import type { AgentTaskStopResult, TaskStep } from 'kehikot-module-protocol'
 import { modelFlags } from './settings.ts'
@@ -1435,6 +1436,8 @@ export class Runs {
   private readonly recorder: TurnRecorder | null
   /** The guards the host last handed for each session token (protocol 2.61.0), for its Bash hook. In memory: a restart asks again. */
   private readonly guardsKept = new Map<string, { at: number; guards: PlacedGuard[] }>()
+  /** When a session asks for news between its tool calls (#558): after the host knocked for its project, or a minute on. */
+  readonly between = betweenTools()
   /** The work queue the host names (workQueue.ts): what a session is told about handing it heavy work, in its own words. */
   readonly workQueue: WorkQueueLookup
   private readonly program: Program
@@ -2981,6 +2984,7 @@ export class Runs {
         keepGuards: (one, guards) => this.keepGuards(one, guards),
         keptGuards: (one) => this.keptGuards(one),
         workQueue: () => this.workQueue.fresh(),
+        between: this.between,
       },
     )
   }

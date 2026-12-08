@@ -33,7 +33,7 @@
 # same, silently nothing. The session then starts as it did before this existed.
 
 event=${1-}
-case $event in SessionStart | UserPromptSubmit | SubagentStart) ;; *) exit 0 ;; esac
+case $event in SessionStart | UserPromptSubmit | SubagentStart | PostToolUse) ;; *) exit 0 ;; esac
 
 here=$(/usr/bin/dirname "$0")/kehikot
 token=$(/bin/cat "$here/token" 2>/dev/null)
@@ -50,6 +50,11 @@ sed=/usr/bin/sed
 input=$(/usr/bin/head -c 262144 2>/dev/null | /usr/bin/tr -d '\n\r')
 session=$(printf '%s' "$input" | "$sed" -n 's/.*"session_id" *: *"\([0-9a-f-]\{36\}\)".*/\1/p')
 case $session in '' | *[!0-9a-f-]*) exit 0 ;; esac
+# Between tool calls (Jalez/kehikko#558): a subagent's own tool call is not the session's turn; what waits is
+# told to the session itself. As in tell.sh, only the payload's own "agent_id" key matches.
+if [ "$event" = PostToolUse ]; then
+  case $input in *'"agent_id":'*) exit 0 ;; esac
+fi
 
 ask() {
   case $1 in http://127.0.0.1:[0-9]*) ;; *) return 1 ;; esac

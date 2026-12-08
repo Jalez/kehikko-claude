@@ -792,7 +792,13 @@ export async function answer(
   /* `agent.delivery` (protocol 2.96.0): the host knocks after it keeps a message in a project, and the
      module delivers to the conversations it runs there that have messages waiting (`messageDelivery`).
      The knock grants nothing: what a session may read is the host's to say when this module asks. */
-  if (path === DELIVER_PATH) return deliveryReply(method, body, async (project) => (await theRuns().delivery?.tick(project)) ?? 0)
+  if (path === DELIVER_PATH)
+    return deliveryReply(method, body, async (project) => {
+      /* A session in a turn asks at its next tool call (#558); one at its prompt is typed to, as before. */
+      const root = projectRoot(project)
+      theRuns().between.knocked(root.ok ? root.value : project)
+      return (await theRuns().delivery?.tick(project)) ?? 0
+    })
 
   /* Claude Code's SessionStart hook, through `started.sh`: a session started somewhere, in a
      folder. Listed at once in that project as not yet assigned — when the host holds the folder
