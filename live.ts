@@ -4707,8 +4707,7 @@ export const LISTED_FOR_MS = 250
 /** One project's delivery, as `deliveriesOf` drives it. */
 export interface ProjectDelivery {
   tick(): Promise<number>
-  start(): void
-  stop(): void
+  look(): Promise<number>
 }
 
 /**
@@ -4716,7 +4715,9 @@ export interface ProjectDelivery {
  * (`agent.delivery`, `{ project }`); one loop for every session made each knock ask the host about
  * every session in every project (`messages.read`, and the host's check of this server behind each),
  * and nearly every answer was the one before. Now a knock looks at that project's sessions only; each
- * loop still keeps its own timer and safety interval. `make` builds a project's loop from the
+ * loop keeps its own safety interval, and one timer looks at every project together, so the looks of
+ * one moment share one listing of the sessions. A project's loop may resume up to its own limit of
+ * conversations a minute. `make` builds a project's loop from the
  * sessions it is to look at (`deliveryOf` with those).
  */
 export function deliveriesOf(
@@ -4729,7 +4730,6 @@ export function deliveriesOf(
   const rootOf = options.rootOf ?? ((path: string) => path)
   const each = new Map<string, ProjectDelivery>()
   let listed: { at: number; sessions: DeliverySession[] } | null = null
-  let started = false
   let timer: ReturnType<typeof setInterval> | null = null
   const sessions = (): DeliverySession[] => {
     if (!listed || now() - listed.at >= LISTED_FOR_MS) listed = { at: now(), sessions: list() }
@@ -4740,7 +4740,6 @@ export function deliveriesOf(
     if (!one) {
       one = make(() => sessions().filter((session) => projectOf(session.key) === project))
       each.set(project, one)
-      if (started) one.start()
     }
     return one
   }
@@ -4750,6 +4749,13 @@ export function deliveriesOf(
       const project = projectOf(session.key)
       if (project) of(project)
     }
+  }
+  /** One look at every project, as the timer runs it. */
+  const lookAll = async (): Promise<number> => {
+    sweep()
+    let done = 0
+    for (const one of [...each.values()]) done += await one.look()
+    return done
   }
   return {
     /** A knock: the project's sessions are asked about now. Without a project (an older host): every project's. */
@@ -4763,19 +4769,15 @@ export function deliveriesOf(
       for (const one of [...each.values()]) done += await one.tick()
       return done
     },
+    look: lookAll,
     start(): void {
-      if (started) return
-      started = true
-      sweep()
-      for (const one of each.values()) one.start()
-      timer = setInterval(sweep, WAKE_EVERY_MS)
+      if (timer) return
+      timer = setInterval(() => void lookAll(), WAKE_EVERY_MS)
       ;(timer as { unref?: () => void }).unref?.()
     },
     stop(): void {
-      started = false
       if (timer) clearInterval(timer)
       timer = null
-      for (const one of each.values()) one.stop()
     },
     /** The projects that have a loop, for tests. */
     projects: (): string[] => [...each.keys()],

@@ -68,3 +68,20 @@ describe('a knock looks at the project it names', () => {
     expect(reads).toHaveLength(7)
   })
 })
+
+describe('the timer', () => {
+  test('one look at every project lists the sessions once', async () => {
+    let listings = 0
+    const where = new Map([['a1', '/p/alpha'], ['b1', '/p/beta'], ['c1', '/p/gamma']])
+    const looked: string[] = []
+    const deliveries = deliveriesOf(
+      () => (listings += 1, [...where.keys()].map(session)),
+      (key) => where.get(key),
+      (sessions) => ({ tick: async () => 0, look: async () => (looked.push(...sessions().map((one) => one.key)), 0) }),
+      { now: () => 0 },
+    )
+    await deliveries.look()
+    expect(looked.sort()).toEqual(['a1', 'b1', 'c1'])
+    expect(listings).toBe(1)
+  })
+})
