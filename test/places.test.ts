@@ -3,7 +3,7 @@ import { notificationPayload } from 'kehikot-module-protocol'
 
 import type { Listing, Row } from '../doors.ts'
 import { STATES } from '../program.ts'
-import { COPY, LEAVE, MARKS, ago, brief, decide, elsewhereSaid, noticeLine, placeId, placeWords, since, standing, standingWords, surplus, whereWords, type View } from '../src/view/places.ts'
+import { COPY, LEAVE, MARKS, answerFor, leftSaid, readAnswered, stillAnswered, ago, brief, decide, elsewhereSaid, noticeLine, placeId, placeWords, since, standing, standingWords, surplus, whereWords, type View } from '../src/view/places.ts'
 
 /**
  * What the page does when the canvas names a place. Pure, so the rule that
@@ -275,8 +275,32 @@ describe('the words for a session that is running somewhere else', () => {
     expect(LEAVE.word).toBe('Leave it')
     expect(LEAVE.means).toContain('the other process is not touched')
     expect(COPY.word).toBe('Open a copy anyway')
-    expect(COPY.means).toContain('Remote Control stays with the other one until /remote-control is run here')
-    expect(COPY.means).toContain('the two do not see each other’s turns')
+    expect(COPY.means).toBe('Opens this conversation again here, as a second copy. The other session keeps running on its own; the two do not see each other’s new messages.')
+    /* Not advice to type a command: nothing in it reads as something to run. */
+    expect(COPY.means).not.toContain('/remote-control')
+  })
+
+  test('an answer about a conversation open elsewhere holds for that one process only: the same pid, started at the same time', () => {
+    const kept = answerFor('copy', terminal)
+    expect(kept).toEqual({ answer: 'copy', pid: 82070, since: terminal.since })
+    expect(stillAnswered(kept, terminal)).toBe(true)
+    /* The process ended: nothing has it now. */
+    expect(stillAnswered(kept, undefined)).toBe(false)
+    /* Another process, even with the same pid (reused): a new question. */
+    expect(stillAnswered(kept, { ...terminal, pid: 99999 })).toBe(false)
+    expect(stillAnswered(kept, { ...terminal, since: (terminal.since ?? 0) + 1 })).toBe(false)
+    /* With no process to tie it to, nothing is kept. */
+    expect(answerFor('leave', null)).toBeNull()
+    expect(answerFor('leave', { ...terminal, pid: null })).toBeNull()
+    expect(answerFor('copy', job)).toBeNull()
+    expect(readAnswered({ answer: 'leave', pid: 5, since: null })).toEqual({ answer: 'leave', pid: 5, since: null })
+    expect(readAnswered({ answer: 'kill', pid: 5, since: null })).toBeNull()
+    expect(readAnswered('copy')).toBeNull()
+  })
+
+  test('the quiet line after "Leave it" says where the conversation is, in a few words', () => {
+    expect(leftSaid('Claude Code', 'Journey', { ...terminal, pid: 80229 })).toBe('“Journey” is open in a terminal or an editor (process 80229). Nothing was started here.')
+    expect(leftSaid('Claude Code', '', null)).toBe('This conversation is open in another Claude Code process. Nothing was started here.')
   })
 
   test('a session on screen says what it is when it is not simply this module’s own', () => {
@@ -290,7 +314,7 @@ describe('the words for a session that is running somewhere else', () => {
     const copy = standingWords({ copyOf: terminal }, 'Claude Code', NOW)
     expect(copy?.word).toBe('copy')
     expect(copy?.means).toContain('also open in another Claude Code process (an interactive session, in a terminal or an editor, process 82070')
-    expect(copy?.means).toContain('Remote Control stays with the other one until /remote-control is run here, and the two do not see each other’s turns.')
+    expect(copy?.means).toContain('The other session keeps running on its own; the two do not see each other’s new messages.')
     expect(standingWords({ unchecked: 'too-old' }, 'Claude Code', NOW)?.means).toBe('Resumed without checking whether it is already running somewhere else: this Claude Code is too old to say. Update it to have that checked.')
     expect(standingWords({ unchecked: 'failed' }, 'Claude Code', NOW)?.means).toContain('could not be asked')
   })

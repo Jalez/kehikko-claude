@@ -314,8 +314,59 @@ export function elsewhereSaid(program: string, label: string, there: Elsewhere |
 export const LEAVE = { word: 'Leave it', means: 'Nothing is started here, and the other process is not touched.' }
 export const COPY = {
   word: 'Open a copy anyway',
-  means: 'A second process on the same conversation. Remote Control stays with the other one until /remote-control is run here, and the two do not see each other’s turns.',
+  means: 'Opens this conversation again here, as a second copy. The other session keeps running on its own; the two do not see each other’s new messages.',
 }
+
+/**
+ * What a person answered about a conversation another process has open, and
+ * which process that was: its pid and when it started, as the program said.
+ * The answer stands while that same process has it, and no longer — a new
+ * process, or none, and the place goes its usual way again. Nothing about the
+ * other process is ever done with this; it is only compared with what the
+ * program says.
+ */
+export interface Answered {
+  answer: 'copy' | 'leave'
+  pid: number
+  since: number | null
+}
+
+/** A stored answer, or null for anything that is not one. */
+export const readAnswered = (stored: unknown): Answered | null => {
+  const one = stored as Partial<Answered> | null
+  if (!one || typeof one !== 'object' || (one.answer !== 'copy' && one.answer !== 'leave')) return null
+  if (typeof one.pid !== 'number' || !Number.isInteger(one.pid) || one.pid <= 0) return null
+  if (one.since !== null && typeof one.since !== 'number') return null
+  return { answer: one.answer, pid: one.pid, since: one.since ?? null }
+}
+
+/** The answer to keep for `there`, or null when there is no process to tie it to (the program did not say which). */
+export function answerFor(answer: Answered['answer'], there: Elsewhere | null | undefined): Answered | null {
+  if (!there || there.kind === 'background' || !there.pid) return null
+  return { answer, pid: there.pid, since: there.since ?? null }
+}
+
+/** Whether `answered` was given about the very process that has the conversation now: the same pid, started at the same time. */
+export function stillAnswered(answered: Answered | null, there: Elsewhere | null | undefined): answered is Answered {
+  return Boolean(answered && there && there.kind !== 'background' && there.pid === answered.pid && (there.since ?? null) === answered.since)
+}
+
+/** Where the other process is, in a few words: "in a terminal or an editor (process 80229)". */
+function heldWhere(program: string, there: Elsewhere | null): string {
+  const process = there?.pid ? ` (process ${there.pid})` : ''
+  if (there?.kind === 'interactive') return `in a terminal or an editor${process}`
+  return `in another ${program} process${process}`
+}
+
+/** The quiet line after "Leave it": where the conversation is, and that nothing was started here. */
+export function leftSaid(program: string, label: string, there: Elsewhere | null): string {
+  const which = label ? `“${label}”` : 'This conversation'
+  return `${which} is open ${heldWhere(program, there)}. Nothing was started here.`
+}
+
+/** The two plain actions beside that line. */
+export const COPY_HERE = 'Open a copy'
+export const NEW_HERE = 'Start a new conversation'
 
 /** The word for a session that was started without folders on its project's list. */
 export const LEFT_OUT = 'folders left out'
@@ -333,7 +384,7 @@ export function standingWords(
     return { word: 'background', means: `Attached to ${whereWords(how.background, now)}: no second process was started, and Remote Control is where it was. Closing this view leaves the session running.` }
   }
   if (how?.copyOf) {
-    return { word: 'copy', means: `A copy. This conversation is also open in another ${program} process (${whereWords(how.copyOf, now)}). ${COPY.means.slice(COPY.means.indexOf('Remote Control'))}` }
+    return { word: 'copy', means: `A copy. This conversation is also open in another ${program} process (${whereWords(how.copyOf, now)}). ${COPY.means.slice(COPY.means.indexOf('The other session'))}` }
   }
   if (how?.unchecked) {
     return {

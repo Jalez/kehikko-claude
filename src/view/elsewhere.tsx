@@ -15,11 +15,15 @@ import { COPY, LEAVE, elsewhereSaid } from './places.ts'
  *  - **Leave it.** First, and where the keyboard starts: Enter on a question
  *    somebody did not expect should start nothing.
  *  - **Open a copy anyway.** With what that means said beside it, BEFORE it
- *    is chosen: Remote Control stays with the other process, and the two do
- *    not see each other's turns.
+ *    is chosen: a second copy here, and the two do not see each other's new
+ *    messages.
  *
  * Neither does anything to the other process. There is no third row that
  * would: it may be in the middle of something.
+ *
+ * It is asked ONCE per conversation while the same process (pid and start
+ * time) has it: the answer is kept (`answers` in `app.tsx`), and coming back
+ * opens the copy again, or shows the quiet line, without asking.
  *
  * It says where the conversation is running and for how long from what
  * Claude Code itself reported (`agents --json`): the kind of session, the
