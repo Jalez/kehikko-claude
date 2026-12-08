@@ -84,7 +84,7 @@ describe('the report a session’s program makes', () => {
 
   test('carries nothing the program handed it: the prompt and the tool’s input stay where they were', async () => {
     heard.length = 0
-    await ran('/bin/sh', [TELL, 'PermissionRequest'], env(), HANDED)
+    await ran('/bin/sh', [TELL, 'PreToolUse'], env(), HANDED)
     const sent = JSON.stringify(heard[0])
     expect(sent).not.toContain('nobody else')
     expect(sent).not.toContain('rm -rf')
@@ -141,6 +141,15 @@ describe('the report a session’s program makes', () => {
     expect(heard[0]).toMatchObject({ method: 'POST', url: `/api/state?event=PermissionDenied&session=${SESSION}`, ticket: SECRET })
     expect(heard[0]!.headers['content-type']).toBe('application/json')
     expect(JSON.parse(heard[0]!.body)).toEqual(denied)
+  })
+
+  test('on PermissionRequest it hands the payload over too: what the person is asked to allow (the server keeps a few words)', async () => {
+    heard.length = 0
+    const asked = { session_id: 'x', hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'git push origin main' } }
+    const done = await ran('/bin/sh', [TELL, 'PermissionRequest'], env(), JSON.stringify(asked))
+    expect(done).toMatchObject({ code: 0, out: '' })
+    expect(heard[0]).toMatchObject({ method: 'POST', url: `/api/state?event=PermissionRequest&session=${SESSION}`, ticket: SECRET })
+    expect(JSON.parse(heard[0]!.body)).toEqual(asked)
   })
 
   test('a stall the server sends back is answered with this script’s own block, and only on Stop', async () => {
