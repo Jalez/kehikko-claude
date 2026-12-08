@@ -229,6 +229,7 @@ function machine(options: { backgrounds: boolean }) {
     active: async () => ({ known: true, active: [...background.values()] }),
     newId: () => minted,
     settled: async (projectPath, id) => (held.get(projectPath)?.some((one) => one.id === id) ? id : null),
+    topOf: async (projectPath, id) => (held.get(projectPath)?.some((one) => one.id === id) ? { id } : null),
     sessions: async (projectPath) => held.get(projectPath) ?? [],
     environment: () => ({ PATH: '/bin' }),
     background: async (_file, args, cwd): Promise<Backgrounded> => {

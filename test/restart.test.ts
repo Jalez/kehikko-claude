@@ -98,6 +98,7 @@ function machine() {
         supports: async () => ({ ok: true, missing: null, tells: options.tells ?? false, lists: true, names: false, configures: options.plugins ?? false, plugins: options.plugins ?? false, backgrounds: options.backgrounds ?? true }),
         active: async () => ({ known: true, active: [...background.values()] }),
         settled: async (projectPath, id) => (held.get(projectPath)?.some((one) => one.id === id) ? id : null),
+        topOf: async (projectPath, id) => (held.get(projectPath)?.some((one) => one.id === id) ? { id } : null),
         sessions: async (projectPath) => held.get(projectPath) ?? [],
         environment: () => ({ PATH: '/bin' }),
         background: async (_file, args, cwd): Promise<Backgrounded> => {
@@ -751,9 +752,9 @@ describe('an Inbox line about a conversation ends once the person is in it', () 
 describe('the setting "Resume conversations cut off by a restart"', () => {
   test('on unless a person turned it off, and drawn as a toggle no agent can press', () => {
     const dir = project()
-    expect(readSettings(dir)).toEqual({ resumeCutOff: true, statusLine: true, folders: [], wakeOnMessages: true, actOnMessages: true, remindTurnEnd: true })
+    expect(readSettings(dir)).toEqual({ resumeCutOff: true, model: '', statusLine: true, folders: [], wakeOnMessages: true, actOnMessages: true, remindTurnEnd: true })
     writeSettings(dir, { resumeCutOff: false })
-    expect(readSettings(dir)).toEqual({ resumeCutOff: false, statusLine: true, folders: [], wakeOnMessages: true, actOnMessages: true, remindTurnEnd: true })
+    expect(readSettings(dir)).toEqual({ resumeCutOff: false, model: '', statusLine: true, folders: [], wakeOnMessages: true, actOnMessages: true, remindTurnEnd: true })
     expect(resumeToggle(false)).toEqual([{ kind: 'toggle', id: 'resume-cut-off', label: 'Resume conversations cut off by a restart', icon: 'refresh', checked: false }])
     expect(resumeToggle(true)[0]).not.toHaveProperty('agents')
     expect(resumeToggle(null)).toEqual([])
@@ -763,7 +764,7 @@ describe('the setting "Resume conversations cut off by a restart"', () => {
     const dir = project()
     expect(readSettings(dir).statusLine).toBe(true)
     writeSettings(dir, { statusLine: false })
-    expect(readSettings(dir)).toEqual({ resumeCutOff: true, statusLine: false, folders: [], wakeOnMessages: true, actOnMessages: true, remindTurnEnd: true })
+    expect(readSettings(dir)).toEqual({ resumeCutOff: true, model: '', statusLine: false, folders: [], wakeOnMessages: true, actOnMessages: true, remindTurnEnd: true })
     expect(statusLineToggle(false)).toEqual([{ kind: 'toggle', id: 'status-line', label: 'Status line in sessions', checked: false }])
     expect(statusLineToggle(true)[0]).not.toHaveProperty('agents')
     expect(statusLineToggle(null)).toEqual([])

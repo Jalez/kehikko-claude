@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { open as openFile, stat } from 'node:fs/promises'
 import type { IncomingMessage } from 'node:http'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
 
 import { PREPARE_SAYS, PROJECT_ID, projectFile, readProjectFile } from 'kehikot-module-protocol'
@@ -11,22 +11,25 @@ import { workFactsOf, HOST_DOOR_MODULE, WAKE_EVERY_MS, askHost, isStableDoor, me
 import type { DeliveryState, KehikkoSkill, RecordedPlaceResult, SessionFacts } from 'kehikot-module-protocol'
 import { DECISION_EVENT, DELIVER_MOST, LIMITS, isPersonMessage, wakeMessages, REFUSED_EVENT, RESUME_WINDOW_MS, cutOffByRestart, keepsCutOffMark, restartOf, resumeLine, RESEARCH_COMPLETE_EVENT, STALLED_EVENT, TURN_EVENTS, TURN_KINDS, refusalEnd, refusalOf, refusalWords, toldReply, turnEnd, turnQuestion, type ActivityQuestion, type Refusal as Refused, type TurnEnd, type TurnKind } from 'kehikot-module-protocol'
 
-import { emptyPrompt, promptAfter, typedByPerson, type Prompt } from './input.ts'
+import { emptyPrompt, promptAfter, typedByPerson, type Prompt } from 'kehikot-agent-kit/page/input'
 import { Gauges } from './gauges.ts'
 import { contextOf, readStatus, type Context, type Status } from './meter.ts'
 import { limitsNow, mergeLimits, readLimits, type Limits } from './usage.ts'
-import { isKehikkoKey, kehikkoOf, olderKey, placeKey, sortedParts, type Kehikko } from './place.ts'
+import { isKehikkoKey, kehikkoOf, olderKey, placeKey, sortedParts, spaceOf, type Kehikko } from './place.ts'
+import { isPlaceName, placeName as kitPlaceName, saidName as kitSaidName } from 'kehikot-agent-kit/serve/names'
+import { CLOSED_ORPHANED, ORPHANED, type Top } from 'kehikot-agent-kit/serve/top'
 import { readSpace, type SpaceStep } from './spaces.ts'
 import { PERSON_FRAME, cutOffs, cutOffWords, lastPrompt, lastPromptSaid, midTurn, type CutOff } from './cutoff.ts'
 import type { TurnRecorder } from 'kehikot-agent-kit/record/turns'
 import type { AgentTaskStopResult, TaskStep } from 'kehikot-module-protocol'
-import { PROGRAM, headOf, home, recordFile, sessionName, tailOf, type Active, type ActiveStatus, type Able, type Program, type Recorded, type Running, type State } from './program.ts'
+import { modelFlags } from './settings.ts'
+import { PROGRAM, headOf, home, recordFile, tailOf, type Active, type ActiveStatus, type Able, type Program, type Recorded, type Running, type State } from './program.ts'
 import { PLACE_TOKEN, assign, attach, born, readsOnly, byToken, follow, homeOf, isDetached, placeAt, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedIds, sighted, stayDetached, tokenFor, type KeptDecision, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
-import { decisionReply, endReply, type AnswerWay, type Standing } from './told.ts'
+import { decisionReply, endReply, type AnswerWay, type Standing } from 'kehikot-agent-kit/serve/told'
 import { readKeptGuards, writeKeptGuards } from './restarted.ts'
 import { repair as repairHook } from './hook.ts'
 import { heldSkills, removePlugin, sessionPlugin, statusScriptIn, sweepKits, writeComposer, writeOwnStatusLine, writeUnguarded } from './skills.ts'
-import { WorkQueueLookup, askedProviders, type FindProviders } from './workQueue.ts'
+import { WorkQueueLookup, askedProviders, keptAt, type FindProviders } from './workQueue.ts'
 import { answersAt, claimable, configDirOf, freshToken, handedDoors, hostDoors, hostPlace, keptDirOf, keptDoors, keptPlace, keptProblems, legacyKeptDirOf, onStartingHost, removeConfig, sweepKept, writeConfig, withOwnDoor, writeKeptConfig, writeKeptOwner, writeKeptPlace, type DoorsAsked, type HostPlace, type SessionDoor } from './doorConfig.ts'
 import { readPlaceKey } from './place.ts'
 import { extraFolders, folderFlags, refusedLine, sameFolders } from './folders.ts'
@@ -367,56 +370,21 @@ const RESUMED_FOR = 24 * 60 * 60_000
 export const ENGAGED_GRACE = 30_000
 
 /**
- * What a session is called in Claude Code's own lists, from where it belongs:
- * the project's folder, the epic, the picked parts by their headings, the
- * kehikko — `hippos-portal · kiosk-info-reel · Reel · main`.
+ * What a conversation is called — in Claude Code's own lists (`placeName`: the project's folder, each step of
+ * its space by name, the kehikko) and on an Inbox line (`saidName`) — is the agent kit's, the same in every
+ * agent module (`kehikot-agent-kit/serve/names`). Claude Code's ids are random, so a piece of one is its head.
  */
+export { inboxLabel, isPlaceName } from 'kehikot-agent-kit/serve/names'
+
 export function placeName(projectPath: string, place: NamedPlace | null): string {
-  if (!place) return sessionName([basename(projectPath)])
-  const parts = place.parts.map((id, at) => place.partNames?.[at] || id)
-  return sessionName([basename(projectPath), place.epic, parts.join(' + '), place.kehikkoName])
+  if (!place) return kitPlaceName(projectPath, null)
+  /* Each step by the name the host said; a host before spaces said only its one part's heading. */
+  const space = (place.space ?? spaceOf(place).map((id): { id: string; name?: string } => ({ id }))).map((step, at) => (step.name || at !== 1 || place.parts.length !== 1 || !place.partNames?.[0] ? step : { ...step, name: place.partNames[0] }))
+  return kitPlaceName(projectPath, { space, ...(place.kehikkoName ? { kehikkoName: place.kehikkoName } : {}) })
 }
 
-/**
- * Whether a label is the name this module gave (`placeName`): the project's folder, alone or before the
- * rest of a place. By its start, not by the place as it is now: a kehikko renamed or a conversation moved
- * since keeps the name it was started under.
- */
-export function isPlaceName(label: string, projectPath: string): boolean {
-  const folder = sessionName([basename(projectPath || '')])
-  return folder !== '' && (label === folder || label.startsWith(`${folder} · `))
-}
-
-/**
- * What the Inbox calls a conversation. Kehikot says the project and the place beside every line, so a
- * name that is only those says nothing: its own title instead, or none.
- */
-export function inboxLabel(label: string, projectPath: string, title = ''): string {
-  return isPlaceName(label, projectPath) ? title : label
-}
-
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-/** A moment, short: `30 Nov 10:43`. */
-const moment = (at: number): string => {
-  const then = new Date(at)
-  return `${then.getDate()} ${MONTHS[then.getMonth()]} ${String(then.getHours()).padStart(2, '0')}:${String(then.getMinutes()).padStart(2, '0')}`
-}
-
-/**
- * What an Inbox line calls a conversation: its own name (`inboxLabel`), else what tells it from every
- * other one — its folder and branch, the head of its id, when it started. Never only a word for what
- * kind of thing it is: several of those are rows nobody can tell apart.
- */
-export function saidName(one: { label: string; projectPath: string; id: string; words?: string | undefined; branch?: string | undefined; started?: number | null | undefined }): string {
-  const own = inboxLabel(one.label, one.projectPath, one.words).replace(/\s+/g, ' ').trim()
-  if (own) return own
-  const folder = basename(one.projectPath || '')
-  const started = one.started
-  return [
-    [folder, one.branch ? `(${one.branch})` : ''].filter(Boolean).join(' '),
-    one.id.slice(0, 8),
-    typeof started === 'number' && Number.isFinite(started) && started > 0 ? `started ${moment(started)}` : '',
-  ].filter(Boolean).join(' · ')
+export function saidName(one: Parameters<typeof kitSaidName>[0]): string {
+  return kitSaidName(one, 'head')
 }
 
 /**
@@ -450,6 +418,8 @@ export const CLOSED = {
   elsewhere: 4409,
   /** Ended on a person's press to be resumed in the project's new folder: the page opens it again at once. */
   moved: 4002,
+  /** What a place recorded is a sub-agent's whose parent conversation is not here (the kit's rule): nothing was started. */
+  orphaned: CLOSED_ORPHANED,
   failed: 4500,
 } as const
 
@@ -1524,7 +1494,7 @@ export class Runs {
     this.watchEvery = options.watchEvery === undefined ? WATCH_EVERY : options.watchEvery
     const meterEvery = options.meterEvery === undefined ? METER_EVERY : options.meterEvery
     if (meterEvery !== null) setInterval(() => this.meters(), meterEvery).unref?.()
-    this.workQueue = new WorkQueueLookup(options.services ?? (async () => []), options.services ? join(configDirOf(options.configBase), 'work-queue.json') : null, this.now)
+    this.workQueue = new WorkQueueLookup(options.services ?? (async () => []), options.services ? keptAt(join(configDirOf(options.configBase), 'work-queue.json')) : null, this.now)
     /* What a running session's guard hook says when Kehikot is away follows the work queue now named. */
     this.workQueue.onChange((queue) => {
       const line = unguardedHook(queue)
@@ -1873,7 +1843,7 @@ export class Runs {
       ...program.backgroundArgs(settled, name || undefined, saved, line),
       ...(prepare && program.readOnly ? program.readOnly() : []),
       /* Saved options are the session's own: a flag here would carry it on as a copy. Last: `--mcp-config` takes every word after it. */
-      ...(saved ? [] : [...(status && program.settingsArgs ? program.settingsArgs(status) : []), ...folderFlags(folders), ...(plugin ? ['--plugin-dir', plugin] : []), ...(config ? ['--mcp-config', config] : [])]),
+      ...(saved ? [] : [...(status && program.settingsArgs ? program.settingsArgs(status) : []), ...folderFlags(folders), ...modelFlags(readSettings(projectPath).model), ...(plugin ? ['--plugin-dir', plugin] : []), ...(config ? ['--mcp-config', config] : [])]),
     ]
     const woke = await program.background(file, args, projectPath, program.environment())
     if (!woke.ok) return woke
@@ -2656,6 +2626,18 @@ export class Runs {
     const projectPath = root.value
     this.know(projectPath)
 
+    /* A sub-agent's conversation recorded as the place's (the kit's rule, the same in every agent module): never
+       resumed by itself but as the conversation that spawned it, which the record is rewritten to; one whose parent
+       is not here is said in plain words. Claude Code's sub-agents share their parent's id, so this finds itself. */
+    if (asked.session && !this.find(asked.session)) {
+      const top = await this.topOf(projectPath, asked.session)
+      if (top && 'orphan' in top) return { code: CLOSED.orphaned, why: ORPHANED }
+      if (top && top.id !== asked.session) {
+        viewer.say({ session: top.id })
+        asked = { ...asked, session: top.id }
+      }
+    }
+
     const running = asked.session ? this.find(asked.session) : null
     if (running) {
       if (!this.claim(running, projectPath, asked.projectId ?? null)) return { code: CLOSED.refused, why: 'That session is running in another project.' }
@@ -3180,6 +3162,25 @@ export class Runs {
   }
 
   /**
+   * The conversation a recorded id is to be opened as (`Program.topOf`, the kit's rule): itself, or — for a
+   * sub-agent's — the conversation that spawned it, which then takes its place wherever the record names it
+   * (`follow`). `orphan` when that conversation is not on this computer.
+   */
+  private async topOf(projectPath: string, id: string): Promise<Top | null> {
+    const top = await this.program.topOf(projectPath, id).catch(() => null)
+    if (!top || 'orphan' in top) {
+      if (top) this.log(`claude: ${id} is a sub-agent's conversation and the one that spawned it is not on this computer — nothing was started`)
+      return top
+    }
+    if (top.id === id) return top
+    const known = (await this.program.sessions(projectPath, [top.id])).find((one) => one.id === top.id)
+    const moved = follow(projectPath, id, top.id, { label: known?.label, lastActive: known?.lastActive })
+    if (!moved.ok) this.log(`claude: ${moved.error}`)
+    this.log(`claude: ${id} is a sub-agent's conversation — opened as the one that spawned it, ${top.id}, which the record now names in its place`)
+    return top
+  }
+
+  /**
    * Where the conversation recorded as `id` is now: `id` itself, or the
    * session Claude Code carried it on in (see `headOf`) — preferring one a
    * process is holding right now.
@@ -3405,6 +3406,8 @@ export class Runs {
           ...(prepare && this.program.readOnly ? this.program.readOnly() : []),
           ...(tells ? this.program.reports(tellLine, status ?? {}) : status && this.program.settingsArgs ? this.program.settingsArgs(status) : []),
           ...folderFlags(folders),
+          /* The project's model setting (the kit's settings shape): none for the person's own default. */
+          ...modelFlags(readSettings(projectPath).model),
           /* Every module's skills, for this one process: nothing is written into the person's config. */
           ...(plugin ? ['--plugin-dir', plugin] : []),
           /* Last: the flag takes every word after it until the next flag. */

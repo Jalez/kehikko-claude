@@ -5,7 +5,6 @@ import {
   agentTaskStopParams,
   conversationsBringParams,
   conversationsFindParams,
-  sameConversationPlace,
   type AgentTaskStartParams,
   type AgentTaskStartResult,
   type AgentTaskStopParams,
@@ -23,7 +22,7 @@ import { acceptTask, vouchHost, type Before } from 'kehikot-module-protocol/serv
 import { freshToken } from './doorConfig.ts'
 import { NOWHERE, theRuns } from './live.ts'
 import { ID } from './manifest.ts'
-import { isKehikkoKey, placeKey, sortedParts } from './place.ts'
+import { isKehikkoKey, placeKey, readPlaceKey, samePlace, sortedParts, spaceOf } from './place.ts'
 import { PROGRAM, headOf, type Program, type Recorded } from './program.ts'
 import { assign, disconnect, homeOf, projectRoot, readPlaces, recordedIds, tokenFor, type NamedPlace, type PlaceEntry, type Places } from './record.ts'
 
@@ -155,24 +154,30 @@ function names(line: string, spellings: readonly string[]): string | null {
 
 /* ------------------------------------------------------------------ where a conversation is filed */
 
-/** A place of the record as the protocol says one; null for the project itself (no epic, no parts, no kehikko). */
-export function conversationPlaceOf(entry: PlaceEntry | null | undefined): ConversationPlace | null {
+/**
+ * A place of the record as the protocol says one, its space by ids beside the epic and parts a host that
+ * reads them is told; null for the root space (the project itself). The kehikko is said, never compared.
+ */
+export function conversationPlaceOf(entry: PlaceEntry | null | undefined, key?: string): ConversationPlace | null {
   if (!entry) return null
   const kehikko = entry.kehikko?.key && isKehikkoKey(entry.kehikko.key) ? entry.kehikko.key : null
-  if (!entry.epic && entry.parts.length === 0 && !kehikko) return null
-  return { epic: entry.epic, parts: sortedParts(entry.parts), kehikko }
+  const read = key ? readPlaceKey(key) : null
+  const space = spaceOf(read ?? entry)
+  if (space.length === 0) return null
+  return { epic: entry.epic, parts: sortedParts(entry.parts), kehikko, space }
 }
 
 /** Where the record files a conversation now, as the protocol says it. */
 export function filedUnder(places: Places, id: string): ConversationPlace | null {
   const home = homeOf(places, id)
-  return home && Object.hasOwn(places.places, home) ? conversationPlaceOf(places.places[home]) : null
+  return home && Object.hasOwn(places.places, home) ? conversationPlaceOf(places.places[home], home) : null
 }
 
-/** A protocol place as this module's: the project itself for null. */
+/** A protocol place as this module's: the root space for null. */
 export function namedPlace(place: ConversationPlace | null): NamedPlace {
   if (!place) return { ...NOWHERE }
-  return { epic: place.epic, parts: sortedParts(place.parts), kehikko: place.kehikko ? { key: place.kehikko } : null }
+  const space = spaceOf(place)
+  return { epic: place.epic, parts: sortedParts(place.parts), kehikko: place.kehikko ? { key: place.kehikko } : null, ...(space.length ? { space: space.map((id) => ({ id })) } : {}) }
 }
 
 /* ------------------------------------------------------------------ the three */
@@ -278,11 +283,11 @@ export async function bringConversation(asked: ConversationsBringParams, needs: 
   const fresh = readPlaces(project)
   if (!fresh.ok) return { outcome: 'declined', place: null, resumed: false, why: clip(fresh.error, LIMITS.REASON) }
   const now = filedUnder(fresh.value, id)
-  if (!sameConversationPlace(now, asked.from)) {
+  if (!samePlace(now, asked.from)) {
     return { outcome: 'elsewhere', place: now, resumed: false, why: 'It is filed under another place now, so nothing was changed.' }
   }
   const resumed = needs.holds(id)
-  if (sameConversationPlace(now, asked.to)) return { outcome: 'brought', place: now, resumed, why: '' }
+  if (samePlace(now, asked.to)) return { outcome: 'brought', place: now, resumed, why: '' }
   if (!asked.to) {
     const written = disconnect(project, id)
     if (!written.ok) return { outcome: 'declined', place: now, resumed: false, why: clip(written.error, LIMITS.REASON) }
@@ -295,7 +300,7 @@ export async function bringConversation(asked: ConversationsBringParams, needs: 
   /* Its token, so the doors of a session this module gives them know its place now (as `here.ts`). */
   tokenFor(project, id, freshToken)
   needs.told(project, { key: placeKey(place), session: id })
-  return { outcome: 'brought', place: conversationPlaceOf(written.value.places[placeKey(place)]), resumed, why: '' }
+  return { outcome: 'brought', place: conversationPlaceOf(written.value.places[placeKey(place)], placeKey(place)), resumed, why: '' }
 }
 
 /**

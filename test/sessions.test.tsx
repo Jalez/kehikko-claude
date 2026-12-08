@@ -258,7 +258,7 @@ describe('the kehikko by its key', () => {
     const s = server({ [KEY()]: [row('a')] })
     const { container } = render(<Sessions theme="dark" at={at()} api={s.api} />)
     await flush()
-    expect(KEY()).toBe('epic=thesis;parts=-;kehikko=-')
+    expect(KEY()).toBe('thesis:kehikot.claude')
     expect(shown(container)).toEqual(['whole@3:a'])
     expect(s.order).toEqual([`read ${KEY()}`])
   })
