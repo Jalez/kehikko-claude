@@ -874,52 +874,44 @@ the conversation is kept. A conversation no task here started is `gone`; one thi
 {
   "version": 1,
   "places": {
-    "epic=thesis;parts=methods+results;kehikko=key:4072c9e5": {
+    "thesis/methods/tables:kehikot.claude": {
       "epic": "thesis",
-      "parts": ["methods", "results"],
+      "parts": ["methods"],
       "kehikko": { "key": "4072c9e5", "id": 3, "name": "writing" },
       "sessions": ["6f0c2a1e-…"],
       "current": "6f0c2a1e-…"
     }
   },
   "sessions": {
-    "6f0c2a1e-…": { "added": "2026-10-12T14:03:11.000Z", "label": "tighten the methods…", "lastActive": "2026-10-12T15:40:02.000Z" }
+    "6f0c2a1e-…": { "added": "2026-10-12T14:03:11.000Z", "label": "tighten the methods…", "lastActive": "2026-10-12T15:40:02.000Z", "home": "thesis/methods/tables:kehikot.claude" }
   }
 }
 ```
 
-- The **key** holds ids only — sorted part ids, the kehikko by its stable key — so renaming a part or a
-  kehikko moves nothing. The names beside it are for reading the file and are never compared.
+- The **key** is the protocol's instance key of the space (protocol 2.133.0): the space's ids from the top,
+  joined by `/`, then `:kehikot.claude`. `:kehikot.claude` alone is the project itself, the root space. It is
+  the same rule at every depth, so a space three levels down has a conversation of its own. The rule is the
+  agent kit's (`kehikot-agent-kit/page/place`), the same in every agent module.
+- **Never the kehikko, never the picks.** A space that swaps its kehikko finds the same conversations, and
+  picking sub-spaces makes no other place. The kehikko it was last on, by its stable `key` (its row number
+  only from a host that sent none), and the epic and parts a host that reads them is told, are written
+  beside the key for reading and never compared.
 - A session is written here **once it exists**: when Claude Code has a record for it, which is when the
   person first says something. A session that was opened, shown a sign-in screen and closed was never a
   session, and leaves no row.
-- When a **part or a kehikko is deleted**, its key can no longer be reached. Nothing is deleted: the
-  entry stays in the file, and `/kehikot-here` connects one of its conversations elsewhere.
-- **The kehikko is named by its `key`, not its number.** `context.kehikko` carries both
-  (`{ id, name, key }`, protocol 1.1.0). The `key` is the one the host writes in the project's own
-  `.kehikot/host/kehikot.json` (`.kehikot/kehikko/` before protocol 2.2.0): the same after a rename, after the project is removed from the host
-  and added again, and on another computer. The `id` is a row in one host's database — one kehikko was
-  2, then 9, then 28 without anybody touching it — so it is written beside the key as a note
-  (`"id": 3`, the number it last went by) and never compared or looked up.
-- **In the key a kehikko's key is always spelled `kehikko=key:<key>`**, and a bare `kehikko=3` is a row
-  number and nothing else. The two are told apart by which field they came from and never by how they
-  look: a key may be all digits, and `kehikko=key:12345678` and `kehikko=12345678` are different places.
-- **A host that sends no `key`** (one from before protocol 1.1.0) leaves this module the number, and the place is
-  filed as `kehikko=3`, as it always was — and is exactly as fragile as it always was: when that host
-  renumbers the kehikko, the place is unreachable and its sessions are attachable rather than opened
-  by themselves.
+- When a **space is deleted**, its key can no longer be reached. Nothing is deleted: the entry stays in the
+  file, and `/kehikot-here` connects one of its conversations elsewhere.
 
-### A place is its space's (protocol 2.133.0)
+### Keys an older release wrote
 
-A conversation belongs to the space, not to the kehikko showing it: the key is `epic=…;parts=…;kehikko=-`, and
-the kehikko it was last on is written beside it for reading. A space that swaps its kehikko finds the same
-conversations — its own, and the one last open.
-
-A `places.json` from before this, with places filed under `kehikko=<number>` or `kehikko=key:<key>`, still reads.
-When a space has no entry of its own yet, its older entries are combined when the file is read: every session of
-all of them, the most recently active entry's first, with that entry's current and own conversation. The older
-entries are kept in the file as they were — nothing is deleted, and an older release still reads them.
-`POST /api/rekey` is still answered and moves nothing.
+Older releases filed a place under its epic, the parts picked in it and the kehikko:
+`epic=thesis;parts=methods+results;kehikko=key:4072c9e5`, `…;kehikko=3` (a host's row number) and
+`…;kehikko=-`. Every one of those still reads, as the space it maps to: one part picked is that sub-space,
+several are the epic, no epic is the root. When a space has no entry of its own yet, its older entries are
+combined when the file is read: every session of all of them, the most recently active entry's first, with
+that entry's current and own conversation. The older entries are kept in the file as they were — nothing is
+deleted or rewritten, and an older release still reads them. A session's `home` under an older key is its
+space's. `POST /api/rekey` is still answered and moves nothing.
 
 ### What is shared between computers, and what is not
 
@@ -999,7 +991,7 @@ itself honours) — the list of a project's sessions, their first prompt, and wh
 | `GET /api/place?projectPath&key&projectId` | what a place holds: its sessions, the project's others, what is running, whether the program is installed. **Ticketed**, since it says what somebody worked on |
 | `POST /api/rekey` | kept for older pages; moves nothing since places are filed by their space (protocol 2.133.0). Ticketed |
 | `POST /api/end` | end a running session, because a person chose that one (one in the background is stopped, its conversation kept). Ticketed |
-| `GET`/`POST /api/settings?projectPath` | the project's **Resume conversations cut off by a restart** (`resumeCutOff`) and **Status line in sessions** (`statusLine`), each on unless turned off, read and changed (one or both keys at a time) by a person's toggle. Ticketed; no MCP tool reads or changes it |
+| `GET`/`POST /api/settings?projectPath` | the project's **Resume conversations cut off by a restart** (`resumeCutOff`) and **Status line in sessions** (`statusLine`), each on unless turned off, and **Model for new sessions** (`model`: empty for what Claude Code's own settings say, else passed as `--model`), read and changed (one key at a time) by a person. Ticketed; no MCP tool reads or changes it |
 | `GET`/`POST /api/kehikot/settings` | the same setting for the host (protocol 2.15.0, `settings.get` / `settings.set`), for a project the host holds, in the same file and format. `resumeCutOff` is `personOnly`: a change is taken only with the page's ticket or a pass the host vouches for (asked of `KEHIKOT_ORIGINS` only); an agent is refused |
 | `POST /api/restart` | end a running session whose project's folder was renamed under it, so its views resume it in the new folder, because a person pressed that. Refused while it is working. Ticketed |
 | `POST /api/assign` | "Make this the kehikko’s own": the record says the conversation on screen is its place's own. Ticketed |

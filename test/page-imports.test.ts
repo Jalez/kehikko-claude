@@ -49,9 +49,9 @@ describe("the page's imports", () => {
     expect(offences).toEqual([])
   })
 
-  test('the walk reaches manifest.ts and settings.ts', () => {
+  test('the walk reaches ids.ts and place.ts: the page takes the id, not the manifest and its settings', () => {
     const { files } = walk(ENTRY)
-    expect(files.some((file) => file.endsWith('/manifest.ts'))).toBe(true)
-    expect(files.some((file) => file.endsWith('/settings.ts'))).toBe(true)
+    expect(files.some((file) => file.endsWith('/ids.ts'))).toBe(true)
+    expect(files.some((file) => file.endsWith('/place.ts'))).toBe(true)
   })
 })

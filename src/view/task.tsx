@@ -4,7 +4,7 @@ import { useHost } from 'kehikot-module-protocol/client/react'
 import type { Landed } from 'kehikot-agent-kit/page/land-on'
 import { onOpenedLand, sessionOf } from 'kehikot-agent-kit/page/session-view'
 
-import { ID } from '../../manifest.ts'
+import { ID } from '../../ids.ts'
 import { api as realApi, type Api } from '../api.ts'
 import { NOT_OPENED, asksLive, itemSession } from './conversations.ts'
 import { TerminalView, keyGate, type Target } from './terminal-view.tsx'

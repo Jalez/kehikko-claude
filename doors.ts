@@ -1,14 +1,15 @@
 import { PLACE_FACTS_PARAM, PROJECT_ID, doorContext, doorSpace, epicPartsOf, manifestSchema, readTellFinished, tellFinishedTool, type Manifest } from 'kehikot-module-protocol'
 import { answerMessageTool, callToken, deliveryReply, messageToolsFor, establishBuild, hostHasProject, hostVouches, refuseTicket, sameTicket, settingsDoor, type Reply, type Stream } from 'kehikot-module-protocol/serve'
 import { foldersIssue } from './folders.ts'
+import { agentSettingIssue } from 'kehikot-agent-kit/serve/settings'
 import { SETTINGS, SETTINGS_FILE } from './settings.ts'
 import { isSetupKey, readSetup, writeSetup } from './setup.ts'
 
 import { NOWHERE, TICKET, elsewhereOf, placeOf, sameProject, theRuns, type Elsewhere, type Run, type Runs } from './live.ts'
 import { ADOPT, DELIVER_PATH, ID, MANIFEST as DECLARED, VERSION } from './manifest.ts'
-import { isKehikkoKey, kehikkoOf, placeKey, readPlaceKey, type Place } from './place.ts'
+import { isKehikkoKey, kehikkoOf, placeKey, readPlaceKey, spaceKeyOf, type Place } from './place.ts'
 import { PROGRAM, headOf, home, type Program, type Recorded, type Running, type State } from './program.ts'
-import { PLACE_TOKEN, WHERE, assign, detach, follow, homeOf, isDetached, ownOf, projectRoot, readPlaces, readSettings, recordedIds, rekey, sessionsAt, writeSettings, type NamedPlace, type Places } from './record.ts'
+import { PLACE_TOKEN, WHERE, assign, detach, follow, homeOf, isDetached, ownOf, projectRoot, readPlaces, readSettings, recordedIds, rekey, sessionsAt, writeSettings, type NamedPlace, type Places, type Settings } from './record.ts'
 import { enable, enabled, hookCommand, settingsFile } from './hook.ts'
 import { here } from './here.ts'
 import { placeSpace } from './spaces.ts'
@@ -113,15 +114,11 @@ const settings = settingsDoor({
     const root = projectRoot(project)
     if (!root.ok) return root.error
     if (!(await hostCheck.has(root.value))) return `${root.value} is not a project open in Kehikot.`
-    if (key === 'folders') {
-      const issue = foldersIssue(value)
-      if (issue) return issue
-      const written = writeSettings(root.value, { folders: value as string[] })
-      if (written.ok) theRuns().settingsSaved(root.value)
-      return written.ok ? null : written.error
-    }
-    if (key !== 'resumeCutOff' && key !== 'statusLine' && key !== 'wakeOnMessages' && key !== 'actOnMessages' && key !== 'remindTurnEnd') return `Claude has no setting called "${key.slice(0, 64)}".`
-    const written = writeSettings(root.value, { [key]: value === true })
+    /* The kit's one check (`agentSettingIssue`): an unknown key, the protocol's type, a model's spelling, the folders. */
+    const issue = agentSettingIssue(SETTINGS, key, value, foldersIssue)
+    if (issue) return issue
+    const written = writeSettings(root.value, { [key]: value } as Partial<Settings>)
+    if (written.ok && key === 'folders') theRuns().settingsSaved(root.value)
     return written.ok ? null : written.error
   },
 })
@@ -333,7 +330,10 @@ export async function listing(
 ): Promise<Listing | { ok: false; error: string }> {
   const root = projectRoot(projectPath)
   if (!root.ok) return root
-  if (!readPlaceKey(key)) return { ok: false, error: 'That is not a place.' }
+  /* A key an older page spelled (epic, parts and kehikko) is its space's: asked for under the one spelling. */
+  const filed = spaceKeyOf(key)
+  if (!filed) return { ok: false, error: 'That is not a place.' }
+  key = filed
   const recorded = readPlaces(root.value)
   if (!recorded.ok) return recorded
   /* The page framed in this project: the background sessions of all its places are listed from now on, viewed or not. */
