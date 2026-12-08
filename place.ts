@@ -2,7 +2,9 @@
  * A place: where a person is standing when they open this module.
  *
  * The exact combination of the epic, the SET of parts picked out of it, and
- * the kehikko — inside one project. The project is not in the key because the
+ * the kehikko — inside one project. A place is FILED by its space alone (the epic
+ * and its parts): since protocol 2.133.0 a kehikko is only the arrangement, and
+ * `placeKey` leaves it out (see there). The project is not in the key because the
  * record that holds the keys is kept inside the project
  * (`<project>/.kehikot/claude/places.json`): a key read out of that file is
  * already about that folder.
@@ -35,10 +37,10 @@
  *
  * ## The spelling
  *
- *     epic=thesis;parts=methods+results;kehikko=key:4072c9e5
- *     epic=thesis;parts=-;kehikko=key:4072c9e5
- *     epic=thesis;parts=-;kehikko=3            (a row number: an older host)
+ *     epic=thesis;parts=methods+results;kehikko=-   (what is written now: the space)
  *     epic=-;parts=-;kehikko=-
+ *     epic=thesis;parts=-;kehikko=key:4072c9e5      (older files: read, not written)
+ *     epic=thesis;parts=-;kehikko=3                 (a row number: an older host)
  *
  * Readable in the file, and unambiguous: an epic slug and a part id are
  * lowercase letters, digits and dashes (`EPIC_SLUG`, `PART_ID`) and so is a
@@ -99,14 +101,33 @@ export function sortedParts(parts: readonly string[]): string[] {
   return [...new Set(parts)].sort()
 }
 
-/** The one spelling of a place. Stable: these strings are written in people's files. */
-export function placeKey(place: Place): string {
+/** A place spelled whole, its kehikko included: how keys were written before a place was its space's. Read, never written. */
+export function olderKey(place: Place): string {
   const parts = sortedParts(place.parts)
   return [
     `epic=${place.epic ?? NONE}`,
     `parts=${parts.length ? parts.join('+') : NONE}`,
     `kehikko=${spellKehikko(place.kehikko)}`,
   ].join(';')
+}
+
+/**
+ * The one spelling of a place: what it is FILED under. Stable: these strings are written in people's files.
+ *
+ * The space's, never the kehikko's (protocol 2.133.0: a module's instance belongs to the space). A kehikko
+ * is only how the space is arranged, and a space that swaps its kehikko keeps its conversations, so the key
+ * says `kehikko=-` whatever the place's kehikko is; the kehikko stays beside the key, for reading. A key
+ * written before this, with a kehikko in it, still reads (`readPlaceKey`) and is that space's
+ * (`spaceKeyOf`): `record.ts` finds such entries lazily.
+ */
+export function placeKey(place: Place): string {
+  return olderKey({ ...place, kehikko: null })
+}
+
+/** The space's key for any key this module ever wrote, the older ones with a kehikko included; null for anything else. */
+export function spaceKeyOf(key: string): string | null {
+  const place = readPlaceKey(key)
+  return place ? placeKey(place) : null
 }
 
 /**
@@ -134,6 +155,6 @@ export function readPlaceKey(key: string): Place | null {
     which = { id: Number(kehikko) }
   }
   const place: Place = { epic: epic === NONE ? null : epic, parts: ids, kehikko: which }
-  /* Sorted, deduplicated and spelled the one way, or it is not a key. */
-  return placeKey(place) === key ? place : null
+  /* Sorted, deduplicated and spelled the one way, or it is not a key. An older key keeps its kehikko. */
+  return olderKey(place) === key ? place : null
 }
