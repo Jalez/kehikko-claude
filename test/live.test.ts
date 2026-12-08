@@ -1773,7 +1773,8 @@ describe('the activity list a page passes to the host', () => {
       { id: B, state: 'working', label: expect.stringContaining(B.slice(0, 8)), place: { epic: 'thesis', parts: ['methods', 'results'], space: ['thesis'], kehikko: '4072c9e5' }, since: run.stateSince, detail: 'working', session: B, project: dir },
     ])
     w.runs.heard(B, secretOf(w.ptys[0]!), 'PermissionRequest')
-    expect(lists_.at(-1)![0]).toMatchObject({ state: 'attention', detail: expect.stringContaining('waiting for you') })
+    /* A PermissionRequest with no payload names no tool: it can't tell, never a guess (the kit's `needsYouDetail`). */
+    expect(lists_.at(-1)![0]).toMatchObject({ state: 'attention', detail: 'can’t tell what it’s waiting for' })
     w.runs.heard(B, secretOf(w.ptys[0]!), 'Stop')
     /* Nothing declared and nothing set up to wake it: a stall (protocol 2.55.0). */
     expect(lists_.at(-1)![0]).toMatchObject({ state: 'attention', event: 'stalled', detail: 'stopped without finishing or asking' })
@@ -3121,7 +3122,7 @@ describe('the background sessions of a project’s places that nobody has a view
     await w.runs.watch()
     expect(w.runs.activity()).toEqual([
       { id: C, state: 'attention', label: 'named 3333', place: { epic: 'defence', space: ['defence'], kehikko: '4072c9e5' }, since: expect.any(Number), detail: 'can’t tell what it’s waiting for', group: 'waiting', project: dir },
-      { id: A, state: 'working', label: 'named 1111', place: { epic: 'thesis', parts: ['results'], space: ['thesis'], kehikko: '4072c9e5' }, since: expect.any(Number), detail: 'working', project: dir },
+      { id: A, state: 'working', label: 'named 1111', place: { epic: 'thesis', parts: ['results'], space: ['thesis', 'results'], kehikko: '4072c9e5' }, since: expect.any(Number), detail: 'working', project: dir },
     ])
     expect(activityItemsSchema.safeParse(w.runs.activity()).success).toBe(true)
     /* One project's list is that project's; another's has none of them. */
