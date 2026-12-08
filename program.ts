@@ -321,6 +321,8 @@ export interface Program {
    * `id` or null.
    */
   settled(projectPath: string, id: string, since: number): Promise<string | null>
+  /** The top-level conversation a recorded id belongs to (the kit's sub-agent rule, `topOf`): a sub-agent's is its parent's. */
+  topOf(projectPath: string, id: string): Promise<Top | null>
   /**
    * Every session the program holds for this folder, most recently active
    * first — and, of `also`, the ones it holds anywhere else (a project whose
@@ -969,18 +971,22 @@ export function headOf(id: string, held: ReadonlyMap<string, Recorded>, live: Re
   return among.reduce((best, one) => ((held.get(one)?.lastActive ?? 0) > (held.get(best)?.lastActive ?? 0) ? one : best), among[0] ?? id)
 }
 
+export { sessionName } from 'kehikot-agent-kit/serve/names'
+import { settledTop, topOf, type Lineage, type Top } from 'kehikot-agent-kit/serve/top'
+import { sessionName } from 'kehikot-agent-kit/serve/names'
+
 /**
- * A place's name as Claude Code is given it: one line, no control characters,
- * never starting with a dash (it is the value after `--name`, and must not
- * read as a flag), and short.
+ * Whose conversation a recorded id is, for the kit's sub-agent rule (`kehikot-agent-kit/serve/top`): Claude
+ * Code's sub-agents run inside their parent's session and share its id, so every id with a record is a
+ * top-level conversation, and one without is none.
  */
-export function sessionName(words: readonly (string | null | undefined)[]): string {
-  const said = words.map((one) => (one ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean).join(' · ')
-  return said.replace(/^-+\s*/, '').slice(0, 120)
+export async function lineageOf(projectPath: string, id: string): Promise<Lineage | null | undefined> {
+  return (await recordFile(projectPath, id)) ? null : undefined
 }
 
+/** The conversation `id` is, once Claude Code has a record of it: its top-level conversation (the kit's rule), never a sub-agent's. */
 async function settled(projectPath: string, id: string): Promise<string | null> {
-  return (await recordFile(projectPath, id)) ? id : null
+  return settledTop(id, (one) => lineageOf(projectPath, one))
 }
 
 /**
@@ -1341,6 +1347,7 @@ export const PROGRAM: Program = {
   fresh: (id, name, said) => ['--session-id', id, ...(said && !said.startsWith('-') ? [said] : []), ...named(name)],
   resume: (id, name) => ['--resume', id, ...named(name)],
   settled,
+  topOf: (projectPath, id) => topOf(id, (one) => lineageOf(projectPath, one)),
   sessions,
   install,
   explain,

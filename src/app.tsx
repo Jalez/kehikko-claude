@@ -9,7 +9,7 @@ import type { Listing } from '../doors.ts'
 import type { Command, Elsewhere } from '../live.ts'
 import type { Context } from '../meter.ts'
 import type { Limits } from '../usage.ts'
-import { ID, NOTICES } from '../manifest.ts'
+import { ID, NOTICES } from '../ids.ts'
 import type { State } from '../program.ts'
 import { api as realApi, type Api } from './api.ts'
 import { NoConversationBar } from './view/bar.tsx'
@@ -206,11 +206,15 @@ export function App() {
      does not (see `standing`). All three are dependencies: the key is what the
      place is, and the id and the name are written beside it. */
   const space = host.context?.space ?? null
+  /* The instance the host says this is (protocol 2.133.0): its space is what the place is filed under. */
+  const instance = (host.context as { instance?: { space?: readonly string[] } | null } | null)?.instance ?? null
   const spaceSaid = space ? JSON.stringify(space.path) : ''
+  const instanceSaid = instance?.space ? instance.space.join('/') : null
+  const scope = host.context?.scope ?? null
   const at = useMemo(
-    () => standing({ where, projectPath, projectId, epic, parts, kehikko, space }),
+    () => standing({ where, projectPath, projectId, epic, parts, kehikko, space, instance, scope }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [where, projectPath, projectId, epic, parts, kehikko?.key, kehikko?.id, kehikko?.name, spaceSaid],
+    [where, projectPath, projectId, epic, parts, kehikko?.key, kehikko?.id, kehikko?.name, spaceSaid, instanceSaid, scope],
   )
   const server = useServerStanding()
   const cover = coverFor({ where, projectPath, server })

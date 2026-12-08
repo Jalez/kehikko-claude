@@ -1,5 +1,6 @@
 import { MANIFEST_KIND, PROTOCOL, manifestSchema, type Manifest } from 'kehikot-module-protocol'
 import pkg from './package.json'
+import { ID, NOTICES } from './ids.ts'
 import { SETTINGS } from './settings.ts'
 import { EVENTS } from './events.ts'
 /* This module's introduction (protocol 2.57.0): slides the host shows in its introduction dialog. Also
@@ -49,7 +50,7 @@ export const HELP = {
   ],
 }
 
-export const ID = 'kehikot.claude'
+export { ID, NOTICES }
 
 /** Where the host knocks when it has kept a message for a project (`agent.delivery`, protocol 2.96.0). */
 export const DELIVER_PATH = '/api/delivery/deliver'
@@ -59,12 +60,6 @@ export const ADOPT = 'Type /kehikot-here in it, when it runs in the folder of a 
 /** The module's version: package.json's, the one place it is written. A release is tagged with it. */
 export const VERSION: string = pkg.version
 
-/**
- * The format a notice is sent in: the protocol's own, by its name. Whatever
- * on the canvas says it shows these is who hears — this module does not know
- * what that is, and names no module.
- */
-export const NOTICES = 'kehikot.notifications@1'
 
 /**
  * Where this module would like to answer. Said once, here, and read by
@@ -97,13 +92,13 @@ export const PREFERRED_PORT = 8010
  *
  * ## What is declared
  *
- * - **`reacts: ['parts']`.** The picked parts are part of what a place IS:
- *   picking Methods moves this module to the session for Methods. Nothing is
- *   narrowed and nothing left out, so there is no sentence about what is
- *   outside the focus — the session on screen is the whole answer.
- * - **`scope: 'kehikko'`** (protocol 2.29.0). A session is kept for a place — this kehikko, the open
- *   epic and its picked parts — and the kehikko is the outermost of those a person sees: another
- *   kehikko on the same epic keeps sessions of its own. Told which epic is open on every switch.
+ * - **`partless`.** A conversation is the space's it was started in, at any depth (protocol 2.133.0,
+ *   the agent kit's `page/place`): picking sub-spaces does not make another place, so nothing in it
+ *   belongs to a picked part.
+ * - **Modes `epic` and `project`** (protocol 2.29.0). A conversation is kept for its space — the open
+ *   space at any depth (the host's "Space"), never the kehikko: a swap shows the same conversations.
+ *   The project itself is the root space (the host's "Project"): the same rule, so the module works
+ *   there too and is never covered. The same in every agent module.
  * - **`uses: ['activity:report']`** (protocol 1.5.0): the whole list of its sessions' states, said
  *   again on every change, for the host to mark epics, parts and kehikot. A host without the
  *   method is told nothing (the client checks the greeting), and a 1.4.0 host accepts the word.
@@ -178,7 +173,8 @@ export const MANIFEST: Manifest = manifestSchema.parse({
   entry: '/app',
   /* What its content belongs to (protocol 2.29.0): one mode per scope, the default first. */
   modes: [
-    { id: 'claude', label: 'Claude', scope: 'kehikko', scopeSays: 'the Claude sessions kept for this kehikko, at the open space' },
+    { id: 'claude', label: 'Claude', scope: 'epic', scopeSays: 'the Claude sessions kept for the open space, at any depth' },
+    { id: 'claude-project', label: 'Claude (project)', scope: 'project', scopeSays: 'the Claude sessions kept for the project itself, its root space' },
   ],
   mcp: {
     url: '/mcp',
@@ -189,7 +185,7 @@ export const MANIFEST: Manifest = manifestSchema.parse({
       + ' tell_finished says how a turn ends: done, a decision, or research.',
   },
   extensions: { emits: [NOTICES], consumes: [] },
-  reacts: ['parts'],
+  partless: 'A conversation belongs to the space it was started in, at any depth; picking sub-spaces does not make another place.',
   /* Another module may ask for one of a place's conversations to be shown (`view.goto { show }`,
      protocol 2.28.0): a work queue, going to the session that queued a run. See `showStep`. */
   shows: ['agent-session'],

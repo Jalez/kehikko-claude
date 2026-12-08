@@ -2,7 +2,7 @@ import type { Listing } from '../../doors.ts'
 import type { Elsewhere, Notice } from '../../live.ts'
 import { projectKey } from 'kehikot-module-protocol'
 
-import { kehikkoOf, placeKey, type Place } from '../../place.ts'
+import { contextSpace, kehikkoOf, placeKey, type Place } from '../../place.ts'
 import { placeSpace, type SpaceStep } from '../../spaces.ts'
 import type { State } from '../../program.ts'
 
@@ -85,8 +85,8 @@ export interface Standing extends Place {
   kehikkoName: string
   /** What a person calls each picked part, by id. For a notice's words; never compared. */
   partNames: Record<string, string>
-  /** The space the host stands in (`context.space`, root first), for the words about the place. Absent from an older host. */
-  space?: SpaceStep[]
+  /** The space the host stands in, root first (`[]` the root): what the place is filed under, and its words. */
+  space: SpaceStep[]
   /** The host's row number for the kehikko today: a note beside a key, and all there is without one. */
   kehikkoId: number | null
   key: string
@@ -112,12 +112,22 @@ export function standing(host: {
   projectId?: string | null
   /** `context.space`: the space the host stands in. */
   space?: { path: readonly SpaceStep[] } | null
+  /** `context.instance` (protocol 2.133.0): the instance the host says this is, by its space. */
+  instance?: { space?: readonly string[] } | null
+  /** `context.scope`: at `project` the place is the root space, the project itself. */
+  scope?: string | null
 }): Standing | null {
   if (host.where !== 'hosted' || !host.projectPath) return null
+  /* Filed under the space it stands in, at any depth (the kit's `contextSpace`): never the kehikko, and picks make no other place. */
+  const ids = contextSpace(host)
+  const named = host.space?.path ?? []
+  const root = ids.length === 0
   const place: Place = {
-    epic: host.epic,
-    parts: host.parts.filter((part) => part.picked).map((part) => part.id).sort(),
+    /* The epic and parts a host that reads them is told; none at the root, the project itself. */
+    epic: root ? null : host.epic,
+    parts: root ? [] : host.parts.filter((part) => part.picked).map((part) => part.id).sort(),
     kehikko: kehikkoOf(host.kehikko),
+    space: ids.map((id, at) => (named[at]?.id === id && named[at]?.name ? { id, name: named[at]!.name! } : { id })),
   }
   return {
     ...place,
@@ -125,7 +135,7 @@ export function standing(host: {
     ...(host.projectId ? { projectId: host.projectId } : {}),
     kehikkoName: host.kehikko?.name ?? '',
     partNames: Object.fromEntries(host.parts.filter((part) => part.picked && part.heading).map((part) => [part.id, part.heading!])),
-    ...(host.space?.path.length ? { space: host.space.path.map((step) => ({ id: step.id, ...(step.name ? { name: step.name } : {}) })) } : {}),
+    space: place.space as SpaceStep[],
     kehikkoId: host.kehikko?.id ?? null,
     key: placeKey(place),
   }
@@ -318,38 +328,11 @@ export const COPY = {
 }
 
 /**
- * What a person answered about a conversation another process has open, and
- * which process that was: its pid and when it started, as the program said.
- * The answer stands while that same process has it, and no longer — a new
- * process, or none, and the place goes its usual way again. Nothing about the
- * other process is ever done with this; it is only compared with what the
- * program says.
+ * What a person answered about a conversation another process has open, and which process that was (its
+ * pid and start): the agent kit's, the same in every agent module. The answer stands while that same
+ * process has the conversation, and no longer.
  */
-export interface Answered {
-  answer: 'copy' | 'leave'
-  pid: number
-  since: number | null
-}
-
-/** A stored answer, or null for anything that is not one. */
-export const readAnswered = (stored: unknown): Answered | null => {
-  const one = stored as Partial<Answered> | null
-  if (!one || typeof one !== 'object' || (one.answer !== 'copy' && one.answer !== 'leave')) return null
-  if (typeof one.pid !== 'number' || !Number.isInteger(one.pid) || one.pid <= 0) return null
-  if (one.since !== null && typeof one.since !== 'number') return null
-  return { answer: one.answer, pid: one.pid, since: one.since ?? null }
-}
-
-/** The answer to keep for `there`, or null when there is no process to tie it to (the program did not say which). */
-export function answerFor(answer: Answered['answer'], there: Elsewhere | null | undefined): Answered | null {
-  if (!there || there.kind === 'background' || !there.pid) return null
-  return { answer, pid: there.pid, since: there.since ?? null }
-}
-
-/** Whether `answered` was given about the very process that has the conversation now: the same pid, started at the same time. */
-export function stillAnswered(answered: Answered | null, there: Elsewhere | null | undefined): answered is Answered {
-  return Boolean(answered && there && there.kind !== 'background' && there.pid === answered.pid && (there.since ?? null) === answered.since)
-}
+export { answerFor, readAnswered, stillAnswered, type Answered } from 'kehikot-agent-kit/page/answers'
 
 /** Where the other process is, in a few words: "in a terminal or an editor (process 80229)". */
 function heldWhere(program: string, there: Elsewhere | null): string {
