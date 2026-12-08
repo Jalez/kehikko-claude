@@ -909,28 +909,17 @@ the conversation is kept. A conversation no task here started is `gone`; one thi
   renumbers the kehikko, the place is unreachable and its sessions are attachable rather than opened
   by themselves.
 
-### Files written before the key
+### A place is its space's (protocol 2.133.0)
 
-A `places.json` from before this — every place filed under `kehikko=<number>` — still reads. The first
-time a host names the kehikko you are standing on by key, the page asks the server, once, to bring
-that kehikko's entries across (`POST /api/rekey`, before the place is read):
+A conversation belongs to the space, not to the kehikko showing it: the key is `epic=…;parts=…;kehikko=-`, and
+the kehikko it was last on is written beside it for reading. A space that swaps its kehikko finds the same
+conversations — its own, and the one last open.
 
-- an entry still filed under a number is moved when the kehikko **name** stored beside it equals the
-  open kehikko's name. It becomes `kehikko=key:<key>`; its epic and parts do not change;
-- **never by the number.** Numbers are handed out again, so `kehikko=3` in an old file says nothing
-  about which kehikko is 3 today. The name is the only thing in an old entry that still means what it
-  meant — which also brings back together a kehikko that renumbering had split across 2, 9 and 28;
-- where the key already has an entry for that epic and those parts, the two session lists are merged
-  as a set;
-- if an entry filed under a key already carries that name, the name is taken — the migration has run,
-  or another kehikko is called the same — and entries under numbers are left alone rather than guessed
-  at. So it happens once per kehikko;
-- an entry that matches nothing stays exactly as it is. It is not deleted, and `/kehikot-here` connects
-  its conversations wherever they are wanted. When nothing matches, the file is not written.
-
-Reading never migrates: `GET /api/place` and the MCP tool return what the file says. A kehikko that
-was renamed between the old file being written and the first open with a key is not matched; attach
-its conversations with `/kehikot-here`, or rename it back for one open.
+A `places.json` from before this, with places filed under `kehikko=<number>` or `kehikko=key:<key>`, still reads.
+When a space has no entry of its own yet, its older entries are combined when the file is read: every session of
+all of them, the most recently active entry's first, with that entry's current and own conversation. The older
+entries are kept in the file as they were — nothing is deleted, and an older release still reads them.
+`POST /api/rekey` is still answered and moves nothing.
 
 ### What is shared between computers, and what is not
 
@@ -1008,7 +997,7 @@ itself honours) — the list of a project's sessions, their first prompt, and wh
 | `GET /healthz` | which module, which build |
 | `WS /session` | the terminal. Origin and Host are checked on the upgrade; the ticket rides the first frame; nothing starts before it is read |
 | `GET /api/place?projectPath&key&projectId` | what a place holds: its sessions, the project's others, what is running, whether the program is installed. **Ticketed**, since it says what somebody worked on |
-| `POST /api/rekey` | bring the entries an older release filed under a kehikko's row number across to its key. Ticketed; the only thing that migrates |
+| `POST /api/rekey` | kept for older pages; moves nothing since places are filed by their space (protocol 2.133.0). Ticketed |
 | `POST /api/end` | end a running session, because a person chose that one (one in the background is stopped, its conversation kept). Ticketed |
 | `GET`/`POST /api/settings?projectPath` | the project's **Resume conversations cut off by a restart** (`resumeCutOff`) and **Status line in sessions** (`statusLine`), each on unless turned off, read and changed (one or both keys at a time) by a person's toggle. Ticketed; no MCP tool reads or changes it |
 | `GET`/`POST /api/kehikot/settings` | the same setting for the host (protocol 2.15.0, `settings.get` / `settings.set`), for a project the host holds, in the same file and format. `resumeCutOff` is `personOnly`: a change is taken only with the page's ticket or a pass the host vouches for (asked of `KEHIKOT_ORIGINS` only); an agent is refused |

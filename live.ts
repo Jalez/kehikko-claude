@@ -15,13 +15,13 @@ import { emptyPrompt, promptAfter, typedByPerson, type Prompt } from './input.ts
 import { Gauges } from './gauges.ts'
 import { contextOf, readStatus, type Context, type Status } from './meter.ts'
 import { limitsNow, mergeLimits, readLimits, type Limits } from './usage.ts'
-import { isKehikkoKey, kehikkoOf, placeKey, sortedParts, type Kehikko } from './place.ts'
+import { isKehikkoKey, kehikkoOf, olderKey, placeKey, sortedParts, type Kehikko } from './place.ts'
 import { readSpace, type SpaceStep } from './spaces.ts'
 import { PERSON_FRAME, cutOffs, cutOffWords, lastPrompt, lastPromptSaid, midTurn, type CutOff } from './cutoff.ts'
 import type { TurnRecorder } from 'kehikot-agent-kit/record/turns'
 import type { AgentTaskStopResult, TaskStep } from 'kehikot-module-protocol'
 import { PROGRAM, headOf, home, recordFile, sessionName, tailOf, type Active, type ActiveStatus, type Able, type Program, type Recorded, type Running, type State } from './program.ts'
-import { PLACE_TOKEN, assign, attach, born, readsOnly, byToken, follow, homeOf, isDetached, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedIds, sighted, stayDetached, tokenFor, type KeptDecision, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
+import { PLACE_TOKEN, assign, attach, born, readsOnly, byToken, follow, homeOf, isDetached, placeAt, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedIds, sighted, stayDetached, tokenFor, type KeptDecision, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
 import { decisionReply, endReply, type AnswerWay, type Standing } from './told.ts'
 import { readKeptGuards, writeKeptGuards } from './restarted.ts'
 import { repair as repairHook } from './hook.ts'
@@ -2877,7 +2877,7 @@ export class Runs {
     while (this.issued.size > 500) this.issued.delete(this.issued.keys().next().value!)
     if (!kept) return
     try {
-      writeKeptPlace(kept, { projectPath: started.projectPath, projectId: started.projectId, key: placeKey(started.place), ...(started.place.kehikkoName ? { kehikkoName: started.place.kehikkoName } : {}), ...(started.place.partNames ? { partNames: started.place.partNames } : {}) })
+      writeKeptPlace(kept, { projectPath: started.projectPath, projectId: started.projectId, /* Spelled whole: the kehikko it was started on is said back. */ key: olderKey(started.place), ...(started.place.kehikkoName ? { kehikkoName: started.place.kehikkoName } : {}), ...(started.place.partNames ? { partNames: started.place.partNames } : {}) })
     } catch (error) {
       this.log(`claude: where the session was started could not be kept — ${error instanceof Error ? error.message : String(error)}`)
     }
@@ -3018,7 +3018,10 @@ export class Runs {
     const read = root.ok ? readPlaces(root.value) : null
     const recorded = read?.ok ? read.value : null
     const said = (conversation: string, key: string | null): RecordedPlace | null => {
-      const place = key ? readPlaceKey(key) : null
+      /* The kehikko off the record's entry, else the one the run was opened at (protocol 2.133.0 files by the space). */
+      const read = key ? placeAt(recorded, key) : null
+      const opened = run?.place ?? run?.at
+      const place = read && read.kehikko === null && opened && placeKey(opened) === key ? { ...read, kehikko: opened.kehikko } : read
       if (!place) return null
       /* The step it was started for (protocol 2.124.0), as the record keeps it, or the task started here before the record has it. */
       const entry = recorded && Object.hasOwn(recorded.sessions, conversation) ? recorded.sessions[conversation] : undefined
@@ -3897,7 +3900,7 @@ export class Runs {
       const words = label.replace(/\s+/g, ' ').trim().slice(0, kind === 'needs-decision' ? 1000 : 120)
       const told = { kind: kind as TurnKind, label: words }
       const end = turnEnd({ told, waking: 0 })
-      const at = hit.home ? readPlaceKey(hit.home) : null
+      const at = hit.home ? placeAt(read.value, hit.home) : null
       const place: NonNullable<ActivityRow['place']> = {}
       if (at?.epic) place.epic = at.epic
       if (at && at.parts.length > 0 && at.parts.length <= PLACE_PARTS) place.parts = [...at.parts]
