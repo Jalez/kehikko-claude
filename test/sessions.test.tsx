@@ -149,6 +149,7 @@ afterEach(() => {
   mounted.length = 0
   unmounted.length = 0
   sessionStorage.clear()
+  localStorage.clear()
   resetServerStanding()
 })
 
@@ -830,7 +831,7 @@ describe('a session that is already running somewhere else', () => {
     expect(rows[0]?.textContent).toContain('Leave it')
     expect(rows[1]?.textContent).toContain('Open a copy anyway')
     /* What a copy means is beside the word, before it is chosen. */
-    expect(rows[1]?.textContent).toContain('Remote Control stays with the other one until /remote-control is run here, and the two do not see each other’s turns.')
+    expect(rows[1]?.textContent).toContain('Opens this conversation again here, as a second copy. The other session keeps running on its own; the two do not see each other’s new messages.')
     /* The keyboard starts on the answer that starts nothing. */
     expect(question.querySelector('[aria-selected="true"]')?.getAttribute('data-row')).toBe('leave')
     expect(document.activeElement).toBe(question)
@@ -855,7 +856,7 @@ describe('a session that is already running somewhere else', () => {
     await flush()
     expect(lastHeader(s)[0]!.options![0]).toMatchObject({ label: 'tighten the methods', detail: 'idle · (running elsewhere)' })
   })
-  test('"Leave it" starts nothing: one sentence says so, a copy is still one press, and reading the list again does not try the session again', async () => {
+  test('"Leave it" starts nothing: one quiet line says so, a copy and a new conversation are plain presses, and reading the list again does not try the session again', async () => {
     const s = server({ [KEY()]: [row('a', { label: 'tighten the methods', elsewhere: terminal })] })
     const { container } = render(<Sessions theme="dark" at={at()} api={s.api} />)
     await flush()
@@ -866,10 +867,119 @@ describe('a session that is already running somewhere else', () => {
     await flush()
     expect(container.querySelector('[data-elsewhere-question]')).toBeNull()
     const left = container.querySelector('[data-left-alone]') as HTMLElement
-    expect(left.textContent).toContain('“tighten the methods” stays open in the other Claude Code process. Nothing was started here.')
-    expect(left.textContent).toContain('Open a copy anyway')
+    expect(left.textContent).toContain('“tighten the methods” is open in a terminal or an editor (process 82070). Nothing was started here.')
+    expect([...left.querySelectorAll('[data-left-action]')].map((one) => one.textContent)).toEqual(['Open a copy', 'Start a new conversation'])
     expect(mounted.length).toBe(0)
     expect(all(container)).toEqual([])
+  })
+
+  /* ---- Asked once per conversation while the same process has it ---- */
+
+  const listed = () => ({ [KEY()]: [row('a', { label: 'tighten the methods', elsewhere: terminal })] })
+
+  test('"Open a copy anyway", then the page opened again: the copy, without the question', async () => {
+    const s = server(listed())
+    const first = render(<Sessions theme="dark" at={at()} api={s.api} />)
+    await flush()
+    refuse('whole@3:a')
+    await flush()
+    fireEvent.click(first.getByText('Open a copy anyway'))
+    await flush()
+    first.unmount()
+    mounted.length = 0
+
+    /* A fresh page, as on every open of the app: the same process still has the conversation. */
+    const { container } = render(<Sessions theme="dark" at={at()} api={s.api} />)
+    await flush()
+    expect(container.querySelector('[data-elsewhere-question]')).toBeNull()
+    expect(shown(container)).toEqual(['whole@3:a'])
+    const target = view('whole@3:a').target
+    expect(target.what === 'session' && target.copy).toBe(true)
+  })
+
+  test('the copy was put away, and the place is stood on again: the copy is resumed without asking', async () => {
+    const s = server({ ...listed(), [KEY(['methods'])]: [row('b')] })
+    const { container, getByText, rerender } = render(<Sessions theme="dark" at={at()} api={s.api} />)
+    await flush()
+    refuse('whole@3:a')
+    await flush()
+    fireEvent.click(getByText('Open a copy anyway'))
+    await flush()
+    act(() => view('whole@3:a').say({ opened: 'copy', session: 'a', exists: true, copyOf: terminal }))
+    rerender(<Sessions theme="dark" at={at(['methods'])} api={s.api} />)
+    await flush()
+    /* The server put the copy's process away (`CLOSED.rested`). */
+    act(() => view('whole@3:a').tell({ at: 'closed', code: 4001, why: 'put away while it was quiet' }))
+    await flush()
+    expect(all(container)).toEqual(['methods@3:b'])
+
+    rerender(<Sessions theme="dark" at={at()} api={s.api} />)
+    await flush()
+    expect(container.querySelector('[data-elsewhere-question]')).toBeNull()
+    const target = view('whole@3:a').target
+    expect(target.what === 'session' && target.copy).toBe(true)
+  })
+
+  test('the server refuses it anyway (the list was older), with the same process: the copy is opened again, not asked about', async () => {
+    const s = server({ [KEY()]: [row('a', { label: 'tighten the methods' })] })
+    localStorage.setItem(`kehikot.claude.elsewhere:${P}`, JSON.stringify({ a: { answer: 'copy', pid: terminal.pid, since: terminal.since } }))
+    const { container } = render(<Sessions theme="dark" at={at()} api={s.api} />)
+    await flush()
+    /* The list did not say the other process has it, so the stored answer lapsed and it was opened as usual. */
+    expect(localStorage.getItem(`kehikot.claude.elsewhere:${P}`)).toBeNull()
+    const plain = view('whole@3:a').target
+    expect(plain.what === 'session' && plain.copy).toBeFalsy()
+    /* The server says the same process has it after all: asked, as for anything not answered. */
+    refuse('whole@3:a')
+    await flush()
+    expect(container.querySelector('[data-elsewhere-question]')).not.toBeNull()
+  })
+
+  test('the other process ended: the place opens its conversation as usual, and the old answer is forgotten', async () => {
+    const s = server({ [KEY()]: [row('a', { label: 'tighten the methods' })] })
+    localStorage.setItem(`kehikot.claude.elsewhere:${P}`, JSON.stringify({ a: { answer: 'copy', pid: terminal.pid, since: terminal.since } }))
+    const { container } = render(<Sessions theme="dark" at={at()} api={s.api} />)
+    await flush()
+    expect(container.querySelector('[data-elsewhere-question]')).toBeNull()
+    expect(container.querySelector('[data-left-alone]')).toBeNull()
+    expect(shown(container)).toEqual(['whole@3:a'])
+    const target = view('whole@3:a').target
+    expect(target.what === 'session' && target.copy).toBeFalsy()
+    expect(localStorage.getItem(`kehikot.claude.elsewhere:${P}`)).toBeNull()
+  })
+
+  test('another process has it now (same pid, another start): the answer lapsed, and the question is put again', async () => {
+    const s = server({ [KEY()]: [row('a', { label: 'tighten the methods', elsewhere: { ...terminal, since: (terminal.since ?? 0) + 5_000 } })] })
+    localStorage.setItem(`kehikot.claude.elsewhere:${P}`, JSON.stringify({ a: { answer: 'leave', pid: terminal.pid, since: terminal.since } }))
+    const { container } = render(<Sessions theme="dark" at={at()} api={s.api} />)
+    await flush()
+    expect(container.querySelector('[data-left-alone]')).toBeNull()
+    expect(shown(container)).toEqual(['whole@3:a'])
+  })
+
+  test('"Leave it", then the page opened again: the quiet line, no question and nothing started; "Start a new conversation" starts one here', async () => {
+    const s = server(listed())
+    const first = render(<Sessions theme="dark" at={at()} api={s.api} />)
+    await flush()
+    refuse('whole@3:a')
+    await flush()
+    fireEvent.keyDown(first.container.querySelector('[data-elsewhere-question]') as HTMLElement, { key: 'Enter' })
+    await flush()
+    first.unmount()
+    mounted.length = 0
+
+    const { container } = render(<Sessions theme="dark" at={at()} api={s.api} />)
+    await flush()
+    await flush()
+    expect(container.querySelector('[data-elsewhere-question]')).toBeNull()
+    expect(mounted.length).toBe(0)
+    const left = container.querySelector('[data-left-alone]') as HTMLElement
+    expect(left.textContent).toContain('is open in a terminal or an editor (process 82070)')
+
+    fireEvent.click(left.querySelector('[data-left-action="new"]') as HTMLElement)
+    await flush()
+    expect(container.querySelector('[data-left-alone]')).toBeNull()
+    expect(shown(container)).toEqual(['whole@3:new'])
   })
   test('coming back to the place asks the program again: what was running is never remembered', async () => {
     const s = server({ [KEY()]: [row('a')] })

@@ -18,11 +18,17 @@ import type { Told } from './api.ts'
 import { DISCONNECT, MAKE_OWN, NOT_CONNECTED, NOT_OPENED, RESUME, TOLD, VIEW, asksLive, connected, disconnectedLine, itemSession, landingStep, resumeToggle, showStep, STATUS_LINE, statusLineToggle, viewHeader, NEW } from './view/conversations.ts'
 import type { Landed } from 'kehikot-agent-kit/page/land-on'
 import { ElsewhereQuestion } from './view/elsewhere.tsx'
+import { answers } from './view/answers.ts'
 import { FOOT, SAID_MS, USAGE_TICK_MS, WORKING, doorsWords, footerItems, type FooterState } from './view/footer.ts'
 import { ContextLine } from './view/meter.tsx'
 import {
   COPY,
+  COPY_HERE,
   MOST_VIEWS,
+  NEW_HERE,
+  answerFor,
+  leftSaid,
+  stillAnswered,
   SETTLE_MS,
   brief,
   decide,
@@ -377,11 +383,14 @@ export function Sessions({
   const [switchTo, setSwitchTo] = useState<{ place: string; session: string } | null>(null)
   /**
    * The session this place would open is open in another process, and nothing
-   * was started: who has it, and whether the person has said to leave it.
-   * Kept only while the canvas stays on the place — coming back asks the
-   * program again, since what is running is never remembered.
+   * was started: who has it, and whether the person has said to leave it
+   * (`left`) or already chose a copy while that same process has it (`copy`:
+   * opened again as a copy, not asked). Kept only while the canvas stays on
+   * the place — coming back asks the program again. What the person ANSWERED
+   * is kept longer (`answers`), tied to the other process's pid and start
+   * time, so the question is put once per conversation and process.
    */
-  const [blocked, setBlocked] = useState<{ place: string; session: string; there: Elsewhere | null; left: boolean } | null>(null)
+  const [blocked, setBlocked] = useState<{ place: string; session: string; there: Elsewhere | null; left: boolean; copy?: true } | null>(null)
   /** What each view turned out to be: a view of a background session, a copy, or one resumed unchecked. */
   const [hows, setHows] = useState<Record<number, { background?: Elsewhere; copyOf?: Elsewhere; unchecked?: 'too-old' | 'failed'; leftOut?: string[] }>>({})
   /**
@@ -551,6 +560,12 @@ export function Sessions({
     if (session) remembered.at(projectOf(at)).keep(at.key, session)
   }
 
+  /** "Open a copy": kept as the answer for as long as the same process has the conversation, then opened. */
+  const copyHere = (stuck: { session: string; there: Elsewhere | null }) => {
+    if (at) answers.keep(projectOf(at), stuck.session, answerFor('copy', stuck.there))
+    open(stuck.session, true)
+  }
+
   /*
    * What this place holds has arrived: decide, once, what to do about it.
    *
@@ -566,12 +581,32 @@ export function Sessions({
     if (blocked && blocked.place === id) return
     const step = decide(here, remembered.at(projectOf(at)).read(at.key))
     if (step.do !== 'open') return
-    if (step.session) return opened.current(step.session)
+    if (step.session) {
+      /* Answered before, about the process that has it now: the answer stands, and nothing is asked.
+         Another process, or none: the answer lapsed, and the place goes its usual way. */
+      const scope = projectOf(at)
+      const answered = answers.read(scope, step.session)
+      const there = here.sessions.find((one) => one.id === step.session)?.elsewhere
+      if (answered && stillAnswered(answered, there) && id !== null) {
+        if (answered.answer === 'copy') return opened.current(step.session, true)
+        setBlocked({ place: id, session: step.session, there: there ?? null, left: true })
+        return
+      }
+      if (answered) answers.keep(scope, step.session, null)
+      return opened.current(step.session)
+    }
     /* A new session waits a moment for the canvas to stop moving. */
     const waited = setTimeout(() => opened.current(null), settleMs)
     return () => clearTimeout(waited)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [here, view === null, installing === null, blocked === null])
+
+  /* The server refused a session the person already chose a copy of, while the same process has it: the copy, again, unasked. */
+  useEffect(() => {
+    if (!at || !here || view || installing || !blocked?.copy || blocked.place !== id) return
+    opened.current(blocked.session, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [blocked, view === null, installing === null])
 
   /*
    * A conversation connected to this place while something else is on screen:
@@ -656,7 +691,13 @@ export function Sessions({
     if (heard.commanded) setCommanded((all) => ({ ...all, [one.n]: { ...heard.commanded!, at: Date.now() } }))
     if (heard.elsewhere) {
       const session = heard.session ?? one.session
-      if (session) setBlocked({ place: placeId(one.at), session, there: heard.elsewhere, left: false })
+      if (session) {
+        const scope = projectOf(one.at)
+        const answered = answers.read(scope, session)
+        const still = stillAnswered(answered, heard.elsewhere)
+        if (answered && !still) answers.keep(scope, session, null)
+        setBlocked({ place: placeId(one.at), session, there: heard.elsewhere, left: still && answered.answer === 'leave', ...(still && answered.answer === 'copy' ? { copy: true as const } : {}) })
+      }
       return
     }
     if (heard.moved !== undefined) setMoves((all) => ({ ...all, [one.n]: heard.moved ?? null }))
@@ -754,7 +795,7 @@ export function Sessions({
 
   /* The question about a session that is open elsewhere, for this place, until it is answered. */
   const stuck = blocked && blocked.place === id && !view ? blocked : null
-  const questioning = Boolean(at && here && !installing && stuck && !stuck.left)
+  const questioning = Boolean(at && here && !installing && stuck && !stuck.left && !stuck.copy)
   /* Answered "Leave it": nothing is on screen, and one sentence says so. */
   const leftAlone = Boolean(at && here && !installing && stuck?.left)
   const stuckLabel = stuck ? labels[stuck.session] || [...(here?.sessions ?? []), ...(here?.others ?? [])].find((one) => one.id === stuck.session)?.label || '' : ''
@@ -1116,24 +1157,27 @@ export function Sessions({
             label={stuckLabel}
             there={stuck.there}
             onLeave={() => {
+              if (at) answers.keep(projectOf(at), stuck.session, answerFor('leave', stuck.there))
               setBlocked((was) => (was ? { ...was, left: true } : was))
               setAgain((n) => n + 1)
             }}
-            onCopy={() => open(stuck.session, true)}
+            onCopy={() => copyHere(stuck)}
           />
         </div>
       )}
 
-      {/* "Leave it": nothing was started and nothing is on screen. The place opens nothing by itself until
-          the canvas moves; the View menu, or a copy, is the person's. */}
+      {/* "Leave it": nothing was started and nothing is on screen. One quiet line says where the
+          conversation is, with two plain actions; the place opens nothing by itself while the same
+          process has it. */}
       {leftAlone && here && stuck && (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-4" data-left-alone>
-          <Cover state="empty" name={NAME}>
-            {`${stuckLabel ? `“${brief(stuckLabel, 60)}”` : 'This conversation'} stays open in the other ${here.program.name} process. Nothing was started here.`}
-          </Cover>
-          <Button size="sm" variant="outline" className="h-7 px-3 text-xs" title={COPY.means} onClick={() => open(stuck.session, true)}>
-            {COPY.word}
-          </Button>
+        <div className="text-muted-foreground flex flex-wrap items-baseline gap-x-3 gap-y-1 px-3 py-2 text-xs" data-left-alone>
+          <span className="min-w-0">{leftSaid(here.program.name, stuckLabel ? brief(stuckLabel, 60) : '', stuck.there)}</span>
+          <button type="button" className="hover:text-foreground underline-offset-2 hover:underline" data-left-action="copy" title={COPY.means} onClick={() => copyHere(stuck)}>
+            {COPY_HERE}
+          </button>
+          <button type="button" className="hover:text-foreground underline-offset-2 hover:underline" data-left-action="new" onClick={() => open(null, false, true)}>
+            {NEW_HERE}
+          </button>
         </div>
       )}
 

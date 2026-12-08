@@ -138,14 +138,21 @@ answer is never kept: a session can start or stop between two opens.
 > started.
 >
 > 1 **Leave it** — Nothing is started here, and the other process is not touched.
-> 2 **Open a copy anyway** — A second process on the same conversation. Remote Control stays with the
-> other one until /remote-control is run here, and the two do not see each other's turns.
+> 2 **Open a copy anyway** — Opens this conversation again here, as a second copy. The other session
+> keeps running on its own; the two do not see each other's new messages.
 
 *Leave it* is first and where Enter lands: a question somebody did not expect should start nothing.
-One sentence then says the conversation stays open in the other process and nothing was started here,
-with *Open a copy anyway* still one press away. What a copy means is beside the word **before** it is
-chosen, and the conversation chooser says *(running elsewhere)* under it afterwards. Coming back to the place asks Claude Code
-again.
+One quiet line then says where the conversation is open (*in a terminal or an editor (process
+82070)*) and that nothing was started here, with two plain presses beside it: *Open a copy* and
+*Start a new conversation*. What a copy means is beside the word **before** it is chosen, and the
+conversation chooser says *(running elsewhere)* under it afterwards.
+
+**It is asked once per conversation and process.** The answer is kept by the page (across reloads and
+restarts of the app) together with the other process's pid and start time. Coming back to the place
+asks Claude Code again what is running; while the **same** process still has the conversation, the
+answer stands — a copy is opened again (or the one still running is shown), or the quiet line is drawn
+— and nothing is asked. When that process has ended, the place opens the conversation as usual and the
+answer is forgotten; a different process asks again.
 
 **Nothing here stops, signals or takes over a process this module did not start** — it may be
 mid-task. A view of a background session is this module's to close (*Close* on its row; also what
