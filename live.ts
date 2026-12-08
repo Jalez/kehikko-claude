@@ -7,7 +7,7 @@ import type { Duplex } from 'node:stream'
 
 import { PREPARE_SAYS, PROJECT_ID, projectFile, readProjectFile } from 'kehikot-module-protocol'
 import type { RunSockets } from 'kehikot-module-protocol/run'
-import { workFactsOf, HOST_DOOR_MODULE, askHost, isStableDoor, messageDelivery, mintTicket, pasted, sameTicket, startingHost, watchKnownProjects, type DeliverySession, type KnownProjects, type KnownProjectsOptions } from 'kehikot-module-protocol/serve'
+import { workFactsOf, HOST_DOOR_MODULE, WAKE_EVERY_MS, askHost, isStableDoor, messageDelivery, mintTicket, pasted, sameTicket, startingHost, watchKnownProjects, type DeliverySession, type KnownProjects, type KnownProjectsOptions } from 'kehikot-module-protocol/serve'
 import type { DeliveryState, KehikkoSkill, RecordedPlaceResult, SessionFacts } from 'kehikot-module-protocol'
 import { DECISION_EVENT, DELIVER_MOST, LIMITS, isPersonMessage, wakeMessages, REFUSED_EVENT, RESUME_WINDOW_MS, cutOffByRestart, keepsCutOffMark, restartOf, resumeLine, RESEARCH_COMPLETE_EVENT, STALLED_EVENT, TURN_EVENTS, TURN_KINDS, refusalEnd, refusalOf, refusalWords, toldReply, turnEnd, turnQuestion, type ActivityQuestion, type Refusal as Refused, type TurnEnd, type TurnKind } from 'kehikot-module-protocol'
 
@@ -1443,8 +1443,10 @@ export class Runs {
   /** Pages following along (see `subscribe`). */
   private readonly followers = new Set<Follower>()
   /** Notices no page was there to take, oldest first. */
-  /** The message delivery running for this server, when there is one: the host's knock asks it to look now. */
-  delivery: { tick(): Promise<number> } | null = null
+  /** The message delivery running for this server, when there is one: the host's knock asks it to look now, at the project it names. */
+  delivery: { tick(project?: string): Promise<number> } | null = null
+  /** The project folder of each session last listed for delivery (`deliverySessions`), by key. */
+  readonly deliveryProjects = new Map<string, string>()
   private readonly held: Notice[] = []
   private noticed = 0
   /** The last activity list handed to each follower, as text, so that only a change is said. */
@@ -2326,6 +2328,7 @@ export class Runs {
   deliverySessions(): DeliverySession[] {
     const out: DeliverySession[] = []
     const held = new Set<string>()
+    this.deliveryProjects.clear()
     for (const run of this.runs.values()) {
       if (run.what !== 'session' || run.ended) continue
       const key = run.settled ?? run.id
@@ -2333,6 +2336,7 @@ export class Runs {
       held.add(run.id)
       if (run.rested) continue
       const settings = readSettings(run.projectPath)
+      this.deliveryProjects.set(key, run.projectPath)
       out.push({
         key,
         token: run.token,
@@ -2358,6 +2362,7 @@ export class Runs {
         if (!at) continue
         if (used < since) this.answersOnly.add(entry.token)
         this.asleep.set(id, { projectPath, place: placeOf(at), background: Boolean(entry.background) })
+        this.deliveryProjects.set(id, projectPath)
         const state = this.unviewed.get(id)?.state
         out.push({
           key: id,
@@ -4696,6 +4701,87 @@ export function deliveryOf(runs: Runs, log: (line: string) => void = () => {}, s
   return messageDelivery({ module: 'kehikot.claude', queues: true, sessions, read, type: (key, text) => runs.deliver(key, text), resume: (key, text) => runs.resumeFor(key, text), log })
 }
 
+/** How long one listing of the sessions serves every project's delivery: the looks of one moment read the files once. */
+export const LISTED_FOR_MS = 250
+
+/** One project's delivery, as `deliveriesOf` drives it. */
+export interface ProjectDelivery {
+  tick(): Promise<number>
+  start(): void
+  stop(): void
+}
+
+/**
+ * Delivery, one loop per project (#548). The host knocks with the project whose messages changed
+ * (`agent.delivery`, `{ project }`); one loop for every session made each knock ask the host about
+ * every session in every project (`messages.read`, and the host's check of this server behind each),
+ * and nearly every answer was the one before. Now a knock looks at that project's sessions only; each
+ * loop still keeps its own timer and safety interval. `make` builds a project's loop from the
+ * sessions it is to look at (`deliveryOf` with those).
+ */
+export function deliveriesOf(
+  list: () => DeliverySession[],
+  projectOf: (key: string) => string | undefined,
+  make: (sessions: () => DeliverySession[]) => ProjectDelivery,
+  options: { now?: () => number; rootOf?: (path: string) => string } = {},
+) {
+  const now = options.now ?? Date.now
+  const rootOf = options.rootOf ?? ((path: string) => path)
+  const each = new Map<string, ProjectDelivery>()
+  let listed: { at: number; sessions: DeliverySession[] } | null = null
+  let started = false
+  let timer: ReturnType<typeof setInterval> | null = null
+  const sessions = (): DeliverySession[] => {
+    if (!listed || now() - listed.at >= LISTED_FOR_MS) listed = { at: now(), sessions: list() }
+    return listed.sessions
+  }
+  const of = (project: string): ProjectDelivery => {
+    let one = each.get(project)
+    if (!one) {
+      one = make(() => sessions().filter((session) => projectOf(session.key) === project))
+      each.set(project, one)
+      if (started) one.start()
+    }
+    return one
+  }
+  /* Every project a session is listed in has its loop: one that appears later gets one at the next sweep. */
+  const sweep = () => {
+    for (const session of sessions()) {
+      const project = projectOf(session.key)
+      if (project) of(project)
+    }
+  }
+  return {
+    /** A knock: the project's sessions are asked about now. Without a project (an older host): every project's. */
+    async tick(project?: string): Promise<number> {
+      sweep()
+      if (project !== undefined) {
+        const root = rootOf(project)
+        return each.has(root) ? of(root).tick() : 0
+      }
+      let done = 0
+      for (const one of [...each.values()]) done += await one.tick()
+      return done
+    },
+    start(): void {
+      if (started) return
+      started = true
+      sweep()
+      for (const one of each.values()) one.start()
+      timer = setInterval(sweep, WAKE_EVERY_MS)
+      ;(timer as { unref?: () => void }).unref?.()
+    },
+    stop(): void {
+      started = false
+      if (timer) clearInterval(timer)
+      timer = null
+      for (const one of each.values()) one.stop()
+    },
+    /** The projects that have a loop, for tests. */
+    projects: (): string[] => [...each.keys()],
+  }
+}
+
 export function theRuns(log: (line: string) => void = () => {}): Runs {
   const held = globalThis as { [HELD]?: Runs }
   if (held[HELD]) return held[HELD]
@@ -4715,8 +4801,18 @@ export function theRuns(log: (line: string) => void = () => {}): Runs {
   held[HELD] = runs
   /* A message to a session idle at its prompt wakes it (protocol 2.43.0): the protocol's rule, typed through `wake`. */
   /* Claude Code takes a line typed during a turn as its next prompt: a working session is typed into at once. */
-  const delivery = deliveryOf(runs, log)
-  /* The host's knock (`agent.delivery`, protocol 2.96.0) runs a look at once instead of waiting for the next one. */
+  const delivery = deliveriesOf(
+    () => runs.deliverySessions(),
+    (key) => runs.deliveryProjects.get(key),
+    (sessions) => deliveryOf(runs, log, sessions),
+    {
+      rootOf: (path) => {
+        const root = projectRoot(path)
+        return root.ok ? root.value : path
+      },
+    },
+  )
+  /* The host's knock (`agent.delivery`, protocol 2.96.0) runs a look at once, at its project, instead of waiting for the next one. */
   runs.delivery = delivery
   delivery.start()
   /* The projects this module keeps conversations in, from the host at start (protocol 2.76.0): delivery
