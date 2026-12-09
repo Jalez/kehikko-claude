@@ -180,6 +180,36 @@ describe('the skills a session is given', () => {
     expect(existsSync(join(plugin, '.claude-plugin', 'plugin.json'))).toBe(true)
   })
 
+  test('a kept folder written again writes only what changed, and holds what a new one would', async () => {
+    const claudeDir = dir()
+    const into = join(dir(), 'kept', 'plugin')
+    const token = 'T0kenT0kenT0kenT0kenT0kenT0kenT0ken_-x'
+    const start = async (more: Record<string, unknown> = {}) => (await sessionPlugin([], { ...options({ claudeDir }), token, registration: join(dir(), 'none.json'), into, ...more }))!
+    expect(await start()).toBe(into)
+    const files = ['context.sh', 'guard.sh', 'statusline.sh', join('hooks', 'hooks.json'), join('kehikot', 'token'), join('.claude-plugin', 'plugin.json')]
+    const seen = (path: string) => {
+      const { ino, mtimeMs, mode } = statSync(join(into, path))
+      return { path, ino, mtimeMs, mode }
+    }
+    const before = files.map(seen)
+    writeFileSync(join(into, 'kehikot', 'left-over'), 'from an older start')
+    await new Promise((done) => setTimeout(done, 20))
+    /* The same start again (a wake): no file is written again (an antivirus scans every file written). */
+    expect(await start()).toBe(into)
+    expect(files.map(seen)).toEqual(before)
+    /* And the folder holds what a new one would: what this start did not write is gone. */
+    expect(existsSync(join(into, 'kehikot', 'left-over'))).toBe(false)
+    /* What changed is written: another token, and nothing else. */
+    const other = 'An0therAn0therAn0therAn0therAn0ther_-y'
+    await start({ token: other })
+    expect(readFileSync(join(into, 'kehikot', 'token'), 'utf8')).toBe(other)
+    expect(seen('context.sh')).toEqual(before[0]!)
+    /* Without a token the hooks go, as they would from a new folder. */
+    await start({ token: null })
+    expect(existsSync(join(into, 'hooks'))).toBe(false)
+    expect(existsSync(join(into, 'context.sh'))).toBe(false)
+  })
+
   test('with nothing to offer and no token there is no folder; and removing one removes it', async () => {
     const claudeDir = dir()
     mkdirSync(join(claudeDir, 'skills', 'kehikot-here'), { recursive: true })
