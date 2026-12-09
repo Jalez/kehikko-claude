@@ -17,11 +17,12 @@ import { Gauges } from './gauges.ts'
 import { contextOf, readStatus, type Context, type Status } from './meter.ts'
 import { limitsNow, mergeLimits, readLimits, type Limits } from './usage.ts'
 import { isKehikkoKey, kehikkoOf, olderKey, placeKey, sortedParts, spaceOf, type Kehikko } from './place.ts'
-import { isPlaceName, placeName as kitPlaceName, saidName as kitSaidName } from 'kehikot-agent-kit/serve/names'
+import { WAITING, isPlaceName, placeName as kitPlaceName, saidName as kitSaidName } from 'kehikot-agent-kit/serve/names'
 import { CLOSED_ORPHANED, ORPHANED, type Top } from 'kehikot-agent-kit/serve/top'
 import { inFolders, resumeFolder, startFolder, type RunFolder } from 'kehikot-agent-kit/serve/folder'
 import { checkFolder } from './runFolder.ts'
 import { liveState } from 'kehikot-agent-kit/serve/live'
+import { hadTurn } from 'kehikot-agent-kit/record/restart'
 import { placeAnswer } from 'kehikot-agent-kit/page/place'
 import { activityPlace, needsYouDetail, needsYouQuestion, type Waiting } from 'kehikot-agent-kit/serve/needs-you'
 import { readSpace, type SpaceStep } from './spaces.ts'
@@ -990,9 +991,6 @@ const ACTIVITY_ITEMS = 64
 const ACTIVITY_LABEL = 120
 const ACTIVITY_DETAIL = 200
 
-/** The group of the rows that only wait, each for its own conversation. */
-const WAITING = 'waiting'
-
 const ACTIVITY_STATE = { working: 'working', 'needs-you': 'attention', finished: 'done' } as const
 const ACTIVITY_ORDER = { attention: 0, working: 1, done: 2 } as const
 
@@ -1170,8 +1168,8 @@ export function waitingOf(payload: unknown): Waiting | null {
   return asked ? { permission: { tool: asked.tool, command: asked.action || null } } : null
 }
 
-/** Whether a conversation has had a turn: heard working or finishing, or recorded by the program, which it is from its first prompt on. */
-export const hadTurn = (run: Pick<Run, 'turned' | 'settled' | 'unsaid'>): boolean => run.turned || (run.settled !== null && !run.unsaid)
+/** Whether a conversation has had a turn: heard working or finishing, or recorded by the program with something said in it (the kit's `record/restart`). */
+export { hadTurn }
 
 /**
  * Whether a session that says it is waiting (`needs-you`) needs the person: it has had a turn — the
