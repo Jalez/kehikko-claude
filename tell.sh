@@ -59,6 +59,14 @@ case $event in '' | *[!A-Za-z]*) exit 0 ;; esac
 case $port in '' | *[!0-9]*) exit 0 ;; esac
 case $secret in '' | *[!0-9a-f]*) exit 0 ;; esac
 case $session in '' | *[!0-9a-f-]*) exit 0 ;; esac
+# Kehikot's launch key (protocol 2.148.0), which the module's doors ask of every write: in this session's
+# environment when Kehikot started it, checked for its spelling, and sent on curl's config pipe, never argv.
+launch=${KEHIKOT_LAUNCH_SECRET-}
+case $launch in *[!A-Za-z0-9_-]*) launch= ;; esac
+config() {
+  printf 'header = "x-module-ticket: %s"\n' "$secret"
+  [ -z "$launch" ] || printf 'header = "authorization: Bearer %s"\n' "$launch"
+}
 [ ${#port} -le 5 ] && [ ${#secret} -le 128 ] && [ ${#session} -le 64 ] && [ ${#event} -le 40 ] || exit 0
 
 # By its full name, so that nothing a project puts on PATH is run in its place.
@@ -132,7 +140,7 @@ url="http://127.0.0.1:$port/api/state?event=$event&session=$session$extra"
 # an argument.
 if { [ "$event" = PermissionDenied ] || [ "$event" = PermissionRequest ]; } && [ ! -t 0 ]; then
   /usr/bin/head -c 61440 2>/dev/null | {
-    printf 'header = "x-module-ticket: %s"\n' "$secret" |
+    config |
       "$curl" -q --config - --silent --max-time 2 --connect-timeout 1 --noproxy '*' --output /dev/null \
         --header 'content-type: application/json' --data-binary @/dev/fd/3 \
         --request POST "$url" >/dev/null 2>&1
@@ -140,7 +148,7 @@ if { [ "$event" = PermissionDenied ] || [ "$event" = PermissionRequest ]; } && [
   exit 0
 fi
 
-said=$(printf 'header = "x-module-ticket: %s"\n' "$secret" |
+said=$(config |
   "$curl" -q --config - --silent --max-time 2 --connect-timeout 1 --noproxy '*' --output - \
     --request POST "$url" 2>/dev/null | /usr/bin/head -c 16)
 

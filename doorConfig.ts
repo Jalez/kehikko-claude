@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { LAUNCH_SECRET_ENV, launchHeaders, launchSecret, askedHosts, loopbackOrigin, doorConfigProblems, doorUrl, keptFolderName, legacyKeptFolderName, stableDoors, startingHost, tokenOnDoor } from 'kehikot-module-protocol/serve'
+import { launchHeaders, launchSecret, askedHosts, loopbackOrigin, doorConfigProblems, doorUrl, keptFolderName, legacyKeptFolderName, stableDoors, startingHost, tokenOnDoor } from 'kehikot-module-protocol/serve'
 
 import { ID } from './manifest.ts'
 import { PLACE_TOKEN } from './record.ts'
@@ -276,21 +276,18 @@ function isDoor(raw: unknown): raw is SessionDoor {
 }
 
 /**
- * The header every door carries the launch key in (protocol 2.148.0), as Claude Code expands it from
- * its own environment: the session is started with this module's environment (`personEnv`), which
- * holds `KEHIKOT_LAUNCH_SECRET` when the host keeps one. The key itself is never written into a file.
- */
-export const LAUNCH_HEADER = { Authorization: `Bearer \${${LAUNCH_SECRET_ENV}}` }
-
-/**
  * The JSON Claude Code reads with `--mcp-config`: one server per door, each carrying the launch key
- * when this module was started with one. Without one (an older host) the doors are as they were:
- * Claude Code refuses a server whose header names a variable that is not set.
+ * (protocol 2.148.0) as its `Authorization` header when this module was started with one. Written as
+ * it is, not as `${KEHIKOT_LAUNCH_SECRET}`: Claude Code documents expanding variables in `.mcp.json`
+ * only, not in a `--mcp-config` file (code.claude.com/docs/en/mcp). The file holding it is 0600 in a
+ * 0700 folder of this user's (`writeConfig`, `writeKeptConfig`), the same protection as the host's own
+ * key file. Without a key (an older host) the doors are as they were.
  */
 export function mcpConfig(doors: readonly SessionDoor[], secret: string | null = launchSecret()): string {
+  const headers = launchHeaders(secret)
   return JSON.stringify({
     mcpServers: Object.fromEntries(
-      doors.map((door) => [door.name, { type: door.transport === 'sse' ? 'sse' : 'http', url: door.url, ...(secret ? { headers: LAUNCH_HEADER } : {}) }]),
+      doors.map((door) => [door.name, { type: door.transport === 'sse' ? 'sse' : 'http', url: door.url, ...(secret ? { headers: { Authorization: headers.authorization } } : {}) }]),
     ),
   })
 }
