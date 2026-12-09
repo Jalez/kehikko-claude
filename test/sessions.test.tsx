@@ -70,7 +70,7 @@ mock.module('../src/view/terminal-view.tsx', () => ({
 
 const { Sessions: Real } = await import('../src/app.tsx')
 /* A new session waits for the canvas to stop moving; here it does not have to, except where that wait is the thing under test. */
-const Sessions = (props: Parameters<typeof Real>[0]) => <Real settleMs={0} againMs={0} {...props} />
+const Sessions = (props: Parameters<typeof Real>[0]) => <Real settleMs={0} {...props} />
 
 const P = '/Users/someone/Projects/thesis'
 const row = (id: string, more: Partial<Row> = {}): Row => ({ id, label: '', lastActive: null, running: false, ...more })
@@ -1258,18 +1258,13 @@ describe('the bar, when no conversation is connected to this kehikko', () => {
     expect(shown(container)).toEqual(['whole@3:t'])
   })
 
-  test('a burst of news that the list changed is one read', async () => {
-    /* A listing names every conversation of the project: in one with hundreds of spaces, each read is work. */
+  test('news that the list changed reads it at once, with no wait', async () => {
     const s = told({ [KEY()]: [row('a', { label: 'mine' })] })
-    render(<Real theme="dark" at={at()} api={s.api} hosted={s.hosted} settleMs={0} againMs={150} />)
+    render(<Real theme="dark" at={at()} api={s.api} hosted={s.hosted} settleMs={0} />)
     await flush()
     const reads = s.asked.filter((one) => one === KEY()).length
-    /* News arriving over a moment, as a busy project's does: each its own event, not one batch. */
-    for (let n = 0; n < 5; n++) {
-      act(() => s.feeds[0]!.heard.sessions?.({ project: P }))
-      await act(async () => void (await new Promise((done) => setTimeout(done, 15))))
-    }
-    await act(async () => void (await new Promise((done) => setTimeout(done, 250))))
+    act(() => s.feeds[0]!.heard.sessions?.({ project: P }))
+    await flush()
     expect(s.asked.filter((one) => one === KEY()).length - reads).toBe(1)
   })
 })
