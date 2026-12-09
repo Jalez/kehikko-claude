@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { askedHosts, loopbackOrigin, doorConfigProblems, doorUrl, keptFolderName, legacyKeptFolderName, stableDoors, startingHost, tokenOnDoor } from 'kehikot-module-protocol/serve'
+import { LAUNCH_SECRET_ENV, launchHeaders, launchSecret, askedHosts, loopbackOrigin, doorConfigProblems, doorUrl, keptFolderName, legacyKeptFolderName, stableDoors, startingHost, tokenOnDoor } from 'kehikot-module-protocol/serve'
 
 import { ID } from './manifest.ts'
 import { PLACE_TOKEN } from './record.ts'
@@ -184,7 +184,8 @@ export async function hostPlace(asked: DoorsAsked, options: { env?: Record<strin
     try {
       const response = await (options.fetch ?? fetch)(`${origin}/host/place`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        /* A program's write to the host: it carries the launch key (protocol 2.148.0), none from an older host. */
+        headers: { 'content-type': 'application/json', ...launchHeaders(launchSecret(options.env ?? process.env)) },
         body: JSON.stringify({ module: ID, token: asked.token, project: asked.projectPath, projectId: asked.projectId, kehikko: asked.kehikko, messages: asked.messages !== false, ...(asked.notices ? { notices: true } : {}) }),
         signal: control.signal,
       })
@@ -274,10 +275,23 @@ function isDoor(raw: unknown): raw is SessionDoor {
   }
 }
 
-/** The JSON Claude Code reads with `--mcp-config`: one server per door. */
-export function mcpConfig(doors: readonly SessionDoor[]): string {
+/**
+ * The header every door carries the launch key in (protocol 2.148.0), as Claude Code expands it from
+ * its own environment: the session is started with this module's environment (`personEnv`), which
+ * holds `KEHIKOT_LAUNCH_SECRET` when the host keeps one. The key itself is never written into a file.
+ */
+export const LAUNCH_HEADER = { Authorization: `Bearer \${${LAUNCH_SECRET_ENV}}` }
+
+/**
+ * The JSON Claude Code reads with `--mcp-config`: one server per door, each carrying the launch key
+ * when this module was started with one. Without one (an older host) the doors are as they were:
+ * Claude Code refuses a server whose header names a variable that is not set.
+ */
+export function mcpConfig(doors: readonly SessionDoor[], secret: string | null = launchSecret()): string {
   return JSON.stringify({
-    mcpServers: Object.fromEntries(doors.map((door) => [door.name, { type: door.transport === 'sse' ? 'sse' : 'http', url: door.url }])),
+    mcpServers: Object.fromEntries(
+      doors.map((door) => [door.name, { type: door.transport === 'sse' ? 'sse' : 'http', url: door.url, ...(secret ? { headers: LAUNCH_HEADER } : {}) }]),
+    ),
   })
 }
 

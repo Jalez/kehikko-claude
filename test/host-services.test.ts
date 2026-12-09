@@ -361,7 +361,7 @@ describe('the door answers only the host', () => {
   }
   const post = (path: string, body: unknown, headers: Record<string, string> = { [SERVICE_CALLER_HEADER]: HOST_CALLER, [SERVICE_PASS_HEADER]: PASS }) => {
     const request = new Request(`http://127.0.0.1:8010${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) })
-    return { request, info: { asker: 'program' as const, url: new URL(request.url), ticket: null } }
+    return { request, info: { asker: 'program' as const, url: new URL(request.url), ticket: null, secret: true, session: true } }
   }
 
   test('find, bring and start each answer the host', async () => {
@@ -408,7 +408,7 @@ describe('the door answers only the host', () => {
     const other = post('/api/place', {})
     expect(await d.fn(other.request, other.info)).toBeUndefined()
     const request = new Request(`http://127.0.0.1:8010${FIND_PATH}`)
-    expect((await d.fn(request, { asker: 'program', url: new URL(request.url), ticket: null }))!.status).toBe(405)
+    expect((await d.fn(request, { asker: 'program', url: new URL(request.url), ticket: null, secret: true, session: true }))!.status).toBe(405)
   })
 
   test('a brief of the most characters the host sends, each spelled long in JSON, is taken', async () => {
