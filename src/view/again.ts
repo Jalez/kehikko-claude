@@ -11,3 +11,8 @@ export const AGAIN_AFTER_MS = 120
 export function sameListing(a: Listing, b: Listing): boolean {
   return a === b || JSON.stringify(a) === JSON.stringify(b)
 }
+
+/** Whether the activity list said again is the one already held: then nothing is drawn again for it. */
+export function sameItems(a: readonly unknown[], b: readonly unknown[]): boolean {
+  return a === b || (a.length === b.length && JSON.stringify(a) === JSON.stringify(b))
+}
