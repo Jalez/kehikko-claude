@@ -3206,8 +3206,21 @@ export class Runs {
   async running(file: string | null = this.program.find().file): Promise<Running> {
     if (!file) return { known: false, why: 'failed' }
     if (!(await this.program.supports(file)).lists) return { known: false, why: 'too-old' }
-    return this.program.active(file).catch((): Running => ({ known: false, why: 'failed' }))
+    /* One asking at a time (each is a process): whoever asks while one is under way is given its answer, which
+       is being asked now. Nothing is kept once it has answered — the next asking is a new one. */
+    const under = this.asking
+    if (under && under.file === file) return under.answer
+    const answer = this.program.active(file).catch((): Running => ({ known: false, why: 'failed' }))
+    const asking = { file, answer }
+    this.asking = asking
+    void answer.finally(() => {
+      if (this.asking === asking) this.asking = null
+    })
+    return answer
   }
+
+  /** The `agents --json` under way, shared by everyone who asks before it answers (`running`). */
+  private asking: { file: string; answer: Promise<Running> } | null = null
 
   /**
    * Of what is running, the processes that hold this session and are not
