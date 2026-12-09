@@ -12,7 +12,6 @@ import type { DeliveryState, KehikkoSkill, RecordedPlaceResult, SessionFacts } f
 import { DECISION_EVENT, DELIVER_MOST, LIMITS, isPersonMessage, wakeMessages, REFUSED_EVENT, RESUME_WINDOW_MS, cutOffByRestart, keepsCutOffMark, restartOf, resumeLine, RESEARCH_COMPLETE_EVENT, STALLED_EVENT, TURN_EVENTS, TURN_KINDS, refusalEnd, refusalOf, refusalWords, toldReply, turnEnd, turnQuestion, type ActivityQuestion, type Refusal as Refused, type TurnEnd, type TurnKind } from 'kehikot-module-protocol'
 
 import { emptyPrompt, promptAfter, typedByPerson, type Prompt } from 'kehikot-agent-kit/page/input'
-import { quietReads } from './deliveryReads.ts'
 import { Gauges } from './gauges.ts'
 import { contextOf, readStatus, type Context, type Status } from './meter.ts'
 import { limitsNow, mergeLimits, readLimits, type Limits } from './usage.ts'
@@ -4800,16 +4799,8 @@ export function deliveryOf(runs: Runs, log: (line: string) => void = () => {}, s
     const messages = wakeMessages(asked.data).filter((one) => isPersonMessage(one) && one.to.session)
     return { ...asked, data: { ...asked.data, messages, unread: messages.length } }
   }
-  /* #548: a refusal is not asked again every look, nor an asleep session at every knock (`deliveryReads.ts`). */
-  const quiet = quietReads(read, (token) => sessions().find((one) => one.token === token)?.state)
-  const delivery = messageDelivery({ module: 'kehikot.claude', queues: true, sessions, read: quiet.read, type: (key, text) => runs.deliver(key, text), resume: (key, text) => runs.resumeFor(key, text), log })
-  return {
-    ...delivery,
-    tick(): Promise<number> {
-      quiet.knocked()
-      return delivery.tick()
-    },
-  }
+  /* A refused session is asked again after a backoff, by the protocol's loop (2.157.0). */
+  return messageDelivery({ module: 'kehikot.claude', queues: true, sessions, read, type: (key, text) => runs.deliver(key, text), resume: (key, text) => runs.resumeFor(key, text), log })
 }
 
 /** How long one listing of the sessions serves every project's delivery: the looks of one moment read the files once. */
