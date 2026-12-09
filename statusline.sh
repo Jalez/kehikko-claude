@@ -33,23 +33,21 @@ compose=
 shell=/bin/bash
 [ -x "$shell" ] || shell=/bin/sh
 
-umask 077
-held=$(/usr/bin/mktemp "${TMPDIR:-/tmp}/kehikot-status.XXXXXX" 2>/dev/null) || held=
-if [ -z "$held" ]; then
-  # Nowhere to keep the JSON: the person's line still runs, as it would without this module.
-  if [ -n "$own" ]; then exec "$shell" -c "$own"; fi
-  if [ -n "$compose" ] && [ -x "$compose" ]; then cd "$dir" 2>/dev/null && exec "$compose" ./statusline-line.mjs 2>/dev/null; fi
-  exec /bin/cat >/dev/null
-fi
-/bin/cat >"$held"
+# What Claude Code gave, kept in the shell (at most 256 KB; its status line JSON is a few) and handed
+# on from there: no file is made for it, since this runs every time the status line is drawn and a
+# work machine's antivirus scans every file made.
+# (The x keeps a final newline, which $(...) would drop.)
+json=$(/usr/bin/head -c 262144; printf x)
+json=${json%x}
+/bin/cat >/dev/null
 
 said=0
 if [ -n "$own" ]; then
-  "$shell" -c "$own" <"$held"
+  printf '%s' "$json" | "$shell" -c "$own"
   said=$?
 elif [ -n "$compose" ] && [ -x "$compose" ]; then
   # From the plugin folder, so that a runtime reads no bunfig.toml or .env of the project's.
-  (cd "$dir" 2>/dev/null && exec "$compose" ./statusline-line.mjs) <"$held" 2>/dev/null
+  printf '%s' "$json" | (cd "$dir" 2>/dev/null && exec "$compose" ./statusline-line.mjs) 2>/dev/null
 fi
 
 (
@@ -61,14 +59,17 @@ fi
   case $token in '' | *[!A-Za-z0-9_-]*) ok=0 ;; esac
   [ ${#token} -le 64 ] || ok=0
   [ -x "$curl" ] && [ -x "$sed" ] || ok=0
-  session=$(/usr/bin/head -c 262144 "$held" | /usr/bin/tr -d '\n\r' | "$sed" -n 's/.*"session_id" *: *"\([0-9a-f-]\{36\}\)".*/\1/p')
+  session=$(printf '%s' "$json" | /usr/bin/tr -d '\n\r' | "$sed" -n 's/.*"session_id" *: *"\([0-9a-f-]\{36\}\)".*/\1/p')
   case $session in '' | *[!0-9a-f-]*) ok=0 ;; esac
   post() {
     case $1 in http://127.0.0.1:[0-9]*) ;; *) return 1 ;; esac
-    printf 'header = "x-module-ticket: %s"\n' "$token" |
-      "$curl" -q --config - --silent --fail --max-time 2 --connect-timeout 1 --noproxy '*' \
-        --header 'content-type: application/json' --data-binary @"$held" \
-        --request POST "$1/api/status?session=$session" >/dev/null 2>&1
+    # The token on one pipe (curl's config, fd 3), the JSON on another (stdin): neither on a command line.
+    printf 'header = "x-module-ticket: %s"\n' "$token" | {
+      printf '%s' "$json" |
+        "$curl" -q --config /dev/fd/3 --silent --fail --max-time 2 --connect-timeout 1 --noproxy '*' \
+          --header 'content-type: application/json' --data-binary @- \
+          --request POST "$1/api/status?session=$session" >/dev/null 2>&1
+    } 3<&0
   }
   if [ "$ok" = 1 ] && ! post "$origin" && [ -f "$here/registration" ]; then
     # The module may have moved to another port since this session started; its registration says where.
@@ -78,7 +79,6 @@ fi
       [ -n "$url" ] && [ "$url" != "$origin" ] && post "$url"
     fi
   fi
-  /bin/rm -f "$held"
 ) </dev/null >/dev/null 2>&1 &
 
 exit $said

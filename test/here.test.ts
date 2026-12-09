@@ -10,7 +10,7 @@ import { SAID, here, readSay, type HereNeeds } from '../here.ts'
 import { Runs, headless, theRuns } from '../live.ts'
 import { placeKey } from '../place.ts'
 import { PROGRAM, recordDirs, type Active, type Program } from '../program.ts'
-import { assign, readPlaces } from '../record.ts'
+import { assign, readPlaces, flushRecord } from '../record.ts'
 import { ORIGIN_SLOT, PLUGIN_DIR, VERSION_SLOT, fill, servedOrigin, skillDeclarations, skillTemplate, skillText } from '../skills.ts'
 import { CONFIG, HOME } from './setup.ts'
 
@@ -113,6 +113,7 @@ describe('which conversation the door believes', () => {
     m.page('page-aaaaaaaa', p, WRITING)
     const said = await here(A, '', m.needs)
     expect(said).toBe(`${SAID} Claude Code does not list this conversation as running, and no Kehikot project has its record, so nothing was assigned.`)
+    flushRecord()
     expect(existsSync(join(p, '.kehikot', 'claude', 'places.json'))).toBe(false)
   })
 
@@ -140,7 +141,9 @@ describe('which conversation the door believes', () => {
     m.page('page-bbbbbbbb', theirs, WRITING)
     const said = await here(A, '', m.needs)
     expect(said).toStartWith(`${SAID} No kehikko with a Claude container is on screen in `)
+    flushRecord()
     expect(existsSync(join(theirs, '.kehikot', 'claude', 'places.json'))).toBe(false)
+    flushRecord()
     expect(existsSync(join(mine, '.kehikot', 'claude', 'places.json'))).toBe(false)
   })
 
@@ -198,11 +201,13 @@ describe('what it assigns to', () => {
     const p = dir()
     m.hold(p)
     assign(p, REVIEW, C, { own: true })
+    flushRecord()
     const before = readFileSync(join(p, '.kehikot', 'claude', 'places.json'), 'utf8')
     m.runsIn(A, p)
     const said = await here(A, '', m.needs)
     expect(said).toContain('No kehikko with a Claude container is on screen in')
     expect(said).toContain('/kehikot-here kehikko: r9z8y7x6  (review)')
+    flushRecord()
     expect(readFileSync(join(p, '.kehikot', 'claude', 'places.json'), 'utf8')).toBe(before)
     /* Named, it goes there. */
     expect(await here(A, 'kehikko: r9z8y7x6', m.needs)).toStartWith(`${SAID} Assigned to review · space thesis.`)
@@ -228,6 +233,7 @@ describe('what it assigns to', () => {
     expect(said).toStartWith(`${SAID} 2 kehikot with a Claude container are on screen in`)
     expect(said).toContain('/kehikot-here kehikko: k1a2b3c4  (writing · space thesis › methods, on screen)')
     expect(said).toContain('/kehikot-here kehikko: r9z8y7x6  (review · space thesis, on screen)')
+    flushRecord()
     expect(existsSync(join(p, '.kehikot', 'claude', 'places.json'))).toBe(false)
     expect(await here(A, 'kehikko: k1a2b3c4 own', m.needs)).toStartWith(`${SAID} Assigned to writing · space thesis › methods.`)
     /* A page that stops following is forgotten. */
@@ -268,6 +274,7 @@ describe('“off”: disconnecting a conversation no container has on screen', (
     m.hold(p)
     m.runsIn(A, p)
     expect(await here(A, 'off', m.needs)).toBe(`${SAID} This conversation is not connected to any kehikko. Nothing changed.`)
+    flushRecord()
     expect(existsSync(join(p, '.kehikot', 'claude', 'places.json'))).toBe(false)
     expect(await here(B, 'off', m.needs)).toBe(`${SAID} Claude Code does not list this conversation as running, and no Kehikot project has its record, so nothing was disconnected.`)
   })
@@ -330,6 +337,7 @@ describe('its doors', () => {
     expect(text).toContain(`[skill ${version}]`)
     expect((await answer('POST', skillPath('kehikot-here'), none, null, null))?.status).toBe(405)
     expect(await answer('GET', '/kehikot/skills/other.md', none, null, null)).toBeNull()
+    flushRecord()
     expect(JSON.parse(readFileSync(join(PLUGIN_DIR, '.claude-plugin', 'plugin.json'), 'utf8')).name).toBe('kehikot')
   })
 
@@ -384,7 +392,9 @@ describe('its doors', () => {
     }
     const listed = (await answer('POST', '/mcp', none, { jsonrpc: '2.0', id: 1, method: 'tools/list' }, null))?.body as { result: { tools: { name: string }[] } }
     expect(listed.result.tools.map((one) => one.name).filter((name) => /skill|install|assign/.test(name))).toEqual([])
+    flushRecord()
     expect(existsSync(join(CONFIG, 'skills'))).toBe(false)
+    flushRecord()
     expect(existsSync(join(HOME, '.claude', 'skills'))).toBe(false)
   })
 })
