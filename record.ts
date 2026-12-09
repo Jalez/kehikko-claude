@@ -9,6 +9,7 @@ import { ID } from './manifest.ts'
 import type { SpaceStep } from './spaces.ts'
 import { foldPlaces, writtenPlaces } from 'kehikot-agent-kit/record/places'
 import { HeldWrites, writeWhenChanged, type TextFiles } from 'kehikot-agent-kit/record/quiet'
+import { RecordReads, currentAt, listedAt } from 'kehikot-agent-kit/record/reads'
 import { folderOf } from 'kehikot-agent-kit/serve/folder'
 import { restartOf } from 'kehikot-agent-kit/record/restart'
 import { AGENT_DEFAULTS, agentSettingsOf, type AgentSettings } from 'kehikot-agent-kit/serve/settings'
@@ -317,43 +318,14 @@ const empty = (): Places => ({ version: 1, places: {}, sessions: {} })
  * project has (`recordedFolder`, through the kit's `inFolders`), and a project with hundreds of spaces holds
  * hundreds of conversations: reading, parsing and checking the whole file each time held this process's one
  * thread for most of a second per listing, and the terminals' keystrokes waited behind it. What is answered is
- * the same frozen value until the file changes: nothing may change it (`change` edits a copy of its own).
+ * the same frozen value until the file changes: nothing may change it (`change` edits a copy of its own). The
+ * reading once per event and parsing once per version is the agent kit's (`record/reads`, `reads` below).
  */
 export function readPlaces(projectPath: string | null | undefined): Result<Places> {
-  const key = typeof projectPath === 'string' ? projectPath : ''
-  const known = thisEvent.get(key)
-  if (known) return known
-  const file = fileFor(projectPath, false)
-  const read = file.ok ? load(file.value) : file
-  remember(key, read)
-  return read
-}
-
-/**
- * What `readPlaces` answered in the event being handled, by the project path it was asked with: let go once the
- * event is over, and at once when this process changes the record (`change`). Within one event nothing else can
- * change the file under a read, since nothing is awaited.
- */
-const thisEvent = new Map<string, Result<Places>>()
-
-function remember(key: string, read: Result<Places>): void {
-  if (!thisEvent.size) setImmediate(() => thisEvent.clear())
-  thisEvent.set(key, read)
-}
-
-/** The record as last parsed, per file, with the text it was parsed from: the same text is never parsed twice. */
-const parsed = new Map<string, { text: string; value: Places }>()
-
-/** How many times a record's text has been parsed in this process: what a test holds to the number of versions read. */
-export const recordParses = { count: 0 }
-
-/** A record value nothing may change: what `readPlaces` shares between its callers. */
-function frozen<T>(value: T): T {
-  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
-    for (const inner of Object.values(value)) frozen(inner)
-    Object.freeze(value)
-  }
-  return value
+  return reads.event(typeof projectPath === 'string' ? projectPath : '', () => {
+    const file = fileFor(projectPath, false)
+    return file.ok ? load(file.value) : file
+  })
 }
 
 /** The sessions recorded for one place, in the order they were added. */
@@ -535,53 +507,13 @@ export function homeOf(places: Places, id: string): string | null {
   return current.length === 1 ? current[0]! : null
 }
 
-/**
- * Which places list each conversation, and which have it as their `current`, by id, in the record's order: built
- * once per version of the record. A listing and a delivery look ask it for every conversation of the project, and a
- * project with hundreds of spaces has hundreds of places: scanning every place for every conversation grew with the
- * square of the project. Only a value `readPlaces` shares is indexed, since nothing can change it; a copy of a
- * caller's own (`change`) is scanned, as before.
+/*
+ * Which places list each conversation (`listedAt`), and which have it as their `current` (`currentAt`), in the
+ * record's order: the agent kit's (`record/reads`), indexed once per version of a shared frozen record and scanned
+ * for a copy of a caller's own (`change`). A listing and a delivery look ask them for every conversation of the
+ * project; scanning every place for every conversation grew with the square of the project.
  */
-interface PlaceIndex {
-  listed: Map<string, string[]>
-  current: Map<string, string[]>
-}
-const indexes = new WeakMap<Places, PlaceIndex>()
-
-function indexOf(places: Places): PlaceIndex | null {
-  /* Frozen whole by `load` (`frozen` goes all the way down): the outer value says it for the rest. */
-  if (!Object.isFrozen(places)) return null
-  const known = indexes.get(places)
-  if (known) return known
-  const listed = new Map<string, string[]>()
-  const current = new Map<string, string[]>()
-  const add = (map: Map<string, string[]>, id: string, key: string) => {
-    const keys = map.get(id)
-    if (keys) keys.push(key)
-    else map.set(id, [key])
-  }
-  for (const [key, entry] of Object.entries(places.places)) {
-    for (const id of new Set(entry.sessions)) add(listed, id, key)
-    if (entry.current) add(current, entry.current, key)
-  }
-  const index = { listed, current }
-  indexes.set(places, index)
-  return index
-}
-
-/** The keys of the places that list `id`, in the record's order. */
-export function listedAt(places: Places, id: string): readonly string[] {
-  const index = indexOf(places)
-  if (index) return index.listed.get(id) ?? []
-  return Object.entries(places.places).flatMap(([key, entry]) => (entry.sessions.includes(id) ? [key] : []))
-}
-
-/** The keys of the places whose `current` is `id`, in the record's order. */
-export function currentAt(places: Places, id: string): readonly string[] {
-  const index = indexOf(places)
-  if (index) return index.current.get(id) ?? []
-  return Object.entries(places.places).flatMap(([key, entry]) => (entry.current === id ? [key] : []))
-}
+export { currentAt, listedAt }
 
 /**
  * The place a key names, with its kehikko: off an older key, else the one written beside the space's entry —
@@ -927,7 +859,7 @@ function change(projectPath: string | null | undefined, edit: (places: Places) =
   if (edit(read.value) === false) return read
   held.write(file.value, `${JSON.stringify(writtenPlaces(read.value), null, 2)}\n`)
   /* What this event read before the change is not what the record holds now. */
-  thisEvent.clear()
+  reads.changed()
   return read
 }
 
@@ -958,26 +890,28 @@ function unshared(file: string): void {
   }
 }
 
+/** The record read once per event and parsed once per version, shared frozen (the agent kit's `record/reads`). */
+const reads = new RecordReads<Places>((text) => tidy(JSON.parse(text)))
+
+/** How many times a record's text has been parsed in this process: what a test holds to the number of versions read. */
+export const recordParses = {
+  get count(): number {
+    return reads.parses
+  },
+}
+
 /**
- * The record in `file`. Shared and frozen (`frozen`), parsed once per version of the text; `mine`: a copy of the
+ * The record in `file`. Shared and frozen, parsed once per version of the text (`reads`); `mine`: a copy of the
  * caller's own, to change (`change`).
  */
 function load(file: string, mine = false): Result<Places> {
-  let text: string | null
-  let raw: unknown
   try {
-    text = held.read(file)
+    const text = held.read(file)
     if (text === null) return { ok: true, value: empty() }
-    const known = parsed.get(file)
-    if (known && known.text === text) return { ok: true, value: mine ? structuredClone(known.value) : known.value }
-    recordParses.count += 1
-    raw = JSON.parse(text)
+    return { ok: true, value: reads.parsed(file, text, mine) }
   } catch {
     return { ok: false, error: `${file} is not readable JSON. Nothing was changed; fix or remove the file.` }
   }
-  const value = tidy(raw)
-  parsed.set(file, { text, value: frozen(structuredClone(value)) })
-  return { ok: true, value: mine ? value : parsed.get(file)!.value }
 }
 
 /**
