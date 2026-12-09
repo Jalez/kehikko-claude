@@ -201,7 +201,7 @@ export const MANIFEST: Manifest = manifestSchema.parse({
   reveal: 'over',
   declares: {
     protocol: `>=${PROTOCOL} <${PROTOCOL + 1}`,
-    uses: ['events:emit', 'activity:report', 'agents:message', 'view:expand', 'state:keep', 'services:read', 'steps:record'],
+    uses: ['events:emit', 'activity:report', 'agents:message', 'view:expand', 'state:keep', 'services:read', 'steps:record', 'spaces:read'],
     /* This module runs Claude Code sessions and loads the kehikko-bound skills of the modules on a
        session's kehikko into them (protocol 2.21.0). A host routes those skills to a module that
        says so; one built with 2.21.0 that says nothing is not treated as a skill loader. */

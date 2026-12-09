@@ -1,3 +1,6 @@
+import { spaceOf } from 'kehikot-agent-kit/page/place'
+import { subSpacesNote } from 'kehikot-agent-kit/serve/sub-spaces'
+import type { SpaceNode } from 'kehikot-module-protocol'
 import type { BetweenTools } from 'kehikot-agent-kit/serve/between-tools'
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -84,6 +87,11 @@ export interface ContextNeeds {
   /** The record changed under this project: what `/kehikot-here` calls after it files one. */
   told(projectPath: string, assigned?: { key: string; session: string }): void
   log(line: string): void
+  /**
+   * The project's tree of spaces (`spaces.tree`, `spaces:read`), for the line a start is told about sub-space-driven
+   * work (`kehikot-agent-kit/serve/sub-spaces`): the space's sub-spaces by path. Absent or null: no line.
+   */
+  spacesTree?(projectPath: string): Promise<readonly SpaceNode[] | null>
   /** Run something a moment later: the filing is tried again while Claude Code writes its record. Absent: not again. */
   later?(run: () => void, ms: number): void
   /** Keep the guards the host handed for a token's session (protocol 2.61.0), for its Bash hook (`guard`). Absent: not kept. */
@@ -355,6 +363,11 @@ export async function context(asked: { event: string; session: string; token: st
   const note = event === 'UserPromptSubmit' && restarted ? restartNote((await needs.workQueue?.().catch(() => null)) ?? null, RECONNECT) : null
   let text = notes.text
   if (text === null) return note ? { hookSpecificOutput: { hookEventName: event, additionalContext: note } } : null
+  /* Sub-space-driven work (Jalez/kehikko#579): a start names the space's sub-spaces by path and where work that belongs to one goes, the same line in every agent module (`kehikot-agent-kit/serve/sub-spaces`). */
+  if (notes.kind === 'start' && place) {
+    const subSpaces = subSpacesNote((await needs.spacesTree?.(projectPath).catch(() => null)) ?? null, spaceOf(place), hostDoor)
+    if (subSpaces) text = `${text}\n${subSpaces}`
+  }
   const at = Date.now()
   const said: Said = notes.kind === 'start' || !told?.said ? { start: { at, text }, changes: [] } : { start: told.said.start, changes: [...told.said.changes, { at, text }].slice(-SAID_CHANGES) }
   writeTold(file, { ...notes.told, said })
