@@ -2,7 +2,7 @@ import { afterEach, describe, expect, mock, test } from 'bun:test'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { footerItemsSchema as footersSchema, headerItemsSchema } from 'kehikot-module-protocol'
 import { resetServerStanding } from 'kehikot-module-protocol/client'
-import { useEffect, useRef } from 'react'
+import { Profiler, useEffect, useRef } from 'react'
 
 import type { Listing, Row } from '../doors.ts'
 import { contextOf, emptyGauge } from '../meter.ts'
@@ -70,7 +70,7 @@ mock.module('../src/view/terminal-view.tsx', () => ({
 
 const { Sessions: Real } = await import('../src/app.tsx')
 /* A new session waits for the canvas to stop moving; here it does not have to, except where that wait is the thing under test. */
-const Sessions = (props: Parameters<typeof Real>[0]) => <Real settleMs={0} {...props} />
+const Sessions = (props: Parameters<typeof Real>[0]) => <Real settleMs={0} againMs={0} {...props} />
 
 const P = '/Users/someone/Projects/thesis'
 const row = (id: string, more: Partial<Row> = {}): Row => ({ id, label: '', lastActive: null, running: false, ...more })
@@ -656,6 +656,37 @@ describe('what the session on screen is doing', () => {
     expect(title()).toBe('tighten the methods')
     expect(height(container)).toBe(rows)
   })
+  test('news of the project’s other conversations draws nothing here, however many there are', async () => {
+    /* A project with hundreds of spaces: nearly everything the feed says is about conversations of other places. */
+    const s = told({ [KEY()]: [row('a', { label: 'one', running: true })] })
+    s.state.own = 'a'
+    s.state.others = Array.from({ length: 400 }, (_, n) => row(`o${n}`, { label: `other ${n}`, running: true }))
+    let commits = 0
+    render(
+      <Profiler id="sessions" onRender={() => void (commits += 1)}>
+        <Sessions theme="dark" at={at()} api={s.api} hosted={s.hosted} />
+      </Profiler>,
+    )
+    await flush()
+    const before = commits
+    for (let n = 0; n < 50; n++) {
+      act(() => s.feeds[0]!.heard.state({ session: `o${n}`, state: n % 2 ? 'working' : 'needs-you', since: Date.now() }))
+      act(() => (s.feeds[0]!.heard as { context?(said: { session: string; context: null }): void }).context?.({ session: `o${n}`, context: null }))
+    }
+    expect(commits - before).toBe(0)
+    /* The same activity list said again draws nothing; this place's own news still does. */
+    const items = [{ id: 'x', label: 'x', state: 'working' }] as unknown as ActivityRow[]
+    act(() => s.feeds[0]!.heard.activity?.(items))
+    /* React may render once more to find an equal state equal (its bail-out); from then on, nothing. */
+    act(() => s.feeds[0]!.heard.activity?.(structuredClone(items)))
+    const after = commits
+    for (let n = 0; n < 20; n++) act(() => s.feeds[0]!.heard.activity?.(structuredClone(items)))
+    expect(commits).toBe(after)
+    act(() => s.feeds[0]!.heard.state({ session: 'a', state: 'working', since: Date.now() }))
+    expect(commits).toBeGreaterThan(after)
+    expect(lastHeader(s)[0]!.options![0]!.detail).toBe('working')
+  })
+
   test('the chooser shows what the feed has said since it was read, for conversations this page has no view of', async () => {
     const s = told({ [KEY()]: [row('a', { label: 'one', running: true }), row('b', { label: 'two', running: true, state: 'working', since: 1 })] })
     s.state.own = 'a'
@@ -1225,6 +1256,21 @@ describe('the bar, when no conversation is connected to this kehikko', () => {
     act(() => s.feeds[0]!.heard.sessions?.({ project: P, key: KEY(), session: 't' }))
     await flush()
     expect(shown(container)).toEqual(['whole@3:t'])
+  })
+
+  test('a burst of news that the list changed is one read', async () => {
+    /* A listing names every conversation of the project: in one with hundreds of spaces, each read is work. */
+    const s = told({ [KEY()]: [row('a', { label: 'mine' })] })
+    render(<Real theme="dark" at={at()} api={s.api} hosted={s.hosted} settleMs={0} againMs={150} />)
+    await flush()
+    const reads = s.asked.filter((one) => one === KEY()).length
+    /* News arriving over a moment, as a busy project's does: each its own event, not one batch. */
+    for (let n = 0; n < 5; n++) {
+      act(() => s.feeds[0]!.heard.sessions?.({ project: P }))
+      await act(async () => void (await new Promise((done) => setTimeout(done, 15))))
+    }
+    await act(async () => void (await new Promise((done) => setTimeout(done, 250))))
+    expect(s.asked.filter((one) => one === KEY()).length - reads).toBe(1)
   })
 })
 

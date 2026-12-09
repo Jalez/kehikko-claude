@@ -12,6 +12,7 @@ import type { DeliveryState, KehikkoSkill, RecordedPlaceResult, SessionFacts } f
 import { DECISION_EVENT, DELIVER_MOST, LIMITS, isPersonMessage, wakeMessages, REFUSED_EVENT, RESUME_WINDOW_MS, cutOffByRestart, keepsCutOffMark, restartOf, resumeLine, RESEARCH_COMPLETE_EVENT, STALLED_EVENT, TURN_EVENTS, TURN_KINDS, refusalEnd, refusalOf, refusalWords, toldReply, turnEnd, turnQuestion, type ActivityQuestion, type Refusal as Refused, type TurnEnd, type TurnKind } from 'kehikot-module-protocol'
 
 import { emptyPrompt, promptAfter, typedByPerson, type Prompt } from 'kehikot-agent-kit/page/input'
+import { quietReads } from './deliveryReads.ts'
 import { Gauges } from './gauges.ts'
 import { contextOf, readStatus, type Context, type Status } from './meter.ts'
 import { limitsNow, mergeLimits, readLimits, type Limits } from './usage.ts'
@@ -31,7 +32,7 @@ import type { TurnRecorder } from 'kehikot-agent-kit/record/turns'
 import type { AgentTaskStopResult, TaskStep } from 'kehikot-module-protocol'
 import { modelFlags } from './settings.ts'
 import { PROGRAM, headOf, home, recordFile, tailOf, type Active, type ActiveStatus, type Able, type Program, type Recorded, type Running, type State } from './program.ts'
-import { PLACE_TOKEN, assign, attach, born, readsOnly, byToken, follow, homeOf, isDetached, placeAt, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedFolder, recordedIds, sighted, stayDetached, passToken, tokenFor, type KeptDecision, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
+import { PLACE_TOKEN, assign, attach, born, currentAt, listedAt, readsOnly, byToken, follow, homeOf,isDetached, placeAt, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedFolder, recordedIds, sighted, stayDetached, passToken, tokenFor, type KeptDecision, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
 import { decisionReply, endReply, type AnswerWay, type Standing } from 'kehikot-agent-kit/serve/told'
 import { readKeptGuards, writeKeptGuards } from './restarted.ts'
 import { repair as repairHook } from './hook.ts'
@@ -1184,12 +1185,13 @@ export function needsYou(run: Pick<Run, 'state' | 'turned' | 'settled' | 'unsaid
 
 /** The place a conversation's Inbox line goes to: the place it is open at, else the one it belongs to, else the first that lists it. */
 export function placeEntryFor(places: Places, id: string): PlaceEntry | null {
-  const entries = Object.entries(places.places).sort(([a], [b]) => a.localeCompare(b))
-  const current = entries.find(([, entry]) => entry.current === id)
-  if (current) return current[1]
+  /* The first by key of the few places that name it (`currentAt`, `listedAt`: indexed once per record), never a sort of every place for every conversation. */
+  const first = (keys: readonly string[]) => (keys.length ? places.places[[...keys].sort((a, b) => a.localeCompare(b))[0]!]! : null)
+  const current = first(currentAt(places, id))
+  if (current) return current
   const home = homeOf(places, id)
   if (home && Object.hasOwn(places.places, home)) return places.places[home]!
-  return entries.find(([, entry]) => entry.sessions.includes(id))?.[1] ?? null
+  return first(listedAt(places, id))
 }
 
 /** A place as an Inbox line carries it (`ActivityRow['place']`). */
@@ -3202,8 +3204,21 @@ export class Runs {
   async running(file: string | null = this.program.find().file): Promise<Running> {
     if (!file) return { known: false, why: 'failed' }
     if (!(await this.program.supports(file)).lists) return { known: false, why: 'too-old' }
-    return this.program.active(file).catch((): Running => ({ known: false, why: 'failed' }))
+    /* One asking at a time (each is a process): whoever asks while one is under way is given its answer, which
+       is being asked now. Nothing is kept once it has answered — the next asking is a new one. */
+    const under = this.asking
+    if (under && under.file === file) return under.answer
+    const answer = this.program.active(file).catch((): Running => ({ known: false, why: 'failed' }))
+    const asking = { file, answer }
+    this.asking = asking
+    void answer.finally(() => {
+      if (this.asking === asking) this.asking = null
+    })
+    return answer
   }
+
+  /** The `agents --json` under way, shared by everyone who asks before it answers (`running`). */
+  private asking: { file: string; answer: Promise<Running> } | null = null
 
   /**
    * Of what is running, the processes that hold this session and are not
@@ -4785,7 +4800,16 @@ export function deliveryOf(runs: Runs, log: (line: string) => void = () => {}, s
     const messages = wakeMessages(asked.data).filter((one) => isPersonMessage(one) && one.to.session)
     return { ...asked, data: { ...asked.data, messages, unread: messages.length } }
   }
-  return messageDelivery({ module: 'kehikot.claude', queues: true, sessions, read, type: (key, text) => runs.deliver(key, text), resume: (key, text) => runs.resumeFor(key, text), log })
+  /* #548: a refusal is not asked again every look, nor an asleep session at every knock (`deliveryReads.ts`). */
+  const quiet = quietReads(read, (token) => sessions().find((one) => one.token === token)?.state)
+  const delivery = messageDelivery({ module: 'kehikot.claude', queues: true, sessions, read: quiet.read, type: (key, text) => runs.deliver(key, text), resume: (key, text) => runs.resumeFor(key, text), log })
+  return {
+    ...delivery,
+    tick(): Promise<number> {
+      quiet.knocked()
+      return delivery.tick()
+    },
+  }
 }
 
 /** How long one listing of the sessions serves every project's delivery: the looks of one moment read the files once. */
