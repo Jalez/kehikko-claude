@@ -58,7 +58,7 @@ describe('the manifest', () => {
 
   test('says it runs agent sessions and loads the kehikko-bound skills into them (protocol 2.21.0)', () => {
     /* Built with 2.21.0 or later, a manifest that does not say so is not routed the skills. */
-    expect(MANIFEST.declares.agentSessions).toEqual({ loadsSkills: true })
+    expect(MANIFEST.declares.agentSessions).toEqual({ loadsSkills: true, skillPrefix: '/' })
     expect(loadsSkills(manifestSchema.parse(MANIFEST))).toBe(true)
     const [major, minor] = PACKAGE_VERSION.split('.').map(Number)
     expect(major! > 2 || (major === 2 && minor! >= 21)).toBe(true)
