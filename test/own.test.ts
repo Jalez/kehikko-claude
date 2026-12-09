@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { TICKET, answer, hostCheck } from '../doors.ts'
 import { enable, enabled, hookCommand, settingsFile } from '../hook.ts'
 import { placeKey } from '../place.ts'
-import { assign, attach, born, byToken, detach, follow, homeOf, ignore, ownOf, readPlaces, sighted, unassigned } from '../record.ts'
+import { assign, attach, born, byToken, detach, follow, homeOf, ignore, ownOf, readPlaces, sighted, unassigned, flushRecord } from '../record.ts'
 
 /**
  * Where a conversation belongs, and which is a place's own — the record the
@@ -156,6 +156,7 @@ describe('not a Kehikot conversation', () => {
     sighted(p, A, 'agents')
     expect(unassigned(read(p))).toEqual([B])
     /* What is on disk is what a restarted server reads. */
+    flushRecord()
     const onDisk = JSON.parse(readFileSync(join(p, '.kehikot', 'claude', 'places.json'), 'utf8'))
     expect(onDisk.sessions[A].ignored).toEqual({ at: new Date(2_000).toISOString() })
   })
@@ -223,6 +224,7 @@ describe('the SessionStart hook', () => {
     expect(enabled()).toBe(false)
     const done = enable()
     expect(done).toMatchObject({ ok: true, already: false })
+    flushRecord()
     const after = JSON.parse(readFileSync(file, 'utf8'))
     expect(after.model).toBe('opus')
     expect(after.hooks.Stop).toEqual([])
@@ -232,6 +234,7 @@ describe('the SessionStart hook', () => {
     ])
     expect(enabled()).toBe(true)
     expect(enable()).toMatchObject({ ok: true, already: true })
+    flushRecord()
     expect(JSON.parse(readFileSync(file, 'utf8')).hooks.SessionStart).toHaveLength(2)
     rmSync(file)
   })
@@ -240,6 +243,7 @@ describe('the SessionStart hook', () => {
     const file = settingsFile()
     writeFileSync(file, '{ not json')
     expect(enable()).toMatchObject({ ok: false })
+    flushRecord()
     expect(readFileSync(file, 'utf8')).toBe('{ not json')
     rmSync(file)
   })

@@ -6,7 +6,6 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { settled } from 'kehikot-module-protocol/testing'
 
 import { PROGRAM, ownStatusLine } from '../program.ts'
 import { sessionPlugin, statusScriptIn, writeComposer, writeOwnStatusLine } from '../skills.ts'
@@ -70,15 +69,27 @@ async function plugin(own: string | null, runtime: string | null = null): Promis
 const jobs: string[] = []
 afterEach(async () => {
   const pending = jobs.splice(0)
-  await settled(() => pending.some((dir) => readdirSync(dir).length > 0), { what: 'the status line script’s background post to end' })
+  /* No file is made for the JSON, ever: it runs at every draw, and an antivirus scans every file made. */
+  for (const dir of pending) expect(readdirSync(dir)).toEqual([])
+  /* Its background post ends within two seconds: waited for until nothing more is heard for a while, so no post outlives its own test. */
+  if (!pending.length) return
+  const end = Date.now() + 3000
+  let seen = -1
+  let quietSince = Date.now()
+  while (Date.now() < end) {
+    if (heard.length !== seen) {
+      seen = heard.length
+      quietSince = Date.now()
+    } else if (Date.now() - quietSince >= 400) break
+    await new Promise((done) => setTimeout(done, 20))
+  }
 })
 
 /** Run a command line as Claude Code would (bash, the JSON on stdin), and what came out, as bytes. */
 function ran(argv: string[], cwd: string, env: NodeJS.ProcessEnv = {}): Promise<{ code: number | null; out: Buffer; err: Buffer; ms: number }> {
   const started = Date.now()
   return new Promise((done) => {
-    /* The script posts from a detached background job that deletes its temp file when it is done; a
-     * private TMPDIR per run lets a test wait for exactly that, so no post outlives its own test. */
+    /* A private TMPDIR per run, to show that the script makes no file in it (see afterEach). */
     const tmp = mkdtempSync(join(scratch, 'tmp-'))
     jobs.push(tmp)
     const child = spawn(argv[0]!, argv.slice(1), { cwd, env: { PATH: '/usr/bin:/bin', TMPDIR: tmp, ...env } })
