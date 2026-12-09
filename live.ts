@@ -31,7 +31,7 @@ import type { TurnRecorder } from 'kehikot-agent-kit/record/turns'
 import type { AgentTaskStopResult, TaskStep } from 'kehikot-module-protocol'
 import { modelFlags } from './settings.ts'
 import { PROGRAM, headOf, home, recordFile, tailOf, type Active, type ActiveStatus, type Able, type Program, type Recorded, type Running, type State } from './program.ts'
-import { PLACE_TOKEN, assign, attach, born, readsOnly, byToken, follow, homeOf, isDetached, placeAt, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedFolder, recordedIds, sighted, stayDetached, passToken, tokenFor, type KeptDecision, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
+import { PLACE_TOKEN, assign, attach, born, currentAt, listedAt, readsOnly, byToken, follow, homeOf,isDetached, placeAt, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedFolder, recordedIds, sighted, stayDetached, passToken, tokenFor, type KeptDecision, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
 import { decisionReply, endReply, type AnswerWay, type Standing } from 'kehikot-agent-kit/serve/told'
 import { readKeptGuards, writeKeptGuards } from './restarted.ts'
 import { repair as repairHook } from './hook.ts'
@@ -1187,12 +1187,13 @@ export function needsYou(run: Pick<Run, 'state' | 'turned' | 'settled' | 'unsaid
 
 /** The place a conversation's Inbox line goes to: the place it is open at, else the one it belongs to, else the first that lists it. */
 export function placeEntryFor(places: Places, id: string): PlaceEntry | null {
-  const entries = Object.entries(places.places).sort(([a], [b]) => a.localeCompare(b))
-  const current = entries.find(([, entry]) => entry.current === id)
-  if (current) return current[1]
+  /* The first by key of the few places that name it (`currentAt`, `listedAt`: indexed once per record), never a sort of every place for every conversation. */
+  const first = (keys: readonly string[]) => (keys.length ? places.places[[...keys].sort((a, b) => a.localeCompare(b))[0]!]! : null)
+  const current = first(currentAt(places, id))
+  if (current) return current
   const home = homeOf(places, id)
   if (home && Object.hasOwn(places.places, home)) return places.places[home]!
-  return entries.find(([, entry]) => entry.sessions.includes(id))?.[1] ?? null
+  return first(listedAt(places, id))
 }
 
 /** A place as an Inbox line carries it (`ActivityRow['place']`). */

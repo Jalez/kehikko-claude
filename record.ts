@@ -529,10 +529,58 @@ export function homeOf(places: Places, id: string): string | null {
   if (said && Object.hasOwn(places.places, said)) return said
   /* A person took it off its place: it belongs nowhere, whatever an older listing still says. */
   if (entry?.detached) return null
-  const listing = Object.entries(places.places).filter(([, entry]) => entry.sessions.includes(id))
-  if (listing.length === 1) return listing[0]![0]
-  const current = listing.filter(([, entry]) => entry.current === id)
-  return current.length === 1 ? current[0]![0] : null
+  const listing = listedAt(places, id)
+  if (listing.length === 1) return listing[0]!
+  const current = listing.filter((key) => places.places[key]!.current === id)
+  return current.length === 1 ? current[0]! : null
+}
+
+/**
+ * Which places list each conversation, and which have it as their `current`, by id, in the record's order: built
+ * once per version of the record. A listing and a delivery look ask it for every conversation of the project, and a
+ * project with hundreds of spaces has hundreds of places: scanning every place for every conversation grew with the
+ * square of the project. Only a value `readPlaces` shares is indexed, since nothing can change it; a copy of a
+ * caller's own (`change`) is scanned, as before.
+ */
+interface PlaceIndex {
+  listed: Map<string, string[]>
+  current: Map<string, string[]>
+}
+const indexes = new WeakMap<Places, PlaceIndex>()
+
+function indexOf(places: Places): PlaceIndex | null {
+  /* Frozen whole by `load` (`frozen` goes all the way down): the outer value says it for the rest. */
+  if (!Object.isFrozen(places)) return null
+  const known = indexes.get(places)
+  if (known) return known
+  const listed = new Map<string, string[]>()
+  const current = new Map<string, string[]>()
+  const add = (map: Map<string, string[]>, id: string, key: string) => {
+    const keys = map.get(id)
+    if (keys) keys.push(key)
+    else map.set(id, [key])
+  }
+  for (const [key, entry] of Object.entries(places.places)) {
+    for (const id of new Set(entry.sessions)) add(listed, id, key)
+    if (entry.current) add(current, entry.current, key)
+  }
+  const index = { listed, current }
+  indexes.set(places, index)
+  return index
+}
+
+/** The keys of the places that list `id`, in the record's order. */
+export function listedAt(places: Places, id: string): readonly string[] {
+  const index = indexOf(places)
+  if (index) return index.listed.get(id) ?? []
+  return Object.entries(places.places).flatMap(([key, entry]) => (entry.sessions.includes(id) ? [key] : []))
+}
+
+/** The keys of the places whose `current` is `id`, in the record's order. */
+export function currentAt(places: Places, id: string): readonly string[] {
+  const index = indexOf(places)
+  if (index) return index.current.get(id) ?? []
+  return Object.entries(places.places).flatMap(([key, entry]) => (entry.current === id ? [key] : []))
 }
 
 /**
