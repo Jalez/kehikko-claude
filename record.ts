@@ -310,11 +310,50 @@ const NO_PROJECT =
 
 const empty = (): Places => ({ version: 1, places: {}, sessions: {} })
 
-/** Everything recorded for one project. Empty when nothing has been yet. */
+/**
+ * Everything recorded for one project. Empty when nothing has been yet.
+ *
+ * Read once per event, and parsed once per version of the file. A listing asks it for every conversation the
+ * project has (`recordedFolder`, through the kit's `inFolders`), and a project with hundreds of spaces holds
+ * hundreds of conversations: reading, parsing and checking the whole file each time held this process's one
+ * thread for most of a second per listing, and the terminals' keystrokes waited behind it. What is answered is
+ * the same frozen value until the file changes: nothing may change it (`change` edits a copy of its own).
+ */
 export function readPlaces(projectPath: string | null | undefined): Result<Places> {
+  const key = typeof projectPath === 'string' ? projectPath : ''
+  const known = thisEvent.get(key)
+  if (known) return known
   const file = fileFor(projectPath, false)
-  if (!file.ok) return file
-  return load(file.value)
+  const read = file.ok ? load(file.value) : file
+  remember(key, read)
+  return read
+}
+
+/**
+ * What `readPlaces` answered in the event being handled, by the project path it was asked with: let go once the
+ * event is over, and at once when this process changes the record (`change`). Within one event nothing else can
+ * change the file under a read, since nothing is awaited.
+ */
+const thisEvent = new Map<string, Result<Places>>()
+
+function remember(key: string, read: Result<Places>): void {
+  if (!thisEvent.size) setImmediate(() => thisEvent.clear())
+  thisEvent.set(key, read)
+}
+
+/** The record as last parsed, per file, with the text it was parsed from: the same text is never parsed twice. */
+const parsed = new Map<string, { text: string; value: Places }>()
+
+/** How many times a record's text has been parsed in this process: what a test holds to the number of versions read. */
+export const recordParses = { count: 0 }
+
+/** A record value nothing may change: what `readPlaces` shares between its callers. */
+function frozen<T>(value: T): T {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    for (const inner of Object.values(value)) frozen(inner)
+    Object.freeze(value)
+  }
+  return value
 }
 
 /** The sessions recorded for one place, in the order they were added. */
@@ -834,11 +873,13 @@ export function flushRecord(): void {
 function change(projectPath: string | null | undefined, edit: (places: Places) => void | boolean): Result<Places> {
   const file = fileFor(projectPath, true)
   if (!file.ok) return file
-  const read = load(file.value)
+  const read = load(file.value, true)
   if (!read.ok) return read
   /* An edit that answers false found nothing to do, and nothing is written. */
   if (edit(read.value) === false) return read
   held.write(file.value, `${JSON.stringify(writtenPlaces(read.value), null, 2)}\n`)
+  /* What this event read before the change is not what the record holds now. */
+  thisEvent.clear()
   return read
 }
 
@@ -869,16 +910,26 @@ function unshared(file: string): void {
   }
 }
 
-function load(file: string): Result<Places> {
-  let parsed: unknown
+/**
+ * The record in `file`. Shared and frozen (`frozen`), parsed once per version of the text; `mine`: a copy of the
+ * caller's own, to change (`change`).
+ */
+function load(file: string, mine = false): Result<Places> {
+  let text: string | null
+  let raw: unknown
   try {
-    const text = held.read(file)
+    text = held.read(file)
     if (text === null) return { ok: true, value: empty() }
-    parsed = JSON.parse(text)
+    const known = parsed.get(file)
+    if (known && known.text === text) return { ok: true, value: mine ? structuredClone(known.value) : known.value }
+    recordParses.count += 1
+    raw = JSON.parse(text)
   } catch {
     return { ok: false, error: `${file} is not readable JSON. Nothing was changed; fix or remove the file.` }
   }
-  return { ok: true, value: tidy(parsed) }
+  const value = tidy(raw)
+  parsed.set(file, { text, value: frozen(structuredClone(value)) })
+  return { ok: true, value: mine ? value : parsed.get(file)!.value }
 }
 
 /**
