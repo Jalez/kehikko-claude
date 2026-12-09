@@ -110,13 +110,19 @@ describe('the rest of the kit’s rules, here', () => {
 })
 
 describe('a place as the protocol says it', () => {
-  test('carries its space at any depth, and the root is the project itself', async () => {
-    const { conversationPlaceOf } = await import('../hostServices.ts')
+  test('carries its space at any depth, and the root is the project itself, a place like any other', async () => {
+    const { filedUnder } = await import('../hostServices.ts')
     const { conversationPlaceSchema } = await import('kehikot-module-protocol')
-    const entry = { epic: 'a', parts: ['b'], kehikko: null, sessions: [] } as Parameters<typeof conversationPlaceOf>[0]
-    const deep = conversationPlaceOf(entry, instanceKey(['a', 'b', 'c'], ID))
+    const filed = (space: string[]) => {
+      const key = instanceKey(space, ID)
+      const places = { version: 1, places: { [key]: { epic: space[0] ?? null, parts: space.slice(1, 2), kehikko: null, sessions: ['s1'] } }, sessions: { s1: { home: key } } }
+      return filedUnder(places as unknown as Parameters<typeof filedUnder>[0], 's1')
+    }
+    const deep = filed(['a', 'b', 'c'])
     expect(deep?.space).toEqual(['a', 'b', 'c'])
     expect(conversationPlaceSchema.safeParse(deep).success).toBe(true)
-    expect(conversationPlaceOf({ epic: null, parts: [], kehikko: null, sessions: [] } as Parameters<typeof conversationPlaceOf>[0], instanceKey([], ID))).toBeNull()
+    /* Root is filed somewhere, not nowhere: its epic, null, says it (its `[]` is unsaid until hosts read protocol 2.147.1). */
+    expect(filed([])).toEqual({ epic: null, parts: [], kehikko: null })
+    expect(conversationPlaceSchema.safeParse(filed([])).success).toBe(true)
   })
 })
