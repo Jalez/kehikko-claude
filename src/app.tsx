@@ -13,7 +13,7 @@ import { ID, NOTICES } from '../ids.ts'
 import type { State } from '../program.ts'
 import { api as realApi, type Api } from './api.ts'
 import { NoConversationBar } from './view/bar.tsx'
-import { AGAIN_AFTER_MS, sameItems, sameListing } from './view/again.ts'
+import { sameItems, sameListing } from './view/again.ts'
 import { ToldPanel } from './view/told.tsx'
 import type { Told } from './api.ts'
 import { DISCONNECT, MAKE_OWN, NOT_CONNECTED, NOT_OPENED, RESUME, TOLD, VIEW, asksLive, connected, disconnectedLine, itemSession, landingStep, resumeToggle, showStep, STATUS_LINE, statusLineToggle, viewHeader, NEW } from './view/conversations.ts'
@@ -321,7 +321,6 @@ export function Sessions({
   cover = null,
   api = realApi,
   settleMs = SETTLE_MS,
-  againMs = AGAIN_AFTER_MS,
   hosted = null,
   canvasEpic = null,
   containers = '',
@@ -357,8 +356,6 @@ export function Sessions({
   api?: Api
   /** How long a place is stood on before a new session is started for it. */
   settleMs?: number
-  /** How long news that the list changed is gathered before it is read again (`AGAIN_AFTER_MS`). */
-  againMs?: number
   /** The host, for the two things asked of it; null when nothing is framing the page. */
   hosted?: Hosted | null
   /** The epic the canvas is on, which is not always the epic of the session a notice is about. */
@@ -413,24 +410,8 @@ export function Sessions({
   /** The installer's own view, while it runs and after it fails. */
   const [log, setLog] = useState(false)
   const [installing, setInstalling] = useState<{ n: number; failed: string | null } | null>(null)
+  /** The list read again because the server said something changed (the feed's `sessions`, a session that came to exist), or a press. */
   const [again, setAgain] = useState(0)
-  /**
-   * The list read again because the server said something changed (the feed's `sessions`, a session that came to
-   * exist): a burst of those is ONE read, `againMs` after the first. A person's press reads at once.
-   */
-  const againSoon = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const gather = useRef(againMs)
-  gather.current = againMs
-  const readAgainSoon = useRef(() => {
-    if (againSoon.current) return
-    againSoon.current = setTimeout(() => {
-      againSoon.current = null
-      setAgain((n) => n + 1)
-    }, gather.current)
-  }).current
-  useEffect(() => () => {
-    if (againSoon.current) clearTimeout(againSoon.current)
-  }, [])
   /** Each session's context as last said (meter.ts): by its view's socket, the feed, or the list. Null is "nothing known". */
   const [contexts, setContexts] = useState<Record<string, Context | null>>({})
   /** Why Compact and Clear cannot be pressed for each view's session now, by view number; null when they can. */
@@ -752,7 +733,7 @@ export function Sessions({
       if (heard.state !== undefined) setStates((all) => ({ ...all, [session]: { state: heard.state ?? null, since: heard.since ?? Date.now() } }))
       /* A session that has come to exist since the list was read — a new one somebody has now spoken
          to — is not in it. Read again, so that the list and the header's menu have it without a press. */
-      if (heard.exists && placeId(one.at) === id && read && !read.sessions.some((row) => row.id === session)) readAgainSoon()
+      if (heard.exists && placeId(one.at) === id && read && !read.sessions.some((row) => row.id === session)) setAgain((n) => n + 1)
     }
   }
 
@@ -799,7 +780,7 @@ export function Sessions({
       /* The project's record changed: the list is read again. When it was `/kehikot-here` connecting a
          conversation to the place this page is on, that conversation is put on screen. */
       sessions: (event) => {
-        readAgainSoon()
+        setAgain((n) => n + 1)
         const on = standingOn.current
         /* By the place's key, which names the kehikko by its own key: the folder the server resolved may be spelled otherwise. */
         if (on && event?.key === on.key && event.session) setSwitchTo({ place: placeId(on), session: event.session })
