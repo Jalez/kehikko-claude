@@ -45,7 +45,7 @@ import { context, guard, readTold, toldWords, unguardedHook, type GuardAnswer, t
 import type { PlacedGuard } from 'kehikot-module-protocol'
 import { ID } from './manifest.ts'
 import { stepRecorder } from './stepRecord.ts'
-import { answersQuestion, asleepState } from './decisionWake.ts'
+import { QuestionWakes, answersQuestion } from 'kehikot-agent-kit/serve/answer-wake'
 import { during } from './stall.ts'
 
 /**
@@ -1510,13 +1510,10 @@ export class Runs {
   private readonly unviewed = new Map<string, Unviewed>()
   /** The tokens of those listed only for an answer to their question (`deliverySessions`, `answersQuestion`). */
   readonly answersOnly = new Set<string>()
-  /**
-   * The asleep conversations last listed for delivery (`deliverySessions`), by session: where to resume each, its
-   * token, and the `at` of the question it keeps open for the person, if any (`decisionWake.ts`).
-   */
-  private readonly asleep = new Map<string, { projectPath: string; place: NamedPlace; background: boolean; token?: string; decision?: number }>()
-  /** The question's `at` each conversation was last woken for by a message, by session: one wake per question (`decisionWake.ts`). In memory. */
-  private readonly woken = new Map<string, number>()
+  /** One wake per question asked, for the asleep conversations listed (the kit's `answer-wake`, Jalez/kehikko#694). In memory. */
+  readonly wakes = new QuestionWakes()
+  /** The asleep conversations last listed for delivery (`deliverySessions`), by session: where to resume each. */
+  private readonly asleep = new Map<string, { projectPath: string; place: NamedPlace; background: boolean }>()
   /** The state each conversation was last seen in, and since when, by session id (see `entered`). */
   private readonly stated = new Map<string, { state: State; since: number }>()
   /** What each framed page has open, by the page's own id (see `show`). */
@@ -2400,6 +2397,7 @@ export class Runs {
     }
     this.asleep.clear()
     this.answersOnly.clear()
+    this.wakes.relist()
     const since = this.now() - ASLEEP_FOR
     for (const projectPath of this.projects) {
       const read = readPlaces(projectPath)
@@ -2413,30 +2411,20 @@ export class Runs {
         const at = placeEntryFor(read.value, id)
         if (!at) continue
         if (used < since) this.answersOnly.add(entry.token)
-        const decision = entry.decision?.at ?? null
-        this.asleep.set(id, { projectPath, place: placeOf(at), background: Boolean(entry.background), token: entry.token, ...(decision !== null ? { decision } : {}) })
+        this.asleep.set(id, { projectPath, place: placeOf(at), background: Boolean(entry.background) })
         this.deliveryProjects.set(id, projectPath)
         out.push({
           key: id,
           token: entry.token,
           own: true,
-          /* A job waiting at its prompt on the question it asked is typed into once per question (#694, `decisionWake.ts`). */
-          state: asleepState(this.unviewed.get(id), decision, this.woken.get(id)),
+          /* A job waiting at its prompt on the question it asked is typed into once per question (#694, the kit's `answer-wake`). */
+          state: this.wakes.state(id, entry.token, entry.decision?.at ?? null, this.unviewed.get(id)),
           wake: settings.wakeOnMessages,
           act: settings.actOnMessages,
         })
       }
     }
     return out
-  }
-
-  /**
-   * Whether another conversation's message may still wake the asleep conversation behind `token` for the question it
-   * keeps open: it keeps one, and was not woken for it yet (#694, `decisionWake.ts`).
-   */
-  mayWakeFor(token: string): boolean {
-    for (const [key, where] of this.asleep) if (where.token === token) return where.decision !== undefined && this.woken.get(key) !== where.decision
-    return false
   }
 
   /** The run that holds a session now, by its id or the id it was opened as. */
@@ -2509,8 +2497,8 @@ export class Runs {
       return false
     }
     this.log(`claude: a message came for ${key}, asleep; resumed${run.lined ? ' with it as its first prompt' : ', and it is typed in at its prompt'}`)
-    /* Woken for the question it keeps open: not again for the same one (#694, `decisionWake.ts`). */
-    if (where.decision !== undefined) this.woken.set(key, where.decision)
+    /* Woken for the question it keeps open: not again for the same one (#694). */
+    this.wakes.woke(key)
     if (run.lined) {
       if (text.includes(PERSON_FRAME)) this.answered(run)
       return true
@@ -4917,7 +4905,7 @@ export function deliveryOf(runs: Runs, log: (line: string) => void = () => {}, s
   const read = async (token: string, unread: boolean) => {
     const asked = await ask('messages.read', unread ? { token, unread: true, limit: DELIVER_MOST } : { token, limit: LIMITS.MESSAGES_READ }, { module: 'kehikot.claude' })
     if (unread || !asked.ok || !runs.answersOnly.has(token)) return asked
-    const once = runs.mayWakeFor(token)
+    const once = runs.wakes.mayWakeFor(token)
     const messages = wakeMessages(asked.data).filter((one) => answersQuestion(one, once))
     return { ...asked, data: { ...asked.data, messages, unread: messages.length } }
   }
