@@ -5,9 +5,9 @@ import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { askedHosts, loopbackOrigin, doorConfigProblems, doorUrl, keptFolderName, legacyKeptFolderName, stableDoors, startingHost, tokenOnDoor } from 'kehikot-module-protocol/serve'
+import { askedHosts, loopbackOrigin, doorConfigProblems, doorUrl, HOST_DOOR_MODULE, keptFolderName, legacyKeptFolderName, stableDoors, startingHost, tokenOnDoor } from 'kehikot-module-protocol/serve'
 
-import { forgetKept, readKept, writeKept } from './keptTexts.ts'
+import { forgetKept, readKept, readKeptAsync, writeKept } from './keptTexts.ts'
 import { ID } from './manifest.ts'
 import { PLACE_TOKEN } from './record.ts'
 
@@ -400,21 +400,50 @@ export function keptToken(dir: string): string | null {
 /** Write a background conversation's doors file in its kept folder, replacing what was there. */
 export async function writeKeptConfig(doors: readonly SessionDoor[], dir: string): Promise<string> {
   const file = join(dir, 'mcp.json')
-  /* Written now, not later: the conversation is started with this path as soon as this answers. */
-  await writeKept(file, mcpConfig(doors))
+  const text = mcpConfig(doors)
+  /* Written now, not later: the conversation is started with this path as soon as this answers. Not written when it holds this already. */
+  if ((await readKeptAsync(file)) !== text) await writeKept(file, text)
   return file
 }
 
-/** The doors a background conversation was last given, as its kept doors file says; empty when there is none. */
+/** The doors a conversation was last handed, as its kept doors file says; empty when there is none. */
 export function keptDoors(dir: string): SessionDoor[] {
+  return doorsIn(readKept(join(dir, 'mcp.json')))
+}
+
+/** `keptDoors`, read without holding the thread: for a start, which a person or a restart waits on. */
+export async function keptDoorsRead(dir: string): Promise<SessionDoor[]> {
+  return doorsIn(await readKeptAsync(join(dir, 'mcp.json')))
+}
+
+function doorsIn(text: string | null): SessionDoor[] {
   try {
-    const said = JSON.parse(readKept(join(dir, 'mcp.json')) ?? '') as { mcpServers?: Record<string, { type?: unknown; url?: unknown }> }
+    const said = JSON.parse(text ?? '') as { mcpServers?: Record<string, { type?: unknown; url?: unknown }> }
     return Object.entries(said.mcpServers ?? {}).flatMap(([name, one]) =>
       typeof one?.url === 'string' ? [{ module: '', name, url: one.url, transport: one.type === 'sse' ? ('sse' as const) : ('http' as const) }] : [],
     )
   } catch {
     return []
   }
+}
+
+/**
+ * The doors a conversation starts with when the host did not hand any in time (Jalez/kehikko#691): the last ones it was
+ * handed (its kept doors file), on the starting host's stable address, with this module's own and the host's own —
+ * every one carrying its token. Never none: a conversation started with no Kehikot door of its own falls back to the
+ * person's saved entries, which carry no token, and is not known as a session. The addresses are stable (protocol
+ * 2.95.0), so they answer as soon as the host does; the next natural ask of the host (a hook, a start) keeps what it
+ * hands from then on (`keepHanded`). No starting host (run by hand): the kept doors as they are, or null.
+ */
+export function lastHanded(kept: readonly SessionDoor[], host: string | null, token: string): SessionDoor[] | null {
+  /* A kept file names no module: the host's own door is the one under its name. */
+  const named = kept.map((door) => (door.module || door.name !== HOST_DOOR_MODULE ? door : { ...door, module: HOST_DOOR_MODULE }))
+  if (!host || !loopbackOrigin(host) || !PLACE_TOKEN.test(token)) return named.length ? named : null
+  const stable = onStartingHost(named, host, token)
+  const hosts = stable.some((door) => door.module === HOST_DOOR_MODULE || door.name === HOST_DOOR_MODULE)
+    ? stable
+    : [{ module: HOST_DOOR_MODULE, name: HOST_DOOR_MODULE, url: doorUrl(host, HOST_DOOR_MODULE, token), transport: 'http' as const }, ...stable]
+  return withOwnDoor(hosts, host, token)
 }
 
 /** How long a kept folder nothing has written to is left: two weeks. */

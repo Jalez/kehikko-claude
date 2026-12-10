@@ -3392,6 +3392,56 @@ describe('a conversation’s place, on every Kehikot door (protocol 2.4.0)', () 
     expect(none.logged.join('\n')).toContain('no host gave this session its doors')
   })
 
+  /*
+   * Jalez/kehikko#691: a host just restarted did not hand the doors in time, and the conversation was started with no
+   * Kehikot door of its own — on the person's saved entries, which carry no token — so it was not known as a session.
+   */
+  test('a host that does not answer in time: the session starts with the doors it was last handed, never without its key', async () => {
+    const dir = project()
+    const base = project()
+    const HOST = 'http://127.0.0.1:4180'
+    let answering = true
+    const w = world({
+      configures: true,
+      configBase: base,
+      host: HOST,
+      doors: async (one) =>
+        answering
+          ? [
+              { module: 'kehikko', name: 'kehikko', url: `${HOST}/mcp?kehikot-place=${one.token}`, transport: 'http' },
+              { module: 'kehikot.notes', name: 'notes', url: `${HOST}/m/kehikot.notes/mcp?kehikot-place=${one.token}`, transport: 'http' },
+            ]
+          : null,
+    })
+    const run = (await w.runs.open(ask(dir, null, KEYED), new Watcher())) as Run
+    const token = run.token!
+    w.records(dir, B, 'tighten the methods')
+    w.ptys[0]!.ends(0)
+    await settle()
+
+    /* The host restarts, and does not answer in time when the conversation is resumed. */
+    answering = false
+    await w.runs.open(ask(dir, B, KEYED), new Watcher())
+    const args = w.ptys.at(-1)!.args
+    expect(args.at(-2)).toBe('--mcp-config')
+    const config = JSON.parse(readFileSync(args.at(-1)!, 'utf8')) as { mcpServers: Record<string, { url: string }> }
+    expect(Object.keys(config.mcpServers).sort()).toEqual(['kehikko', 'kehikko-claude', 'notes'])
+    for (const door of Object.values(config.mcpServers)) expect(door.url).toContain(`kehikot-place=${token}`)
+    expect(config.mcpServers.kehikko!.url).toBe(`${HOST}/mcp?kehikot-place=${token}`)
+    expect(w.logged.join('\n')).toContain('the session starts with the doors it was last handed')
+  })
+
+  test('a conversation never handed doors, with no answer in time, still gets the host’s door and its own, with its key', async () => {
+    const HOST = 'http://127.0.0.1:4180'
+    const w = world({ configures: true, configBase: project(), host: HOST, doors: async () => null })
+    const run = (await w.runs.open(ask(project(), null, KEYED), new Watcher())) as Run
+    const args = w.ptys[0]!.args
+    expect(args.at(-2)).toBe('--mcp-config')
+    const config = JSON.parse(readFileSync(args.at(-1)!, 'utf8')) as { mcpServers: Record<string, { url: string }> }
+    expect(config.mcpServers.kehikko!.url).toBe(`${HOST}/mcp?kehikot-place=${run.token}`)
+    expect(config.mcpServers['kehikko-claude']!.url).toContain(`kehikot-place=${run.token}`)
+  })
+
   test('a module added to the kehikko is a door the running session lacks', async () => {
     const dir = project()
     let notes = false
