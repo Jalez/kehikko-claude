@@ -9,7 +9,7 @@ import { PREPARE_SAYS, PROJECT_ID, projectFile, readProjectFile } from 'kehikot-
 import type { RunSockets } from 'kehikot-module-protocol/run'
 import { workFactsOf, HOST_DOOR_MODULE, WAKE_EVERY_MS, askHost, isStableDoor, messageDelivery, mintTicket, pasted, sameTicket, startingHost, watchKnownProjects, type DeliverySession, type KnownProjects, type KnownProjectsOptions } from 'kehikot-module-protocol/serve'
 import type { DeliveryState, KehikkoSkill, RecordedPlaceResult, SessionFacts } from 'kehikot-module-protocol'
-import { DECISION_EVENT, DELIVER_MOST, LIMITS, isPersonMessage, wakeMessages, REFUSED_EVENT, RESUME_WINDOW_MS, cutOffByRestart, keepsCutOffMark, restartOf, resumeLine, RESEARCH_COMPLETE_EVENT, STALLED_EVENT, TURN_EVENTS, TURN_KINDS, refusalEnd, refusalOf, refusalWords, toldReply, turnEnd, turnQuestion, type ActivityQuestion, type Refusal as Refused, type TurnEnd, type TurnKind } from 'kehikot-module-protocol'
+import { DECISION_EVENT, DELIVER_MOST, LIMITS, wakeMessages, REFUSED_EVENT, RESUME_WINDOW_MS, cutOffByRestart, keepsCutOffMark, restartOf, resumeLine, RESEARCH_COMPLETE_EVENT, STALLED_EVENT, TURN_EVENTS, TURN_KINDS, refusalEnd, refusalOf, refusalWords, toldReply, turnEnd, turnQuestion, type ActivityQuestion, type Refusal as Refused, type TurnEnd, type TurnKind } from 'kehikot-module-protocol'
 
 import { emptyPrompt, promptAfter, typedByPerson, type Prompt } from 'kehikot-agent-kit/page/input'
 import { Gauges } from './gauges.ts'
@@ -45,6 +45,7 @@ import { context, guard, readTold, toldWords, unguardedHook, type GuardAnswer, t
 import type { PlacedGuard } from 'kehikot-module-protocol'
 import { ID } from './manifest.ts'
 import { stepRecorder } from './stepRecord.ts'
+import { answersQuestion, asleepState } from './decisionWake.ts'
 import { during } from './stall.ts'
 
 /**
@@ -1323,6 +1324,8 @@ export interface Unviewed {
   /** When it started, as the program or the record says; null for not known. */
   started: number | null
   state: State | null
+  /** Where its process is, as the program's `status` says (`idle` at its prompt, `waiting` on a question on screen); null when it does not say. */
+  status?: ActiveStatus | null
   since: number
   /**
    * Whether it has had a turn, as the record says: seen working or finishing (`turned`), or called
@@ -1494,10 +1497,15 @@ export class Runs {
   private readonly projects = new Set<string>()
   /** The background sessions of those projects' places that no run here is a view of, by session (see `Unviewed`). */
   private readonly unviewed = new Map<string, Unviewed>()
-  /** The tokens of those listed only for the person's answer to their question (`deliverySessions`). */
+  /** The tokens of those listed only for an answer to their question (`deliverySessions`, `answersQuestion`). */
   readonly answersOnly = new Set<string>()
-  /** The asleep conversations last listed for delivery (`deliverySessions`), by session: where to resume each. */
-  private readonly asleep = new Map<string, { projectPath: string; place: NamedPlace; background: boolean }>()
+  /**
+   * The asleep conversations last listed for delivery (`deliverySessions`), by session: where to resume each, its
+   * token, and the `at` of the question it keeps open for the person, if any (`decisionWake.ts`).
+   */
+  private readonly asleep = new Map<string, { projectPath: string; place: NamedPlace; background: boolean; token?: string; decision?: number }>()
+  /** The question's `at` each conversation was last woken for by a message, by session: one wake per question (`decisionWake.ts`). In memory. */
+  private readonly woken = new Map<string, number>()
   /** The state each conversation was last seen in, and since when, by session id (see `entered`). */
   private readonly stated = new Map<string, { state: State; since: number }>()
   /** What each framed page has open, by the page's own id (see `show`). */
@@ -2139,6 +2147,7 @@ export class Runs {
             at: placeOf(entry),
             label: listed.name || places.sessions[head]?.label || places.sessions[id]?.label || '',
             state,
+            status: listed.status ?? null,
             since: state === null ? (was && was.state === null ? was.since : this.now()) : this.entered(projectPath, head, state),
             started: listed.startedAt ?? (entered ? Date.parse(entered.added) : null),
             /* The name this module started it under is nobody's word: it stands in the record before any prompt. */
@@ -2390,20 +2399,30 @@ export class Runs {
         const at = placeEntryFor(read.value, id)
         if (!at) continue
         if (used < since) this.answersOnly.add(entry.token)
-        this.asleep.set(id, { projectPath, place: placeOf(at), background: Boolean(entry.background) })
+        const decision = entry.decision?.at ?? null
+        this.asleep.set(id, { projectPath, place: placeOf(at), background: Boolean(entry.background), token: entry.token, ...(decision !== null ? { decision } : {}) })
         this.deliveryProjects.set(id, projectPath)
-        const state = this.unviewed.get(id)?.state
         out.push({
           key: id,
           token: entry.token,
           own: true,
-          state: state === 'working' ? 'busy' : state === 'needs-you' ? 'asks' : 'asleep',
+          /* A job waiting at its prompt on the question it asked is typed into once per question (#694, `decisionWake.ts`). */
+          state: asleepState(this.unviewed.get(id), decision, this.woken.get(id)),
           wake: settings.wakeOnMessages,
           act: settings.actOnMessages,
         })
       }
     }
     return out
+  }
+
+  /**
+   * Whether another conversation's message may still wake the asleep conversation behind `token` for the question it
+   * keeps open: it keeps one, and was not woken for it yet (#694, `decisionWake.ts`).
+   */
+  mayWakeFor(token: string): boolean {
+    for (const [key, where] of this.asleep) if (where.token === token) return where.decision !== undefined && this.woken.get(key) !== where.decision
+    return false
   }
 
   /** The run that holds a session now, by its id or the id it was opened as. */
@@ -2476,6 +2495,8 @@ export class Runs {
       return false
     }
     this.log(`claude: a message came for ${key}, asleep; resumed${run.lined ? ' with it as its first prompt' : ', and it is typed in at its prompt'}`)
+    /* Woken for the question it keeps open: not again for the same one (#694, `decisionWake.ts`). */
+    if (where.decision !== undefined) this.woken.set(key, where.decision)
     if (run.lined) {
       if (text.includes(PERSON_FRAME)) this.answered(run)
       return true
@@ -4807,12 +4828,14 @@ export function keptProjects(runs: Pick<Runs, 'know'>, options: Partial<Omit<Kno
  * safety. `sessions` is the runs' own list; the conformance test hands it one session to watch the loop idle.
  */
 export function deliveryOf(runs: Runs, log: (line: string) => void = () => {}, sessions: () => DeliverySession[] = () => runs.deliverySessions(), ask: typeof askHost = askHost) {
-  /* As delivery asks by itself, except for a conversation listed only for its question (`answersOnly`):
-     what waits for that one is the person's own word to it, and nobody else's wakes it. */
+  /* As delivery asks by itself, except for a conversation listed only for its question (`answersOnly`): what wakes
+     that one is a word to it alone — the person's, or another conversation's once per question (#694, `answersQuestion`);
+     never a module's notice. */
   const read = async (token: string, unread: boolean) => {
     const asked = await ask('messages.read', unread ? { token, unread: true, limit: DELIVER_MOST } : { token, limit: LIMITS.MESSAGES_READ }, { module: 'kehikot.claude' })
     if (unread || !asked.ok || !runs.answersOnly.has(token)) return asked
-    const messages = wakeMessages(asked.data).filter((one) => isPersonMessage(one) && one.to.session)
+    const once = runs.mayWakeFor(token)
+    const messages = wakeMessages(asked.data).filter((one) => answersQuestion(one, once))
     return { ...asked, data: { ...asked.data, messages, unread: messages.length } }
   }
   /* A refused session is asked again after a backoff, by the protocol's loop (2.157.0). */
