@@ -101,7 +101,7 @@ const titleOf = (places: Places, id: string): string => {
 
 /** Where a conversation is running, as the program says — or, when it cannot be asked, where its record is. */
 async function folderOf(id: string, needs: HereNeeds): Promise<{ folder: string; via: 'running' | 'record' } | null> {
-  const found = needs.program.find(needs.env)
+  const found = await needs.program.find(needs.env)
   if (found.file && (await needs.program.supports(found.file)).lists) {
     const running = await needs.program.active(found.file, needs.env)
     if (running.known) {
@@ -151,7 +151,7 @@ async function keyed(said: string, project: string, id: string, place: NamedPlac
   const token = tokenFor(project, id, freshToken)
   if (!token) return said
   const kehikko = place.kehikko && 'key' in place.kehikko ? place.kehikko.key : null
-  const issued = await issuePlaceToken({ module: ID, token, project, projectId: projectIdAt(project), kehikko })
+  const issued = await issuePlaceToken({ module: ID, token, project, projectId: await projectIdAt(project), kehikko })
   /* So its tell_finished, with this key, finds it (protocol 2.99.0). */
   if (issued) rememberPlaced(token, project)
   return issued ? `${said}\n${placeTokenLine(token)}` : said

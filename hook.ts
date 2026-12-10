@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 import { registryDir } from 'kehikot-module-protocol/serve'
@@ -62,12 +63,17 @@ type Settings = { hooks?: Record<string, unknown> } & Record<string, unknown>
 function read(file: string): { ok: true; settings: Settings } | { ok: false; error: string } {
   if (!existsSync(file)) return { ok: true, settings: {} }
   try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8'))
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return { ok: false, error: `${file} is not a JSON object; nothing was written.` }
-    return { ok: true, settings: parsed as Settings }
+    return settingsIn(file, readFileSync(file, 'utf8'))
   } catch {
     return { ok: false, error: `${file} is not readable JSON; nothing was written.` }
   }
+}
+
+/** The settings `text` holds, or why it holds none. Throws for text that is not JSON. */
+function settingsIn(file: string, text: string): { ok: true; settings: Settings } | { ok: false; error: string } {
+  const parsed = JSON.parse(text)
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return { ok: false, error: `${file} is not a JSON object; nothing was written.` }
+  return { ok: true, settings: parsed as Settings }
 }
 
 /** Whether a SessionStart entry runs this module's `started.sh`. */
@@ -75,9 +81,21 @@ function ours(entries: unknown): boolean {
   return Array.isArray(entries) && JSON.stringify(entries).includes('started.sh') && JSON.stringify(entries).includes(`${ID}.json`)
 }
 
-export function enabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const got = read(settingsFile(env))
-  return got.ok && ours(got.settings.hooks?.SessionStart)
+/** Whether the entry is there: read without holding this process's one thread, as the page's listing asks it each time. */
+export async function enabled(env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  const file = settingsFile(env)
+  let text: string
+  try {
+    text = await readFile(file, 'utf8')
+  } catch {
+    return false
+  }
+  try {
+    const got = settingsIn(file, text)
+    return got.ok && ours(got.settings.hooks?.SessionStart)
+  } catch {
+    return false
+  }
 }
 
 /**

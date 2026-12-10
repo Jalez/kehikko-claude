@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
-import { open as openFile, stat } from 'node:fs/promises'
+import { open as openFile, readFile, stat } from 'node:fs/promises'
 import type { IncomingMessage } from 'node:http'
 import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
@@ -45,6 +45,7 @@ import { context, guard, readTold, toldWords, unguardedHook, type GuardAnswer, t
 import type { PlacedGuard } from 'kehikot-module-protocol'
 import { ID } from './manifest.ts'
 import { stepRecorder } from './stepRecord.ts'
+import { during } from './stall.ts'
 
 /**
  * The sessions that are running, and the socket a page watches one through.
@@ -819,8 +820,22 @@ export interface RecordedPlace {
 
 export type Refusal = { code: number; why: string; elsewhere?: Elsewhere }
 
-/** The id in `<projectPath>/.kehikot/project.json`, read with the protocol's `readProjectFile`, or null. Never throws. */
-export function projectIdAt(projectPath: string): string | null {
+/** The id in `<projectPath>/.kehikot/project.json`, read with the protocol's `readProjectFile`, or null. Never throws; never holds the thread. */
+export async function projectIdAt(projectPath: string): Promise<string | null> {
+  const file = projectFile(projectPath)
+  if (!file) return null
+  try {
+    return readProjectFile(JSON.parse(await readFile(file, 'utf8')))?.id ?? null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * `projectIdAt`, read synchronously: only for `sameProject`'s last resort — a run whose folder is gone, asked about
+ * by a caller that sent no id (a renamed project) — never on the way of an ordinary answer.
+ */
+function projectIdIn(projectPath: string): string | null {
   const file = projectFile(projectPath)
   if (!file) return null
   try {
@@ -852,7 +867,7 @@ export function sameProject(
   run: { projectPath: string; projectId: string | null },
   root: string,
   id: string | null = null,
-  idAt: (projectPath: string) => string | null = projectIdAt,
+  idAt: (projectPath: string) => string | null = projectIdIn,
   there: (path: string) => boolean = existsSync,
 ): boolean {
   if (id && run.projectId) return id === run.projectId
@@ -1540,7 +1555,7 @@ export class Runs {
     /* What a running session's guard hook says when Kehikot is away follows the work queue now named. */
     this.workQueue.onChange((queue) => {
       const line = unguardedHook(queue)
-      for (const run of this.runs.values()) if (run.plugin && !run.ended) writeUnguarded(run.plugin, line)
+      for (const run of this.runs.values()) if (run.plugin && !run.ended) void writeUnguarded(run.plugin, line)
     })
   }
 
@@ -1639,7 +1654,7 @@ export class Runs {
       /* Whether it is still running is asked of the program below, once, for every candidate. */
       if (at && cutOffByRestart({ running: false, background: entry.background, marked: Boolean(entry.working), legacy: entry.working ? null : await this.legacyOf(projectPath, id, entry) })) candidates.push([id, at])
     }
-    const file = candidates.length ? this.program.find().file : null
+    const file = candidates.length ? (await this.program.find()).file : null
     const running = file ? await this.running(file) : ({ known: false, why: 'failed' } as const)
     if (file && running.known) {
       const able = await this.program.supports(file)
@@ -1663,7 +1678,7 @@ export class Runs {
           this.log(`claude: ${id} was working when it was cut off by a restart; this ${this.program.name} cannot run it in the background, so it is left for the person to open`)
           continue
         }
-        const woke = await this.launch(file, able, projectPath, projectIdAt(projectPath), id, placeOf(at), resumeLine(restartOf()))
+        const woke = await this.launch(file, able, projectPath, await projectIdAt(projectPath), id, placeOf(at), resumeLine(restartOf()))
         if (!woke.ok) {
           this.log(`claude: ${id} was working when it was cut off by a restart, and could not be woken — ${woke.why}`)
           continue
@@ -1869,7 +1884,7 @@ export class Runs {
       kehikkoSkills = started.kehikkoSkills
       if (got?.length) {
         try {
-          config = writeKeptConfig(got, kept)
+          config = await writeKeptConfig(got, kept)
           doors = got
         } catch (error) {
           this.log(`claude: the session's doors could not be written — ${error instanceof Error ? error.message : String(error)}`)
@@ -1881,7 +1896,7 @@ export class Runs {
     const plugin = able.plugins ? await sessionPlugin(doors, { base: this.options.configBase, fetch: this.options.fetch, log: this.log, into: join(kept, 'plugin'), token, kehikkoSkills, unguarded: unguardedHook(await this.workQueue.fresh()) }) : null
     const name = able.names ? placeName(projectPath, place) : ''
     /* Its status line, which says its context here (statusline.sh). Written into the plugin at every start and wake, so a woken one runs the person's line as their settings say it now. */
-    const status = plugin && able.tells ? this.statusLineFor(projectPath, plugin) : null
+    const status = plugin && able.tells ? await this.statusLineFor(projectPath, plugin) : null
     const args = [
       ...program.backgroundArgs(settled, name || undefined, saved, line),
       ...(prepare && program.readOnly ? program.readOnly() : []),
@@ -1911,19 +1926,19 @@ export class Runs {
    * either way, so a woken session whose saved settings already hold the script follows the setting
    * as it is now.
    */
-  private statusLineFor(projectPath: string, plugin: string): Record<string, unknown> | null {
+  private async statusLineFor(projectPath: string, plugin: string): Promise<Record<string, unknown> | null> {
     const compose = readSettings(projectPath).statusLine
     const made = this.program.statusLine?.(projectPath, statusScriptIn(plugin), undefined, compose) ?? null
     const composing = made !== null && made.own === null
-    if (!writeComposer(plugin, composing ? (this.options.runtime ?? process.execPath) : null)) {
+    if (!(await writeComposer(plugin, composing ? (this.options.runtime ?? process.execPath) : null))) {
       this.log('claude: the session’s own status line could not be written; it starts without one, and its context is read from its transcript')
       return null
     }
     if (!made) {
-      writeOwnStatusLine(plugin, null)
+      await writeOwnStatusLine(plugin, null)
       return null
     }
-    if (!writeOwnStatusLine(plugin, made.own)) {
+    if (!(await writeOwnStatusLine(plugin, made.own))) {
       this.log('claude: the session’s status line could not be written; it starts with the person’s own, and its context is read from its transcript')
       return null
     }
@@ -2433,7 +2448,7 @@ export class Runs {
   async resumeFor(key: string, text: string): Promise<boolean> {
     const where = this.asleep.get(key)
     if (!where || this.runOf(key)) return false
-    const file = this.program.find().file
+    const file = (await this.program.find()).file
     if (!file) return false
     const running = await this.running(file)
     const { background, open } = this.others(running, key)
@@ -2448,7 +2463,7 @@ export class Runs {
     const run = await this.start(where.projectPath, key, {
       what: 'session',
       projectPath: where.projectPath,
-      projectId: projectIdAt(where.projectPath),
+      projectId: await projectIdAt(where.projectPath),
       place: where.place,
       session: key,
       unwatched: true,
@@ -2500,7 +2515,7 @@ export class Runs {
     const run = await this.start(project, this.program.newId(), {
       what: 'session',
       projectPath: project,
-      projectId: projectIdAt(project),
+      projectId: await projectIdAt(project),
       place,
       session: null,
       unwatched: true,
@@ -2847,7 +2862,7 @@ export class Runs {
     const legacy = host ? legacyKeptDirOf(token, this.options.configBase) : null
     if (!host || !legacy) return
     try {
-      if (await claimable(legacy, projectPath, host, this.options.answers ?? ((origin) => answersAt(origin)))) writeKeptOwner(legacy, host)
+      if (await claimable(legacy, projectPath, host, this.options.answers ?? ((origin) => answersAt(origin)))) await writeKeptOwner(legacy, host)
     } catch {
       /* Left as it was: a woken conversation is then carried on with a folder of its own. */
     }
@@ -2879,13 +2894,14 @@ export class Runs {
       const at = placeEntryFor(read.value, id)
       const place = at ? placeOf(at) : null
       const kehikko = place?.kehikko && 'key' in place.kehikko ? place.kehikko.key : null
-      const asked = await this.startPlace({ projectPath, projectId: projectIdAt(projectPath), token, kehikko, messages: false }).catch(() => null)
+      const projectId = await projectIdAt(projectPath)
+      const asked = await this.startPlace({ projectPath, projectId, token, kehikko, messages: false }).catch(() => null)
       /* A kept file names no module: the host's own door is the one under its name; a module's raw port says nothing of which module, and goes. */
       const named = had.map((door) => (door.module || door.name !== HOST_DOOR_MODULE ? door : { ...door, module: HOST_DOOR_MODULE }))
       const doors = asked?.answered && asked.doors ? asked.doors : withOwnDoor(onStartingHost(named, host, token), host, token) ?? []
       try {
-        writeKeptConfig(doors, kept)
-        if (place) this.issue(token, { projectPath, projectId: projectIdAt(projectPath), place }, kept)
+        await writeKeptConfig(doors, kept)
+        if (place) this.issue(token, { projectPath, projectId, place }, kept)
         repaired += 1
         this.moved.set(token, had.filter((door) => !isStableDoor(door.url, host)).map((door) => door.name))
         this.log(`claude: ${id}'s kept doors named ${problems.length} address${problems.length === 1 ? '' : 'es'} not on ${host}; rewritten onto its stable doors — the conversation picks them up when it restarts`)
@@ -2919,11 +2935,10 @@ export class Runs {
     this.issued.set(token, started)
     while (this.issued.size > 500) this.issued.delete(this.issued.keys().next().value!)
     if (!kept) return
-    try {
-      writeKeptPlace(kept, { projectPath: started.projectPath, projectId: started.projectId, /* Spelled whole: the kehikko it was started on is said back. */ key: olderKey(started.place), ...(started.place.kehikkoName ? { kehikkoName: started.place.kehikkoName } : {}), ...(started.place.partNames ? { partNames: started.place.partNames } : {}) })
-    } catch (error) {
+    /* Known at once (keptTexts.ts); the file is written without holding the thread. */
+    writeKeptPlace(kept, { projectPath: started.projectPath, projectId: started.projectId, /* Spelled whole: the kehikko it was started on is said back. */ key: olderKey(started.place), ...(started.place.kehikkoName ? { kehikkoName: started.place.kehikkoName } : {}), ...(started.place.partNames ? { partNames: started.place.partNames } : {}) }).catch((error: unknown) => {
       this.log(`claude: where the session was started could not be kept — ${error instanceof Error ? error.message : String(error)}`)
-    }
+    })
   }
 
   /** Where the conversation behind a token was started: its run, what this process gave out, or its kept folder. Null for a token this module never gave out. */
@@ -3200,7 +3215,8 @@ export class Runs {
    * What the program says is running, asked now. Not asked of a copy that
    * cannot answer, and that is said as what it is.
    */
-  async running(file: string | null = this.program.find().file): Promise<Running> {
+  async running(asked?: string | null): Promise<Running> {
+    const file = asked === undefined ? (await this.program.find()).file : asked
     if (!file) return { known: false, why: 'failed' }
     if (!(await this.program.supports(file)).lists) return { known: false, why: 'too-old' }
     /* One asking at a time (each is a process): whoever asks while one is under way is given its answer, which
@@ -3345,7 +3361,7 @@ export class Runs {
   }
 
   private async start(projectPath: string, id: string, asked: Extract<Opening, { what: 'session' }>): Promise<Run | Refusal> {
-    const found = this.program.find()
+    const found = await this.program.find()
     if (!found.file) return { code: CLOSED.missing, why: `${this.program.name} is not installed.` }
     /* The look at what a restart cut off goes first: it may be waking this very conversation. */
     await this.recovered(projectPath)
@@ -3424,7 +3440,7 @@ export class Runs {
     if (prepare && !joined && !able.reads) return { code: CLOSED.failed, why: `This ${this.program.name} cannot be held to reading (it has no plan mode or no --disallowedTools), so the conversation that only reads was not run. Update ${this.program.name}.` }
     let lined = false
     if (!joined && !copyOf && !unchecked && able.backgrounds && able.lists) {
-      const woke = await this.launch(found.file, able, projectPath, asked.projectId ?? projectIdAt(projectPath), settled, asked.place, asked.line, prepare, where)
+      const woke = await this.launch(found.file, able, projectPath, asked.projectId ?? (await projectIdAt(projectPath)), settled, asked.place, asked.line, prepare, where)
       if (woke.ok) {
         lined = Boolean(asked.line)
         joined = woke.active
@@ -3453,7 +3469,7 @@ export class Runs {
     const name = (await this.program.supports(found.file)).names ? placeName(projectPath, asked.place) : ''
     /* The conversation's place, on every Kehikot door it is given (see `doorConfig.ts`). A copy
        that cannot take `--mcp-config` — or no host answering — starts exactly as before. */
-    const projectId = asked.projectId ?? projectIdAt(projectPath)
+    const projectId = asked.projectId ?? (await projectIdAt(projectPath))
     let token: string | null = null
     let doors: SessionDoor[] = []
     let config: string | null = null
@@ -3467,7 +3483,7 @@ export class Runs {
       kehikkoSkills = started.kehikkoSkills
       if (got?.length) {
         try {
-          config = writeConfig(got, this.options.configBase)
+          config = await writeConfig(got, this.options.configBase)
           doors = got
         } catch (error) {
           this.log(`claude: the session's doors could not be written — ${error instanceof Error ? error.message : String(error)}`)
@@ -3482,7 +3498,7 @@ export class Runs {
         ? await sessionPlugin(doors, { base: this.options.configBase, fetch: this.options.fetch, log: this.log, token, kehikkoSkills, unguarded: unguardedHook(await this.workQueue.fresh()) })
         : null
     /* Its own status line, which also says its context here (statusline.sh): only beside its plugin, which holds the script and the token. */
-    const status = !joined && plugin && token && able.tells ? this.statusLineFor(projectPath, plugin) : null
+    const status = !joined && plugin && token && able.tells ? await this.statusLineFor(projectPath, plugin) : null
     /* The folders beside the project the person gave this project's sessions (folders.ts): read as the project is, without asking file by file. */
     const folders = joined ? [] : extraFolders(readSettings(projectPath).folders, projectPath)
     /* A new conversation's first prompt (a task's brief). One resumed here is typed into at its prompt instead (`resumeFor`). */
@@ -3806,7 +3822,7 @@ export class Runs {
     let code: number = run.restarting ? CLOSED.moved : run.rested ? CLOSED.rested : CLOSED.ended
     let why = run.restarting ? 'restarting in the new folder' : run.rested ? 'put away while it was quiet' : `the session ended (${exitCode})`
     if (run.what === 'install') {
-      const found = this.program.find()
+      const found = await this.program.find()
       const done = exitCode === 0 && found.file !== null
       code = done ? CLOSED.installed : CLOSED.notInstalled
       const kept = this.installs.get(run)
@@ -4467,11 +4483,11 @@ export class Runs {
       /* Asked once more: the program may have recorded it since. */
       void this.settle(run)
         .catch(() => {})
-        .then(() => {
+        .then(async () => {
+          const file = (await this.program.find()).file
           if (run.ended || run.viewers.size + run.joining.size > 0 || run.touched || run.settled) return
           this.log(`claude: ended ${run.id}, which nobody had typed into and nobody was looking at`)
           /* Started in the background a moment ago and never a conversation: it goes, then its view. */
-          const file = this.program.find().file
           if (run.owned && run.joined?.handle && file && this.program.remove) {
             void this.program.remove(file, run.joined.handle).catch(() => false).finally(() => kill(run.pty))
           } else kill(run.pty)
@@ -4562,7 +4578,7 @@ export class Runs {
       this.attach(running, viewer, asked.cols, asked.rows, 'install')
       return running
     }
-    const found = this.program.find()
+    const found = await this.program.find()
     if (found.file && (await this.program.supports(found.file)).ok) {
       return { code: CLOSED.installed, why: `installed at ${found.file}` }
     }
@@ -4710,7 +4726,7 @@ export class Runs {
 
   /** Stop a background conversation this module runs (`claude stop`): its conversation is kept. */
   private async stopOwned(run: Run): Promise<void> {
-    const file = this.program.find().file
+    const file = (await this.program.find()).file
     const handle = run.joined?.handle
     if (!file || !handle || !this.program.stop) return
     const stopped = await this.program.stop(file, handle).catch(() => false)
@@ -5135,7 +5151,8 @@ function hold(ws: Connection, runs: Runs, log: (line: string) => void): Held {
         return
       }
       admitted = true
-      void (said.what === 'install' ? runs.install(said, viewer) : runs.open(said, viewer))
+      /* Named for the stall log while it opens (stall.ts): a launch is the heaviest thing this module does. */
+      void during(said.what === 'install' ? 'socket: install' : 'socket: open a session', () => (said.what === 'install' ? runs.install(said, viewer) : runs.open(said, viewer)))
         .then((opened) => {
           if ('code' in opened) return shut(opened.code, opened.why)
           /* The socket ended while the run was starting. The run is not ended

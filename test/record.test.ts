@@ -7,7 +7,7 @@ import { moduleFile } from 'kehikot-module-protocol'
 
 import { ID } from '../manifest.ts'
 import { placeKey } from '../place.ts'
-import { IGNORE, attach, detach, follow, markSession, note, readPlaces, rekey, sessionsAt, flushRecord } from '../record.ts'
+import { IGNORE, attach, detach, follow, markSession, note, readPlaces, rekey, rereadRecord, sessionsAt, flushRecord } from '../record.ts'
 
 const made: string[] = []
 const project = () => {
@@ -31,17 +31,17 @@ const places = (dir: string) => {
 }
 
 describe('the record of which session belongs where', () => {
-  test('is kept inside the project, under this module’s own folder, and nowhere else', () => {
+  test('is kept inside the project, under this module’s own folder, and nowhere else', async () => {
     const dir = project()
     expect(places(dir)).toEqual({ version: 1, places: {}, sessions: {} })
     attach(dir, METHODS, A)
     const file = moduleFile(dir, ID, 'places')!
     expect(file.endsWith('/.kehikot/claude/places.json')).toBe(true)
-    flushRecord()
+    await flushRecord()
     expect(existsSync(file)).toBe(true)
   })
 
-  test('a place keeps its sessions in the order they were added, and each place its own; picks make no other place', () => {
+  test('a place keeps its sessions in the order they were added, and each place its own; picks make no other place', async () => {
     const dir = project()
     attach(dir, METHODS, A)
     attach(dir, METHODS, B)
@@ -53,10 +53,10 @@ describe('the record of which session belongs where', () => {
     expect(sessionsAt(read, placeKey({ epic: 'thesis', parts: [], kehikko: { id: 3 } }))).toEqual([B])
   })
 
-  test('the file can be read by a person: the key, and beside it the names', () => {
+  test('the file can be read by a person: the key, and beside it the names', async () => {
     const dir = project()
     attach(dir, BOTH, A, { label: 'tighten the methods section', lastActive: Date.parse('2026-10-12T15:40:02.000Z') }, Date.parse('2026-10-12T14:00:00.000Z'))
-    flushRecord()
+    await flushRecord()
     const written = JSON.parse(readFileSync(moduleFile(dir, ID, 'places')!, 'utf8'))
     expect(written).toEqual({
       version: 1,
@@ -75,7 +75,7 @@ describe('the record of which session belongs where', () => {
     })
   })
 
-  test('attaching twice lists a session once; a renamed kehikko is the same place under its new name', () => {
+  test('attaching twice lists a session once; a renamed kehikko is the same place under its new name', async () => {
     const dir = project()
     attach(dir, METHODS, A)
     attach(dir, { ...METHODS, kehikkoName: 'drafting' }, A)
@@ -85,7 +85,7 @@ describe('the record of which session belongs where', () => {
     expect(read.places[placeKey(METHODS)]?.kehikko).toEqual({ id: 3, name: 'drafting' })
   })
 
-  test('disconnecting a session keeps the session, and takes it off every place, not only the one asked from', () => {
+  test('disconnecting a session keeps the session, and takes it off every place, not only the one asked from', async () => {
     const dir = project()
     attach(dir, METHODS, A, { label: 'first' })
     attach(dir, BOTH, A)
@@ -98,7 +98,7 @@ describe('the record of which session belongs where', () => {
     expect(detach(dir, 'not a key', A).ok).toBe(false)
   })
 
-  test('what is known about a session is brought up to date, and an unknown one is not invented', () => {
+  test('what is known about a session is brought up to date, and an unknown one is not invented', async () => {
     const dir = project()
     attach(dir, METHODS, A)
     note(dir, A, { label: 'what it was first asked', lastActive: Date.parse('2026-10-12T16:00:00.000Z') })
@@ -134,47 +134,50 @@ describe('the record of which session belongs where', () => {
     expect(read.sessions[ids[7]!]?.label).toBe('session 7')
   })
 
-  test('with no project nothing is read from a guess and nothing is written', () => {
+  test('with no project nothing is read from a guess and nothing is written', async () => {
     expect(readPlaces(null).ok).toBe(false)
     expect(attach('', METHODS, A).ok).toBe(false)
     expect(attach('relative/path', METHODS, A).ok).toBe(false)
     expect(attach(join(tmpdir(), 'kehikko-claude-no-such-folder'), METHODS, A).ok).toBe(false)
   })
 
-  test('a file that is not JSON is refused rather than written over', () => {
+  test('a file that is not JSON is refused rather than written over', async () => {
     const dir = project()
     attach(dir, METHODS, A)
     const file = moduleFile(dir, ID, 'places')!
-    flushRecord()
+    await flushRecord()
     writeFileSync(file, '{ not json')
+    /* A change from outside is read again (watched; asked here so as not to wait on the watch). */
+    await rereadRecord(dir)
     expect(readPlaces(dir).ok).toBe(false)
     expect(attach(dir, METHODS, B).ok).toBe(false)
-    flushRecord()
+    await flushRecord()
     expect(readFileSync(file, 'utf8')).toBe('{ not json')
   })
 
-  test('what a hand or another release put in the file is left out rather than trusted', () => {
+  test('what a hand or another release put in the file is left out rather than trusted', async () => {
     const dir = project()
     attach(dir, METHODS, A)
     const file = moduleFile(dir, ID, 'places')!
-    flushRecord()
+    await flushRecord()
     const written = JSON.parse(readFileSync(file, 'utf8'))
     written.places.constructor = { sessions: ['x'] }
     written.places['epic=thesis;parts=b+a;kehikko=1'] = { sessions: ['x'] }
     written.places[placeKey(METHODS)].sessions.push(7, A)
     writeFileSync(file, JSON.stringify(written))
+    await rereadRecord(dir)
     const read = places(dir)
     expect(Object.keys(read.places)).toEqual([placeKey(METHODS)])
     expect(read.places[placeKey(METHODS)]?.sessions).toEqual([A])
   })
 
-  test('a .kehikot that is a link out of the project is refused rather than followed', () => {
+  test('a .kehikot that is a link out of the project is refused rather than followed', async () => {
     const dir = project()
     const elsewhere = project()
     symlinkSync(elsewhere, join(dir, '.kehikot'))
     const written = attach(dir, METHODS, A)
     expect(written.ok).toBe(false)
-    flushRecord()
+    await flushRecord()
     expect(existsSync(join(elsewhere, 'claude'))).toBe(false)
     mkdirSync(join(elsewhere, 'claude'), { recursive: true })
     expect(readPlaces(dir).ok).toBe(false)
@@ -212,16 +215,16 @@ describe('a place is its space’s, not its kehikko’s (protocol 2.133.0)', () 
     writeFileSync(file(dir), `${JSON.stringify(written, null, 2)}\n`)
   }
 
-  test('a conversation is filed under the space, with the kehikko it was last on beside it for reading', () => {
+  test('a conversation is filed under the space, with the kehikko it was last on beside it for reading', async () => {
     const dir = project()
     attach(dir, WIDE, A)
-    flushRecord()
+    await flushRecord()
     expect(JSON.parse(raw(dir)).places).toEqual({
       [SPACE]: { epic: 'thesis', parts: ['methods'], kehikko: { key: 'wide', id: 3, name: 'Wide' }, sessions: [A], current: A },
     })
   })
 
-  test('a kehikko swap keeps the space’s conversation: the same entry, its own and its last open', () => {
+  test('a kehikko swap keeps the space’s conversation: the same entry, its own and its last open', async () => {
     const dir = project()
     attach(dir, WIDE, A)
     /* The space swapped its kehikko: the place it is asked for is the same place. */
@@ -233,7 +236,7 @@ describe('a place is its space’s, not its kehikko’s (protocol 2.133.0)', () 
     expect(read.places[SPACE]).toMatchObject({ sessions: [A, B], current: B, kehikko: { key: 'narrow', id: 4, name: 'Narrow' } })
   })
 
-  test('an older file is found lazily: the space’s entry is made from its kehikot’s, the most recent first, and nothing is deleted', () => {
+  test('an older file is found lazily: the space’s entry is made from its kehikot’s, the most recent first, and nothing is deleted', async () => {
     const dir = project()
     old(
       dir,
@@ -244,7 +247,7 @@ describe('a place is its space’s, not its kehikko’s (protocol 2.133.0)', () 
       },
       { [A]: '2026-10-02T00:00:00.000Z', [B]: '2026-10-03T00:00:00.000Z', [C]: '2026-11-01T00:00:00.000Z' },
     )
-    flushRecord()
+    await flushRecord()
     const before = raw(dir)
     const read = places(dir)
     /* Narrow was used last: its conversation is the space's, Wide's are in its list. */
@@ -252,18 +255,18 @@ describe('a place is its space’s, not its kehikko’s (protocol 2.133.0)', () 
     expect(read.places['thesis:kehikot.claude']).toMatchObject({ sessions: [D], current: D, kehikko: { id: 3, name: 'Old' } })
     expect(Object.keys(read.places).sort()).toEqual([SPACE, 'thesis:kehikot.claude'])
     /* Reading wrote nothing. */
-    flushRecord()
+    await flushRecord()
     expect(raw(dir)).toBe(before)
     /* The next write keeps every older entry as it was, beside the space's. */
     attach(dir, NARROW, D)
-    flushRecord()
+    await flushRecord()
     const written = JSON.parse(raw(dir)).places
     expect(written['epic=thesis;parts=methods;kehikko=key:wide']).toEqual(JSON.parse(before).places['epic=thesis;parts=methods;kehikko=key:wide'])
     expect(written['epic=thesis;parts=methods;kehikko=key:narrow']).toEqual(JSON.parse(before).places['epic=thesis;parts=methods;kehikko=key:narrow'])
     expect(written[SPACE].sessions).toEqual([C, A, B, D])
   })
 
-  test('once the space has its own entry, the older ones are not folded in again: one taken off does not come back', () => {
+  test('once the space has its own entry, the older ones are not folded in again: one taken off does not come back', async () => {
     const dir = project()
     old(dir, { 'epic=thesis;parts=methods;kehikko=key:wide': { sessions: [A, B], current: B } })
     detach(dir, SPACE, B)
@@ -272,23 +275,23 @@ describe('a place is its space’s, not its kehikko’s (protocol 2.133.0)', () 
     expect(Object.keys(read.places)).toEqual([SPACE])
   })
 
-  test('a conversation that belonged to an older key belongs to its space’s', () => {
+  test('a conversation that belonged to an older key belongs to its space’s', async () => {
     const dir = project()
     old(dir, { 'epic=thesis;parts=methods;kehikko=key:wide': { sessions: [A] } })
-    flushRecord()
+    await flushRecord()
     const written = JSON.parse(raw(dir))
     written.sessions[A].home = 'epic=thesis;parts=methods;kehikko=key:wide'
     writeFileSync(file(dir), JSON.stringify(written))
     expect(places(dir).sessions[A]?.home).toBe(SPACE)
   })
 
-  test('bringing an older file across to a kehikko’s key has nothing left to do', () => {
+  test('bringing an older file across to a kehikko’s key has nothing left to do', async () => {
     const dir = project()
     old(dir, { 'epic=thesis;parts=-;kehikko=3': { sessions: [A], name: 'writing' } })
-    flushRecord()
+    await flushRecord()
     const before = raw(dir)
     expect(rekey(dir, { key: '4072c9e5', name: 'writing' })).toEqual({ ok: true, value: { moved: 0 } })
-    flushRecord()
+    await flushRecord()
     expect(raw(dir)).toBe(before)
   })
 
@@ -303,38 +306,38 @@ describe('a place is its space’s, not its kehikko’s (protocol 2.133.0)', () 
 })
 
 describe('what is shared with the project’s history', () => {
-  test('the record is not, by default: the first write puts a .gitignore beside it naming it', () => {
+  test('the record is not, by default: the first write puts a .gitignore beside it naming it', async () => {
     const dir = project()
     attach(dir, METHODS, A)
     const ignore = join(dir, '.kehikot', 'claude', '.gitignore')
-    flushRecord()
+    await flushRecord()
     expect(readFileSync(ignore, 'utf8')).toBe(IGNORE)
     const rules = IGNORE.split('\n').filter((line) => line && !line.startsWith('#'))
     expect(rules).toEqual(['places.json', 'places.json.*.tmp'])
   })
 
-  test('one that is already there is the person’s, and is never written over — emptied, the record is shared', () => {
+  test('one that is already there is the person’s, and is never written over — emptied, the record is shared', async () => {
     const dir = project()
     mkdirSync(join(dir, '.kehikot', 'claude'), { recursive: true })
     const ignore = join(dir, '.kehikot', 'claude', '.gitignore')
     writeFileSync(ignore, '# shared on purpose\n')
     attach(dir, METHODS, A)
     attach(dir, METHODS, B)
-    flushRecord()
+    await flushRecord()
     expect(readFileSync(ignore, 'utf8')).toBe('# shared on purpose\n')
   })
 
-  test('reading writes nothing, and a project with nothing recorded gets nothing', () => {
+  test('reading writes nothing, and a project with nothing recorded gets nothing', async () => {
     const dir = project()
     expect(places(dir).places).toEqual({})
-    flushRecord()
+    await flushRecord()
     expect(existsSync(join(dir, '.kehikot'))).toBe(false)
   })
 })
 
 describe('a conversation carried on under another id', () => {
   const C = '33333333-3333-4333-8333-333333333333'
-  test('the new id takes the old one’s place everywhere, as current where it was', () => {
+  test('the new id takes the old one’s place everywhere, as current where it was', async () => {
     const dir = project()
     const ONE = { epic: 'thesis', parts: [], kehikko: { id: 3 }, kehikkoName: 'writing' }
     const TWO = { epic: 'thesis', parts: ['methods'], kehikko: { id: 3 }, kehikkoName: 'writing' }
@@ -351,7 +354,7 @@ describe('a conversation carried on under another id', () => {
     expect(after.value.sessions[C]?.label).toBe('first')
   })
 
-  test('taking the current one off a place leaves it with none', () => {
+  test('taking the current one off a place leaves it with none', async () => {
     const dir = project()
     const ONE = { epic: 'thesis', parts: [], kehikko: { id: 3 }, kehikkoName: 'writing' }
     attach(dir, ONE, A)
@@ -368,7 +371,7 @@ describe('a question that is kept', () => {
     markSession(dir, A, (entry) => ((entry.decision = asked), true))
   }
 
-  test('stays through what else is learnt of the conversation, and is the conversation’s when it is carried on', () => {
+  test('stays through what else is learnt of the conversation, and is the conversation’s when it is carried on', async () => {
     const dir = project()
     ask(dir)
     note(dir, A, { label: 'what it was first asked' })
@@ -378,19 +381,20 @@ describe('a question that is kept', () => {
     expect(places(dir).sessions[A]!.decision).toBeUndefined()
   })
 
-  test('what is not one is left out: no question, no time; choices that could not be offered', () => {
+  test('what is not one is left out: no question, no time; choices that could not be offered', async () => {
     const dir = project()
     const file = moduleFile(dir, ID, 'places')!
-    const read = (decision: unknown) => {
+    const read = async (decision: unknown) => {
       ask(dir)
-      flushRecord()
+      await flushRecord()
       const raw = JSON.parse(readFileSync(file, 'utf8'))
       raw.sessions[A].decision = decision
       writeFileSync(file, JSON.stringify(raw))
+      await rereadRecord(dir)
       return places(dir).sessions[A]!.decision
     }
-    for (const bad of [null, 'x', {}, { text: 'Merge?' }, { at: -1, text: 'Merge?' }, { at: 1.5, text: 'Merge?' }, { at: 1, text: ' ' }, { at: 1, text: 7 }]) expect([bad, read(bad)]).toEqual([bad, undefined])
-    expect(read({ at: 1, text: 'x'.repeat(2000), choices: 'yes' })).toEqual({ at: 1, text: 'x'.repeat(1000), choices: [] })
-    expect(read({ at: 1, text: 'Merge?', choices: ['yes'] })).toEqual({ at: 1, text: 'Merge?', choices: ['yes'] })
+    for (const bad of [null, 'x', {}, { text: 'Merge?' }, { at: -1, text: 'Merge?' }, { at: 1.5, text: 'Merge?' }, { at: 1, text: ' ' }, { at: 1, text: 7 }]) expect([bad, await read(bad)]).toEqual([bad, undefined])
+    expect(await read({ at: 1, text: 'x'.repeat(2000), choices: 'yes' })).toEqual({ at: 1, text: 'x'.repeat(1000), choices: [] })
+    expect(await read({ at: 1, text: 'Merge?', choices: ['yes'] })).toEqual({ at: 1, text: 'Merge?', choices: ['yes'] })
   })
 })

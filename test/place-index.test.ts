@@ -23,7 +23,7 @@ const placeOf = (n: number) => ({ epic: 'big', parts: [`c${n}`], kehikko: { key:
 for (let n = 1; n <= N; n++) attach(project, placeOf(n), id(n), { label: `work ${n}` })
 /* One conversation listed in two places of the same space: it is "near" the place it is not shown at. */
 attach(project, placeOf(2), id(1))
-flushRecord()
+await flushRecord()
 
 /** The record as read, with every enumeration of its places counted. */
 function counted(): { places: Places; enumerations: () => number } {

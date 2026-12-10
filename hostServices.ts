@@ -194,7 +194,7 @@ const clip = (text: string, most: number) => (text.length > most ? `${text.slice
 
 /** What Claude Code says is running, by session; empty when it cannot be asked. */
 async function runningIds(program: Program): Promise<Set<string>> {
-  const file = program.find().file
+  const file = (await program.find()).file
   if (!file || !(await program.supports(file)).lists) return new Set()
   const running = await program.active(file)
   return new Set(running.known ? running.active.map((one) => one.session) : [])
@@ -300,7 +300,7 @@ export async function bringConversation(asked: ConversationsBringParams, needs: 
 export async function startTask(asked: AgentTaskStartParams, needs: Pick<HostNeeds, 'start' | 'program' | 'report'>): Promise<AgentTaskStartResult> {
   const root = projectRoot(asked.project)
   if (!root.ok) return { outcome: 'declined', session: null, why: clip(root.error, LIMITS.REASON), pending: false }
-  if (!needs.program.find().file) return { outcome: 'declined', session: null, why: `${needs.program.name} is not installed on this computer.`, pending: false }
+  if (!(await needs.program.find()).file) return { outcome: 'declined', session: null, why: `${needs.program.name} is not installed on this computer.`, pending: false }
   /* Protocol 2.117.0: in the folder it was sent (the space's worktree), or declined in the check's words; never run elsewhere instead. */
   const where = startFolder(root.value, asked.folder, checkFolder(root.value))
   if (!where.ok) return { outcome: 'declined', session: null, why: clip(where.why, LIMITS.REASON), pending: false }

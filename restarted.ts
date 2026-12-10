@@ -3,6 +3,8 @@ import { dirname } from 'node:path'
 
 import { placedGuardsSchema, type PlacedGuard } from 'kehikot-module-protocol'
 
+import { keepLater, readKept } from './keptTexts.ts'
+
 /**
  * A session that outlived a restart of Kehikot (or of this module) and the tools it lost.
  *
@@ -29,21 +31,11 @@ export const BOOT = `${process.pid}-${Date.now()}`
  * process, or by a release before the marker. Never throws.
  */
 export function restartedSince(file: string, boot = BOOT): boolean {
-  let before: string | null = null
-  try {
-    before = readFileSync(file, 'utf8').trim() || null
-  } catch {
-    /* Never marked. */
-  }
+  /* From memory once read, and marked without holding the thread (keptTexts.ts): asked at every prompt. Not
+     written: told again at the next prompt of a later process, which is better than never. */
+  const before = readKept(file)?.trim() || null
   if (before === boot) return false
-  try {
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-    const temporary = `${file}.${process.pid}.tmp`
-    writeFileSync(temporary, boot, { mode: 0o600 })
-    renameSync(temporary, file)
-  } catch {
-    /* Not marked: told again at the next prompt, which is better than never. */
-  }
+  keepLater(file, boot)
   return before !== null
 }
 
