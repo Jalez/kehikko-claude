@@ -1916,7 +1916,7 @@ describe('the activity list a page passes to the host', () => {
       expect(keptOf(dir)).toBeUndefined()
     })
 
-    test('a question older than a day: its conversation is resumed for the person’s answer to it, and for nobody else', async () => {
+    test('a question older than a day: its conversation is resumed for an answer to it alone — the person’s or another conversation’s (#694) — never a notice', async () => {
       const { dir, w, run, hear } = await going()
       w.runs.tellFinished(run.token!, 'needs-decision', 'Which remote?')
       hear('Stop')
@@ -1929,7 +1929,7 @@ describe('the activity list a page passes to the host', () => {
       w.later(Date.now() + 25 * 60 * 60_000 - 1_000_000)
       expect(w.runs.deliverySessions().map((one) => one.key)).toEqual([B])
       const you = { module: 'kehikot.claude', session: B, place: { epic: null, parts: [], kehikko: null } }
-      const message = (id: number, person: boolean, to: Record<string, unknown>) => ({ id, at: '2026-10-31T14:00:00.000Z', from: { module: 'kehikot.other', name: 'Other', session: person ? null : 's', place: { epic: null, parts: [], kehikko: null }, person }, to, thread: null, body: 'origin' })
+      const message = (id: number, person: boolean, to: Record<string, unknown>, session: string | null = person ? null : 's') => ({ id, at: '2026-10-31T14:00:00.000Z', from: { module: 'kehikot.other', name: 'Other', session, place: { epic: null, parts: [], kehikko: null }, person }, to, thread: null, body: 'origin' })
       const waking = async (messages: unknown[]) => {
         const resumed: string[] = []
         w.runs.resumeFor = async (key) => (resumed.push(key), true)
@@ -1938,9 +1938,13 @@ describe('the activity list a page passes to the host', () => {
         return resumed
       }
       const session = { session: { module: 'kehikot.claude', session: B } }
-      expect(await waking([message(1, false, session)])).toEqual([])
+      /* A module's notice to it, and anything to everyone, wake nothing. */
+      expect(await waking([message(1, false, session, null)])).toEqual([])
+      expect(await waking([message(1, false, { project: true })])).toEqual([])
       expect(await waking([message(1, true, { project: true })])).toEqual([])
       expect(await waking([message(1, true, session)])).toEqual([B])
+      /* Another conversation's answer to it alone wakes it too (once per question: `decisionWake.ts`). */
+      expect(await waking([message(2, false, session)])).toEqual([B])
     })
 
     test('a decision is withdrawn when the person sends, not at a key, a paste, a new line or an Enter that sends nothing', async () => {
