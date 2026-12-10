@@ -29,9 +29,9 @@ import { PERSON_FRAME, cutOffs, cutOffWords, lastPrompt, lastPromptSaid, midTurn
 import { betweenTools } from 'kehikot-agent-kit/serve/between-tools'
 import type { TurnRecorder } from 'kehikot-agent-kit/record/turns'
 import type { AgentTaskStopResult, TaskStep } from 'kehikot-module-protocol'
-import { modelFlags } from './settings.ts'
+import { SPACE_RUN_YOURS, modelFlags } from './settings.ts'
 import { PROGRAM, headOf, home, recordFile, tailOf, type Active, type ActiveStatus, type Able, type Program, type Recorded, type Running, type State } from './program.ts'
-import { PLACE_TOKEN, assign, attach, born, currentAt, listedAt, readsOnly, byToken, follow, homeOf,isDetached, placeAt, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedFolder, recordedIds, sighted, stayDetached, passToken, tokenFor, type KeptDecision, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
+import { PLACE_TOKEN, assign, attach, born, currentAt, listedAt, readsOnly, startedForSpace, byToken, follow, homeOf,isDetached, placeAt, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedFolder, recordedIds, sighted, stayDetached, passToken, tokenFor, type KeptDecision, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
 import { decisionReply, endReply, type AnswerWay, type Standing } from 'kehikot-agent-kit/serve/told'
 import { readKeptGuards, writeKeptGuards } from './restarted.ts'
 import { repair as repairHook } from './hook.ts'
@@ -496,6 +496,11 @@ export type Opening =
       line?: string
       /** Protocol 2.126.0: a new conversation that only reads (a task's `prepare`). One recorded so is held to reading whatever this says (`readsOnly`). */
       prepare?: true
+      /**
+       * A new conversation Kehikot starts for a space (`startTask`): run in the person's mode for those (`spaceRunMode`,
+       * `Program.permits`). One recorded so (`startedForSpace`) is run in it at every resume too. Never from a page.
+       */
+      task?: true
       /**
        * Protocol 2.117.0: the folder a new conversation runs in (a task's `folder`, the space's worktree), checked by
        * `startFolder`. Never from a page. A conversation recorded with one is resumed there whatever this says.
@@ -1018,7 +1023,7 @@ const clip = (text: string, most: number): string => (text.length <= most ? text
  * the protocol refuses a long one; a place with more than 16 parts leaves them out and
  * keeps the epic and the kehikko.
  */
-export function activityRows(runs: Iterable<Run>, project: string | null = null, unviewed: Iterable<Unviewed> = [], more: Iterable<ActivityRow> = [], titles: ReadonlyMap<string, string> = new Map(), branches: ReadonlyMap<string, string> = new Map()): ActivityRow[] {
+export function activityRows(runs: Iterable<Run>, project: string | null = null, unviewed: Iterable<Unviewed> = [], more: Iterable<ActivityRow> = [], titles: ReadonlyMap<string, string> = new Map(), branches: ReadonlyMap<string, string> = new Map(), asking: ReadonlyMap<string, Waiting> = new Map()): ActivityRow[] {
   const rows: ActivityRow[] = []
   for (const run of runs) {
     if (run.what !== 'session' || run.ended) continue
@@ -1086,9 +1091,11 @@ export function activityRows(runs: Iterable<Run>, project: string | null = null,
     /* A question the person has already seen, or a conversation with no turn yet, is no Inbox line. */
     if (run.state === 'needs-you' && !needsYou(run)) continue
     const state = end ? end.state : ACTIVITY_STATE[run.state]
-    /* What it waits for, in the program's words (the kit's `needsYouDetail`): the permission's tool and command, or its question, or that it can't tell. */
-    const detail = end ? end.detail : run.state === 'needs-you' ? needsYouDetail(run.waiting, placed) : 'working'
-    const waits = !end && run.state === 'needs-you' ? needsYouQuestion(run.waiting, to) : null
+    /* What it waits for, in the program's words (the kit's `needsYouDetail`): the permission's tool and command, or its question, or that it can't tell.
+       Heard from its own report, else from its plugin's hook (`asking`), which a background session's view has. */
+    const waiting = run.waiting ?? asking.get(run.settled ?? run.id) ?? null
+    const detail = end ? end.detail : run.state === 'needs-you' ? needsYouDetail(waiting, placed) : 'working'
+    const waits = !end && run.state === 'needs-you' ? needsYouQuestion(waiting, to) : null
     rows.push({
       id: run.settled ?? run.id,
       state,
@@ -1122,6 +1129,9 @@ export function activityRows(runs: Iterable<Run>, project: string | null = null,
     said.add(one.session)
     const placed = activityPlace(one.at)
     const place: NonNullable<ActivityRow['place']> = placed ?? {}
+    /* What it waits for, as its plugin's hook said it (`asking`); without one, that it can't tell. */
+    const waiting = one.state === 'needs-you' ? (asking.get(one.session) ?? null) : null
+    const waits = waiting ? needsYouQuestion(waiting, { module: ID, session: one.session }) : null
     rows.push({
       id: one.session,
       state: ACTIVITY_STATE[one.state],
@@ -1129,8 +1139,9 @@ export function activityRows(runs: Iterable<Run>, project: string | null = null,
       ...(Object.keys(place).length > 0 ? { place } : {}),
       ...(one.state === 'needs-you' ? { group: WAITING } : {}),
       since: one.since,
-      /* A background session nobody views: its program says no more than that it waits (`needsYouDetail` says it can't tell what). */
-      detail: clip(one.state === 'needs-you' ? needsYouDetail(null, placed) : one.state === 'finished' ? 'turn ended' : 'working', ACTIVITY_DETAIL),
+      /* A background session nobody views: its program says only that it waits; its plugin's hook may say for what. */
+      detail: clip(one.state === 'needs-you' ? needsYouDetail(waiting, placed) : one.state === 'finished' ? 'turn ended' : 'working', ACTIVITY_DETAIL),
+      ...(waits ? { question: waits } : {}),
       project: one.projectPath,
     })
   }
@@ -1865,6 +1876,7 @@ export class Runs {
     line?: string,
     prepare = false,
     where: { cwd: string; env: Readonly<Record<string, string>> } = { cwd: projectPath, env: {} },
+    permits: readonly string[] = [],
   ): Promise<{ ok: true; active: Active; session: string; kept: string; token: string; doors: SessionDoor[]; folders: string[] } | { ok: false; why: string; unsure?: true }> {
     const program = this.program
     if (!program.background || !program.backgroundArgs) return { ok: false, why: `this ${program.name} cannot run a session in the background` }
@@ -1878,8 +1890,9 @@ export class Runs {
     const kept = keptDirOf(token, this.options.configBase, this.host())
     const legacy = legacyKeptDirOf(token, this.options.configBase)
     /* Woken with no flag only when its saved options name the folder written now; otherwise it is given this one, and carried on as a copy. */
-    /* One that only reads (protocol 2.126.0) is never woken with no flag: it is given its read-only flags every time. */
-    const saved = !prepare && Boolean(entry?.background) && sameFolders(entry?.folders ?? [], folders) && (legacy === null || legacy === kept)
+    /* One that only reads (protocol 2.126.0) is never woken with no flag: it is given its read-only flags every time.
+       Nor is one started for a space while the person's mode for those is passed (`permits`): it is given that mode every time. */
+    const saved = !prepare && permits.length === 0 && Boolean(entry?.background) && sameFolders(entry?.folders ?? [], folders) && (legacy === null || legacy === kept)
     this.moved.delete(token)
     this.issue(token, { projectPath, projectId, place }, kept)
     let doors: SessionDoor[] = []
@@ -1908,6 +1921,7 @@ export class Runs {
     const args = [
       ...program.backgroundArgs(settled, name || undefined, saved, line),
       ...(prepare && program.readOnly ? program.readOnly() : []),
+      ...permits,
       /* Saved options are the session's own: a flag here would carry it on as a copy. Last: `--mcp-config` takes every word after it. */
       ...(saved ? [] : [...(status && program.settingsArgs ? program.settingsArgs(status) : []), ...folderFlags(folders), ...modelFlags(readSettings(projectPath).model), ...(plugin ? ['--plugin-dir', plugin] : []), ...(config ? ['--mcp-config', config] : [])]),
     ]
@@ -2544,6 +2558,7 @@ export class Runs {
       rows: 40,
       line,
       ...(prepare ? { prepare: true as const } : {}),
+      task: true,
       ...(folder ? { folder } : {}),
     })
     if ('code' in run) {
@@ -2557,7 +2572,7 @@ export class Runs {
     while (this.taskHandles.size > 256) this.taskHandles.delete(this.taskHandles.keys().next().value!)
     if (this.tasks.size > 256) this.tasks.delete(this.tasks.keys().next().value!)
     /* Filed under its place at once, with its title, before its program has recorded it. */
-    const written = born(project, place, session, run.token, { label: title, ...(step ? { step } : {}), ...(prepare ? { prepare: true } : {}), folder: run.folder ?? null })
+    const written = born(project, place, session, run.token, { label: title, ...(step ? { step } : {}), ...(prepare ? { prepare: true } : {}), task: true, folder: run.folder ?? null })
     if (!written.ok) this.log(`claude: ${written.error}`)
     this.changed()
     this.log(`claude: a task started ${session} in ${project} with its brief as its first prompt`)
@@ -2606,6 +2621,22 @@ export class Runs {
     if (run && run.what === 'session' && !run.ended) return { projectPath: run.projectPath, place: run.at ?? run.place ?? this.tasks.get(session)?.place ?? NOWHERE }
     return this.tasks.get(session) ?? null
   }
+
+  /**
+   * The flags a conversation started for a space is run with: the person's "Permission mode for runs that spaces start"
+   * (`spaceRunMode`), when this copy lists that mode. One it does not list is said in the log, and the run gets the
+   * person's own default rather than not running.
+   */
+  private spaceRunFlags(projectPath: string, able: Able): string[] {
+    const mode = readSettings(projectPath).spaceRunMode
+    if (mode === SPACE_RUN_YOURS || !this.program.permits) return []
+    const flags = this.program.permits(mode, able)
+    if (!flags.length) this.log(`claude: this ${this.program.name} does not list the permission mode "${mode}", so a run for a space starts in your own default mode`)
+    return flags
+  }
+
+  /** What each session's open permission question asks, by session, as its own plugin said it (`context`); at most 256. */
+  private readonly permissionAsks = new Map<string, Waiting>()
 
   /** The tasks started here (`startTask`), by session: where each was started. */
   private readonly tasks = new Map<string, { projectPath: string; place: NamedPlace; step?: TaskStep }>()
@@ -3037,7 +3068,19 @@ export class Runs {
    * place and the modules on its kehikko at a start, what changed at a prompt — and the
    * conversation filed under the place it was started at when it belongs nowhere yet.
    */
-  async context(event: string, session: string, token: string | null): Promise<HookAnswer | null> {
+  async context(event: string, session: string, token: string | null, payload?: unknown): Promise<HookAnswer | null> {
+    /* What a session's permission question asks (`PermissionRequest`, from its own plugin, so a background run says it
+       too): kept by session until its next hook says it went on, for its Inbox line (`activityRows`). Nothing is answered. */
+    if (this.program.isId(session) && token && PLACE_TOKEN.test(token) && this.startedOf(token)) {
+      if (event === 'PermissionRequest') {
+        this.permissionAsks.delete(session)
+        this.permissionAsks.set(session, waitingOf(payload) ?? {})
+        while (this.permissionAsks.size > 256) this.permissionAsks.delete(this.permissionAsks.keys().next().value!)
+        this.changed()
+        return null
+      }
+      if (this.permissionAsks.delete(session)) this.changed()
+    }
     /* A run here whose process starts another conversation (`/clear`, `/resume` in it) follows it now,
        before the conversation is filed and pages are told: from the hook of its own plugin. */
     const run = token && PLACE_TOKEN.test(token) ? [...this.runs.values()].find((one) => one.what === 'session' && !one.ended && one.token === token) : undefined
@@ -3495,9 +3538,12 @@ export class Runs {
     /* Protocol 2.126.0: a conversation that only reads is held to it on every start and resume, or not run at all. */
     const prepare = asked.prepare === true || readsOnly(projectPath, settled)
     if (prepare && !joined && !able.reads) return { code: CLOSED.failed, why: `This ${this.program.name} cannot be held to reading (it has no plan mode or no --disallowedTools), so the conversation that only reads was not run. Update ${this.program.name}.` }
+    /* A conversation Kehikot started for a space runs in the person's mode for those, at every start and resume; never
+       one the person opened, and never one that only reads (`readOnly` wins). */
+    const permits = !joined && !prepare && (asked.task === true || startedForSpace(projectPath, settled)) ? this.spaceRunFlags(projectPath, able) : []
     let lined = false
     if (!joined && !copyOf && !unchecked && able.backgrounds && able.lists) {
-      const woke = await this.launch(found.file, able, projectPath, asked.projectId ?? (await projectIdAt(projectPath)), settled, asked.place, asked.line, prepare, where)
+      const woke = await this.launch(found.file, able, projectPath, asked.projectId ?? (await projectIdAt(projectPath)), settled, asked.place, asked.line, prepare, where, permits)
       if (woke.ok) {
         lined = Boolean(asked.line)
         joined = woke.active
@@ -3567,6 +3613,7 @@ export class Runs {
           ...(settled ? this.program.resume(settled, name || undefined) : this.program.fresh(id, name || undefined, line)),
           /* Protocol 2.126.0: held to reading, before the flags that take every word after them. */
           ...(prepare && this.program.readOnly ? this.program.readOnly() : []),
+          ...permits,
           ...(tells ? this.program.reports(tellLine, status ?? {}) : status && this.program.settingsArgs ? this.program.settingsArgs(status) : []),
           ...folderFlags(folders),
           /* The project's model setting (the kit's settings shape): none for the person's own default. */
@@ -4404,7 +4451,7 @@ export class Runs {
   activity(project: string | null = null): ActivityRow[] {
     /* The sessions, and nothing about conversations that belong to no kehikko: that is said on the
        page of the kehikko that has none, not in the Inbox. A host closes an item absent from the list. */
-    return activityRows(this.runs.values(), project, this.unviewed.values(), [...this.extras.values()].flat().concat([...this.toldAdopted.values()]), this.ownTitles, this.branches)
+    return activityRows(this.runs.values(), project, this.unviewed.values(), [...this.extras.values()].flat().concat([...this.toldAdopted.values()]), this.ownTitles, this.branches, this.permissionAsks)
       .filter((row) => !this.outlived(row))
       .slice(0, ACTIVITY_ITEMS)
   }

@@ -752,9 +752,9 @@ describe('an Inbox line about a conversation ends once the person is in it', () 
 describe('the setting "Resume conversations cut off by a restart"', () => {
   test('on unless a person turned it off, and drawn as a toggle no agent can press', () => {
     const dir = project()
-    expect(readSettings(dir)).toEqual({ resumeCutOff: true, model: '', statusLine: true, folders: [], wakeOnMessages: true, actOnMessages: true, remindTurnEnd: true })
+    expect(readSettings(dir)).toEqual({ resumeCutOff: true, model: '', statusLine: true, folders: [], wakeOnMessages: true, actOnMessages: true, remindTurnEnd: true, spaceRunMode: 'auto' })
     writeSettings(dir, { resumeCutOff: false })
-    expect(readSettings(dir)).toEqual({ resumeCutOff: false, model: '', statusLine: true, folders: [], wakeOnMessages: true, actOnMessages: true, remindTurnEnd: true })
+    expect(readSettings(dir)).toEqual({ resumeCutOff: false, model: '', statusLine: true, folders: [], wakeOnMessages: true, actOnMessages: true, remindTurnEnd: true, spaceRunMode: 'auto' })
     expect(resumeToggle(false)).toEqual([{ kind: 'toggle', id: 'resume-cut-off', label: 'Resume conversations cut off by a restart', icon: 'refresh', checked: false }])
     expect(resumeToggle(true)[0]).not.toHaveProperty('agents')
     expect(resumeToggle(null)).toEqual([])
@@ -764,7 +764,7 @@ describe('the setting "Resume conversations cut off by a restart"', () => {
     const dir = project()
     expect(readSettings(dir).statusLine).toBe(true)
     writeSettings(dir, { statusLine: false })
-    expect(readSettings(dir)).toEqual({ resumeCutOff: true, model: '', statusLine: false, folders: [], wakeOnMessages: true, actOnMessages: true, remindTurnEnd: true })
+    expect(readSettings(dir)).toEqual({ resumeCutOff: true, model: '', statusLine: false, folders: [], wakeOnMessages: true, actOnMessages: true, remindTurnEnd: true, spaceRunMode: 'auto' })
     expect(statusLineToggle(false)).toEqual([{ kind: 'toggle', id: 'status-line', label: 'Status line in sessions', checked: false }])
     expect(statusLineToggle(true)[0]).not.toHaveProperty('agents')
     expect(statusLineToggle(null)).toEqual([])
@@ -848,7 +848,7 @@ describe('with every skill already installed in the person’s own config', () =
   const pluginOf = (args: string[]) => (args.includes('--plugin-dir') ? args[args.indexOf('--plugin-dir') + 1]! : null)
   const hooked = (plugin: string | null) => {
     expect(plugin).not.toBeNull()
-    expect(Object.keys(JSON.parse(readFileSync(join(plugin!, 'hooks', 'hooks.json'), 'utf8')).hooks)).toEqual(['SessionStart', 'UserPromptSubmit', 'SubagentStart', 'PostToolUse', 'PreToolUse'])
+    expect(Object.keys(JSON.parse(readFileSync(join(plugin!, 'hooks', 'hooks.json'), 'utf8')).hooks)).toEqual(['SessionStart', 'UserPromptSubmit', 'SubagentStart', 'PostToolUse', 'PreToolUse', 'PermissionRequest'])
     expect(existsSync(join(plugin!, 'context.sh'))).toBe(true)
     return readFileSync(join(plugin!, 'kehikot', 'token'), 'utf8')
   }
