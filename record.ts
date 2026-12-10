@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join } from 'node:path'
+import { mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { mkdir, realpath, stat, writeFile } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 
 import { KEHIKOT_DIR, kehikotDir, messageChoicesSchema, moduleDir, moduleFile, taskStepSchema, within } from 'kehikot-module-protocol'
 
@@ -8,12 +9,12 @@ import { foldersOf, refusedFolders } from './folders.ts'
 import { ID } from './manifest.ts'
 import type { SpaceStep } from './spaces.ts'
 import { foldPlaces, writtenPlaces } from 'kehikot-agent-kit/record/places'
-import { HeldWrites, writeWhenChanged, type TextFiles } from 'kehikot-agent-kit/record/quiet'
-import { RecordReads, currentAt, listedAt } from 'kehikot-agent-kit/record/reads'
+import { currentAt, frozen, listedAt } from 'kehikot-agent-kit/record/reads'
 import { folderOf } from 'kehikot-agent-kit/serve/folder'
 import { restartOf } from 'kehikot-agent-kit/record/restart'
 import { AGENT_DEFAULTS, agentSettingsOf, type AgentSettings } from 'kehikot-agent-kit/serve/settings'
 
+import { KeptFiles } from './keptFiles.ts'
 import { SETTINGS as FIELDS } from './settings.ts'
 import { isKehikkoKey, placeKey, readPlaceKey, sortedParts, spaceKeyOf, type Place } from './place.ts'
 
@@ -106,13 +107,17 @@ export const PLACE_TOKEN = /^[A-Za-z0-9_-]{22,64}$/
  *
  * ## One writer at a time, with nothing awaited in the middle
  *
- * Every change is read-modify-write, and every one of them is synchronous
- * from the read to the rename. That is the whole of the locking: this server
- * is one process on one thread, so two writes cannot interleave unless one of
- * them yields between reading the file and writing it back — and a write that
- * did would put back a copy missing whatever the other had added. So nothing
- * here is `async`, and the test that fires many writes at once is the one to
- * keep green if that ever changes.
+ * The record is held in memory, and that is what is true (`keptFiles.ts`): read
+ * from the file once, and again only when something outside this module
+ * changes the file. Every change is read-modify-write of the record in memory,
+ * synchronous from the read to the change. That is the whole of the locking:
+ * this server is one process on one thread, so two changes cannot interleave
+ * unless one of them yields between reading and changing — and one that did
+ * would put back a copy missing whatever the other had added. So nothing that
+ * changes it is `async`, and the test that fires many writes at once is the
+ * one to keep green if that ever changes. The FILE is written after, off the
+ * way to any answer: once per burst of changes, a temporary file renamed over
+ * it, one write at a time.
  *
  * There is no default project. With no `projectPath` every read is empty and
  * every write refused: a guessed folder is one where work is written and
@@ -314,18 +319,24 @@ const empty = (): Places => ({ version: 1, places: {}, sessions: {} })
 /**
  * Everything recorded for one project. Empty when nothing has been yet.
  *
- * Read once per event, and parsed once per version of the file. A listing asks it for every conversation the
- * project has (`recordedFolder`, through the kit's `inFolders`), and a project with hundreds of spaces holds
- * hundreds of conversations: reading, parsing and checking the whole file each time held this process's one
- * thread for most of a second per listing, and the terminals' keystrokes waited behind it. What is answered is
- * the same frozen value until the file changes: nothing may change it (`change` edits a copy of its own). The
- * reading once per event and parsing once per version is the agent kit's (`record/reads`, `reads` below).
+ * From memory (`kept` below): the file is read once, and again only when it changes outside this module. A
+ * listing asks it for every conversation the project has (`recordedFolder`, through the kit's `inFolders`), and
+ * every hook report and launch asks it too: reading and parsing the file on those paths held this process's one
+ * thread, for seconds on a work computer whose antivirus scans every file opened. What is answered is the same
+ * frozen value until the record changes: nothing may change it (`change` edits a copy of its own).
  */
 export function readPlaces(projectPath: string | null | undefined): Result<Places> {
-  return reads.event(typeof projectPath === 'string' ? projectPath : '', () => {
-    const file = fileFor(projectPath, false)
-    return file.ok ? load(file.value) : file
-  })
+  const at = located(projectPath, FILE)
+  return at.ok ? kept.readSync(at.value) : at
+}
+
+/**
+ * The record of a project read from disk, asynchronously, if this process has not read it yet: what a caller that
+ * can wait asks first, so that the synchronous reads after it are answered from memory.
+ */
+export async function primePlaces(projectPath: string | null | undefined): Promise<void> {
+  const at = await locatedLater(projectPath, FILE)
+  if (at.ok) await kept.read(at.value)
 }
 
 /** The sessions recorded for one place, in the order they were added. */
@@ -772,16 +783,6 @@ export function markSessions(projectPath: string | null | undefined, edits: Read
 
 const SETTINGS = 'settings'
 
-/** How this module's files in the project are read and written: to a temporary file and renamed, so a crash never leaves half a file. */
-const FILES: TextFiles = {
-  read: (file) => (existsSync(file) ? readFileSync(file, 'utf8') : null),
-  write: (file, text) => {
-    const temporary = `${file}.${process.pid}.tmp`
-    writeFileSync(temporary, text)
-    renameSync(temporary, file)
-  },
-}
-
 const DEFAULTS: Settings = { resumeCutOff: AGENT_DEFAULTS.resumeCutOff, model: AGENT_DEFAULTS.model, statusLine: true, folders: [], wakeOnMessages: AGENT_DEFAULTS.wakeOnMessages, actOnMessages: AGENT_DEFAULTS.actOnMessages, remindTurnEnd: AGENT_DEFAULTS.remindTurnEnd }
 
 /** Settings as written: each declared key the default where it is not what it could be; the folders each one that could be one (`foldersOf`). */
@@ -791,76 +792,124 @@ function settingsOf(raw: unknown): Settings {
 
 /** A project's settings for this module, the defaults where the file says nothing. */
 export function readSettings(projectPath: string | null | undefined): Settings {
-  const file = fileFor(projectPath, false, SETTINGS)
-  if (!file.ok || !existsSync(file.value)) return { ...DEFAULTS, folders: [] }
-  try {
-    return settingsOf(JSON.parse(readFileSync(file.value, 'utf8')))
-  } catch {
-    return { ...DEFAULTS, folders: [] }
-  }
+  const said = settingsSaid(projectPath)
+  return said === null ? { ...DEFAULTS, folders: [] } : settingsOf(said)
 }
 
 /** Why each folder on the project's list that is refused is refused (folders.ts): what a session started now is told it was not given. */
 export function readRefusedFolders(projectPath: string | null | undefined): string[] {
-  const file = fileFor(projectPath, false, SETTINGS)
-  if (!file.ok || !existsSync(file.value)) return []
-  try {
-    const said = JSON.parse(readFileSync(file.value, 'utf8')) as { folders?: unknown } | null
-    return refusedFolders(said?.folders)
-  } catch {
-    return []
-  }
+  const said = settingsSaid(projectPath) as { folders?: unknown } | null
+  return said === null ? [] : refusedFolders(said?.folders)
 }
 
-/** Write a project's settings, whole: a key not given is kept as the file says it. A person's press in the page is the only caller. */
+/** What the settings file says, as it says it, from memory (`settingsKept`); null for no file, or one that does not read. */
+function settingsSaid(projectPath: string | null | undefined): unknown {
+  const at = located(projectPath, SETTINGS)
+  if (!at.ok) return null
+  const read = settingsKept.readSync(at.value)
+  return read.ok ? read.value : null
+}
+
+/**
+ * Write a project's settings, whole: a key not given is kept as the file says it. A person's press in the page is
+ * the only caller; true at once, and on disk once `settingsWritten` settles, which the press's answer waits for.
+ */
 export function writeSettings(projectPath: string | null | undefined, settings: Partial<Settings>): Result<Settings> {
-  const file = fileFor(projectPath, true, SETTINGS)
-  if (!file.ok) return file
+  const at = located(projectPath, SETTINGS)
+  if (!at.ok) return at
   const whole = settingsOf({ ...readSettings(projectPath), ...settings })
-  /* A press that changes nothing writes nothing. */
-  writeWhenChanged(FILES, file.value, `${JSON.stringify(whole, null, 2)}\n`)
+  /* A press that changes nothing writes nothing (`KeptFiles` compares the bytes). */
+  settingsKept.set(at.value, whole)
   return { ok: true, value: whole }
 }
 
-/** How the record is read and written: as every file here (`FILES`), with the `.gitignore` put beside it first. */
-const RECORD_FILES: TextFiles = {
-  read: (file) => FILES.read(file),
-  write: (file, text) => {
+/** The project's settings on disk as they are held, written now if a write was waiting; the error when they could not be. */
+export async function settingsWritten(projectPath: string | null | undefined): Promise<Result<null>> {
+  const at = await locatedLater(projectPath, SETTINGS)
+  if (!at.ok) return at
+  try {
+    await settingsKept.written(at.value)
+  } catch (error) {
+    return { ok: false, error: said(error) }
+  }
+  return { ok: true, value: null }
+}
+
+const said = (error: unknown) => (error instanceof Error ? error.message : String(error))
+const failed = (file: string, error: unknown) => console.error(`%s: %s could not be written: %s`, ID, file, said(error))
+
+/**
+ * The record, held in memory as what is true and written behind every answer (`keptFiles.ts`): read once, again
+ * only when the file changes outside this module, written once per burst of changes, a temporary file renamed over
+ * it, never two writes at once, and no write of what the file already holds. A work machine's antivirus scans every
+ * file opened or changed. What is still to be written is written when the process exits.
+ */
+const kept = new KeptFiles<Places>({
+  parse: (text) => frozen(tidy(JSON.parse(text))),
+  empty: () => frozen(empty()),
+  text: (value) => `${JSON.stringify(writtenPlaces(value), null, 2)}\n`,
+  unreadable: (file) => `${file} is not readable JSON. Nothing was changed; fix or remove the file.`,
+  prepare: async (file) => {
+    await madeLater(file)
+    await unsharedLater(file)
+  },
+  prepareSync: (file) => {
+    made(file)
     unshared(file)
-    FILES.write(file, text)
+  },
+  failed,
+})
+
+/** The settings, the same way: a person's press changes them, and every launch reads them. */
+const settingsKept = new KeptFiles<unknown>({
+  parse: (text) => frozen(JSON.parse(text) as unknown),
+  empty: () => null,
+  text: (value) => `${JSON.stringify(value, null, 2)}\n`,
+  unreadable: (file) => `${file} is not readable JSON.`,
+  prepare: madeLater,
+  prepareSync: made,
+  failed,
+})
+
+process.on('exit', () => {
+  kept.flushSync()
+  settingsKept.flushSync()
+})
+
+/** Everything changed written now, and every write under way finished: for a test that reads the file itself. */
+export async function flushRecord(): Promise<void> {
+  await Promise.all([kept.flush(), settingsKept.flush()])
+}
+
+/** Read a project's record and settings again from disk: what a change outside this module does, and what a test that edited them by hand asks. */
+export async function rereadRecord(projectPath: string | null | undefined): Promise<void> {
+  const record = located(projectPath, FILE)
+  const settings = located(projectPath, SETTINGS)
+  await Promise.all([record.ok ? kept.reread(record.value) : null, settings.ok ? settingsKept.reread(settings.value) : null])
+}
+
+/** How many record files have been written by this process: what a test holds a burst of changes to. */
+export const recordWrites = {
+  get count(): number {
+    return kept.writes
   },
 }
 
 /**
- * What the record is changed to, written once the event being handled is over, and only when its bytes
- * differ from what the file holds (`kehikot-agent-kit/record/quiet`): a turn that marks a conversation
- * working and says since when it is working is one write, and a change to what the file already says is
- * none. A work machine's antivirus scans every file that changes. Everything read here sees what was
- * changed, held or not; what is held is written before the process exits.
- */
-const held = new HeldWrites(RECORD_FILES, (file, error) => console.error(`%s: %s could not be written: %s`, ID, file, error instanceof Error ? error.message : String(error)))
-process.on('exit', () => held.flush())
-
-/** What is held written now, rather than once the event is over: for a test that reads the file itself. */
-export function flushRecord(): void {
-  held.flush()
-}
-
-/**
- * Read, change, write — with no `await` anywhere between, on purpose (see the
- * essay above). What is written is held until the event is over (`held`).
+ * Read, change — with no `await` anywhere between, on purpose (see the essay above). The change is the record in
+ * memory at once; the file is written after (`kept`).
  */
 function change(projectPath: string | null | undefined, edit: (places: Places) => void | boolean): Result<Places> {
-  const file = fileFor(projectPath, true)
-  if (!file.ok) return file
-  const read = load(file.value, true)
+  const at = located(projectPath, FILE)
+  if (!at.ok) return at
+  const read = kept.readSync(at.value)
   if (!read.ok) return read
+  const mine = structuredClone(read.value) as Places
   /* An edit that answers false found nothing to do, and nothing is written. */
-  if (edit(read.value) === false) return read
-  held.write(file.value, `${JSON.stringify(writtenPlaces(read.value), null, 2)}\n`)
-  /* What this event read before the change is not what the record holds now. */
-  reads.changed()
-  return read
+  if (edit(mine) === false) return { ok: true, value: mine }
+  const value = frozen(mine)
+  kept.set(at.value, value)
+  return { ok: true, value }
 }
 
 /**
@@ -879,39 +928,29 @@ ${FILE}.json
 ${FILE}.json.*.tmp
 `
 
-/** Put the `.gitignore` beside the record if the folder has none. A courtesy: failing to is not a reason to lose a write. */
-function unshared(file: string): void {
-  const ignore = join(dirname(file), '.gitignore')
-  try {
-    /* `wx`: only ever a new file. One that is there — a link included — is somebody's, and is left. */
-    writeFileSync(ignore, IGNORE, { flag: 'wx' })
-  } catch {
-    /* There already, or the folder cannot be written to — in which case the write below says so. */
-  }
+/**
+ * Put the `.gitignore` beside the record if the folder has none. A courtesy: failing to is not a reason to lose a
+ * write. `wx`: only ever a new file. One that is there — a link included — is somebody's, and is left. There
+ * already, or the folder cannot be written to — in which case the write after says so.
+ */
+async function unsharedLater(file: string): Promise<void> {
+  await writeFile(join(dirname(file), '.gitignore'), IGNORE, { flag: 'wx' }).catch(() => {})
 }
 
-/** The record read once per event and parsed once per version, shared frozen (the agent kit's `record/reads`). */
-const reads = new RecordReads<Places>((text) => tidy(JSON.parse(text)))
+/** `unsharedLater`, when the process exits. */
+function unshared(file: string): void {
+  try {
+    writeFileSync(join(dirname(file), '.gitignore'), IGNORE, { flag: 'wx' })
+  } catch {
+    /* As above. */
+  }
+}
 
 /** How many times a record's text has been parsed in this process: what a test holds to the number of versions read. */
 export const recordParses = {
   get count(): number {
-    return reads.parses
+    return kept.parses
   },
-}
-
-/**
- * The record in `file`. Shared and frozen, parsed once per version of the text (`reads`); `mine`: a copy of the
- * caller's own, to change (`change`).
- */
-function load(file: string, mine = false): Result<Places> {
-  try {
-    const text = held.read(file)
-    if (text === null) return { ok: true, value: empty() }
-    return { ok: true, value: reads.parsed(file, text, mine) }
-  } catch {
-    return { ok: false, error: `${file} is not readable JSON. Nothing was changed; fix or remove the file.` }
-  }
 }
 
 /**
@@ -1035,61 +1074,142 @@ function cutOffOf(raw: { through?: unknown; open?: unknown } | undefined): { thr
   return { through: raw.through, open: open.slice(-8) }
 }
 
-/** The record's path, checked to resolve inside the project. `make` creates the folder first. */
-function fileFor(projectPath: string | null | undefined, make: boolean, name: string = FILE): Result<string> {
+/**
+ * Where each project's files are, by the path a caller named the project with and the file's name: found and
+ * checked once (`fileFor`), then known. The project each file is in, for the checks a write makes again (`made`).
+ */
+const where = new Map<string, string>()
+const rootOf = new Map<string, string>()
+
+/** A project's file `name`, checked to resolve inside the project: once, synchronously, for a caller that cannot wait. */
+function located(projectPath: string | null | undefined, name: string): Result<string> {
+  const asked = `${name}\n${typeof projectPath === 'string' ? projectPath : ''}`
+  const known = where.get(asked)
+  if (known) return { ok: true, value: known }
   const root = projectRoot(projectPath)
   if (!root.ok) return root
+  return remembered(asked, root.value, fileFor(root.value, name, (path) => realOr(() => realpathSync(path))))
+}
 
-  const dir = moduleDir(root.value, ID)!
-  const levels = [kehikotDir(root.value)!, dir]
-  /* Checked before making anything, so a folder that escapes is never written
-     into, and again after, for what mkdir just made. */
-  const escaped = escapesAny(root.value, levels)
-  if (escaped) return { ok: false, error: escaped }
-  if (make) {
-    mkdirSync(dir, { recursive: true })
-    const after = escapesAny(root.value, levels)
-    if (after) return { ok: false, error: after }
+/** `located`, for a caller that can wait: nothing synchronous touches the disk. */
+async function locatedLater(projectPath: string | null | undefined, name: string): Promise<Result<string>> {
+  const asked = `${name}\n${typeof projectPath === 'string' ? projectPath : ''}`
+  const known = where.get(asked)
+  if (known) return { ok: true, value: known }
+  const root = await projectRootLater(projectPath)
+  if (!root.ok) return root
+  const levels = levelsOf(root.value, name)
+  const reals = new Map<string, string | null | undefined>()
+  for (const path of levels) reals.set(path, await realpath(path).catch(realFailure))
+  return remembered(asked, root.value, fileFor(root.value, name, (path) => reals.get(path)))
+}
+
+function remembered(asked: string, root: string, file: Result<string>): Result<string> {
+  if (file.ok) {
+    where.set(asked, file.value)
+    rootOf.set(file.value, root)
   }
-  const file = moduleFile(root.value, ID, name)!
-  if (existsSync(file)) {
-    const out = escapes(root.value, file)
-    if (out) return { ok: false, error: out }
+  return file
+}
+
+/** The folders a file of the project is under, outermost first, and the file. */
+function levelsOf(root: string, name: string): string[] {
+  return [kehikotDir(root)!, moduleDir(root, ID)!, moduleFile(root, ID, name)!]
+}
+
+/** A path resolved: its real path; null when it is not there; undefined when it is there and does not resolve. */
+type Real = string | null | undefined
+const realFailure = (error: { code?: string }): Real => (error?.code === 'ENOENT' ? null : undefined)
+function realOr(resolve: () => string): Real {
+  try {
+    return resolve()
+  } catch (error) {
+    return realFailure(error as { code?: string })
   }
-  return { ok: true, value: file }
+}
+
+/**
+ * A project's file, checked to resolve inside the project: the `.kehikot` folder, this module's folder in it and
+ * the file, each where it is there. `real` resolves one path (`Real`). A link out of the project is refused
+ * rather than followed.
+ */
+function fileFor(root: string, name: string, real: (path: string) => Real): Result<string> {
+  const levels = levelsOf(root, name)
+  for (const path of levels) {
+    const resolved = real(path)
+    if (resolved === null) continue
+    if (resolved === undefined) return { ok: false, error: `${path} could not be resolved, so nothing is read or written through it.` }
+    if (!within(root, resolved)) return { ok: false, error: `${path} resolves to ${resolved}, outside the project. Refused rather than followed.` }
+  }
+  return { ok: true, value: levels[2]! }
+}
+
+/**
+ * Make the folder a write of `file` needs, checked again: the project still there (a write never makes the
+ * project's own folder), and nothing on the way a link out of it — before making anything, and after.
+ */
+async function madeLater(file: string): Promise<void> {
+  const root = rootOf.get(file)
+  if (!root) throw new Error('no project is known for this file')
+  const name = basename(file, '.json')
+  const check = async () => {
+    const reals = new Map<string, Real>()
+    for (const path of levelsOf(root, name)) reals.set(path, await realpath(path).catch(realFailure))
+    refuseOn(fileFor(root, name, (path) => reals.get(path)))
+  }
+  if ((await realpath(root).catch(() => null)) !== root) throw new Error(`the project is no longer at ${root}`)
+  await check()
+  await mkdir(dirname(file), { recursive: true })
+  await check()
+}
+
+/** `madeLater`, when the process exits. */
+function made(file: string): void {
+  const root = rootOf.get(file)
+  if (!root) throw new Error('no project is known for this file')
+  const check = () => refuseOn(fileFor(root, basename(file, '.json'), (path) => realOr(() => realpathSync(path))))
+  if (realOr(() => realpathSync(root)) !== root) throw new Error(`the project is no longer at ${root}`)
+  check()
+  mkdirSync(dirname(file), { recursive: true })
+  check()
+}
+
+function refuseOn(checked: Result<string>): void {
+  if (!checked.ok) throw new Error(checked.error)
 }
 
 /** The project's folder, resolved, or the sentence saying why it is not one. */
 export function projectRoot(projectPath: string | null | undefined): Result<string> {
+  const raw = rawProject(projectPath)
+  if (!raw.ok) return raw
+  try {
+    const real = realpathSync(raw.value)
+    if (!statSync(real).isDirectory()) return { ok: false, error: `"${raw.value}" is not a folder.` }
+    return { ok: true, value: real }
+  } catch {
+    return { ok: false, error: `there is no folder at "${raw.value}" on this machine.` }
+  }
+}
+
+/** `projectRoot`, for a caller that can wait: nothing synchronous touches the disk. */
+export async function projectRootLater(projectPath: string | null | undefined): Promise<Result<string>> {
+  const raw = rawProject(projectPath)
+  if (!raw.ok) return raw
+  try {
+    const real = await realpath(raw.value)
+    if (!(await stat(real)).isDirectory()) return { ok: false, error: `"${raw.value}" is not a folder.` }
+    return { ok: true, value: real }
+  } catch {
+    return { ok: false, error: `there is no folder at "${raw.value}" on this machine.` }
+  }
+}
+
+/** A project's path as given, checked for what can be checked without the disk. */
+function rawProject(projectPath: string | null | undefined): Result<string> {
   const raw = typeof projectPath === 'string' ? projectPath.trim() : ''
   if (!raw) return { ok: false, error: NO_PROJECT }
   if (!isAbsolute(raw)) return { ok: false, error: `"${raw}" is not an absolute path.` }
-  try {
-    const real = realpathSync(raw)
-    if (!statSync(real).isDirectory()) return { ok: false, error: `"${raw}" is not a folder.` }
-    return { ok: true, value: real }
-  } catch {
-    return { ok: false, error: `there is no folder at "${raw}" on this machine.` }
-  }
-}
-
-function escapesAny(root: string, paths: string[]): string | null {
-  for (const path of paths) {
-    if (!existsSync(path)) continue
-    const escaped = escapes(root, path)
-    if (escaped) return escaped
-  }
-  return null
-}
-
-function escapes(root: string, child: string): string | null {
-  let real: string
-  try {
-    real = realpathSync(child)
-  } catch {
-    return `${child} could not be resolved, so nothing is read or written through it.`
-  }
-  return within(root, real) ? null : `${child} resolves to ${real}, outside the project. Refused rather than followed.`
+  return { ok: true, value: raw }
 }
 
 /** Protocol 2.126.0: whether the record says this conversation only reads. False for one it does not hold, or cannot read. */

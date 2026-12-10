@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { WELL_KNOWN, moduleSkillsSchema, skillPath, skillTextIssue, skillsThatLoad, type KehikkoSkill, type ModuleSkill, type ProvidingManifest } from 'kehikot-module-protocol'
 import { askedHosts, launchSecretFile, originFor, preferred, registryDir } from 'kehikot-module-protocol/serve'
-import { writeWhenChanged, type TextFiles } from 'kehikot-agent-kit/record/quiet'
 
 import { GUARD_MATCHER } from './context.ts'
 import { configDirOf, type SessionDoor } from './doorConfig.ts'
@@ -89,7 +89,7 @@ export const servedOrigin = (): string => served
 /** A skill's SKILL.md as kept here, unfilled. */
 export function skillTemplate(name: string): string | null {
   if (!OFFERED.some((one) => one.name === name)) return null
-  return readFileSync(join(PLUGIN_DIR, 'skills', name, 'SKILL.md'), 'utf8')
+  return shipped(join(PLUGIN_DIR, 'skills', name, 'SKILL.md'))
 }
 
 const sha12 = (text: string): string => createHash('sha256').update(text).digest('hex').slice(0, 12)
@@ -156,9 +156,9 @@ export interface GatherOptions {
 }
 
 /** Whether the person already installed `name` at `version` through Kehikot (its marker says the same version). */
-function installed(dir: string, name: string, version: string): boolean {
+async function installed(dir: string, name: string, version: string): Promise<boolean> {
   try {
-    const marker = JSON.parse(readFileSync(join(dir, 'skills', name, MARKER), 'utf8')) as { version?: unknown }
+    const marker = JSON.parse(await readFile(join(dir, 'skills', name, MARKER), 'utf8')) as { version?: unknown }
     return marker.version === version
   } catch {
     return false
@@ -211,10 +211,11 @@ export async function sessionPlugin(doors: readonly SessionDoor[], options: Gath
   const found = new Map<string, string>()
   /* The skills the session will have: those put in its plugin, and those the person installed at the same version. */
   const held = new Set<string>()
-  const take = (name: string, text: string, version: string, from: string) => {
+  /* `already`: the person installed it at this version (`installed`, asked before). */
+  const take = (name: string, text: string, version: string, from: string, already: boolean) => {
     if (found.has(name)) return log(`claude: skill ${name} from ${from} left out — this kehikko or another module already has one by that name`)
     held.add(name)
-    if (installed(claudeDir, name, version)) return log(`claude: skill ${name} is already installed (${version}) — not listed twice`)
+    if (already) return log(`claude: skill ${name} is already installed (${version}) — not listed twice`)
     found.set(name, text)
   }
   /* The person's own skills for this kehikko first (protocol 2.53.0): never "installed" elsewhere, so always put in. */
@@ -223,7 +224,7 @@ export async function sessionPlugin(doors: readonly SessionDoor[], options: Gath
     held.add(one.name)
     found.set(one.name, one.text)
   }
-  for (const one of skillDeclarations()) take(one.name, skillText(one.name)!, one.version, ID)
+  for (const one of skillDeclarations()) take(one.name, skillText(one.name)!, one.version, ID, await installed(claudeDir, one.name, one.version))
 
   const origins = new Map<string, string>()
   for (const door of doors) {
@@ -292,94 +293,140 @@ export async function sessionPlugin(doors: readonly SessionDoor[], options: Gath
       })
     }).map((one) => one.catch(() => [])),
   )
-  for (const list of gathered) for (const one of list) take(one.skill.name, one.text, one.skill.version, one.module)
+  const marked = await Promise.all(gathered.flat().map((one) => installed(claudeDir, one.skill.name, one.skill.version)))
+  gathered.flat().forEach((one, i) => take(one.skill.name, one.text, one.skill.version, one.module, marked[i]!))
   /* A session with a token is given its plugin whatever skills it holds: its hooks (`context.sh`)
      and its status line live there, and they are how it is told its place and filed. With every
      skill already installed in the person's own config there was no folder, so no hook ran. */
   const hooked = options.token && PLACE_TOKEN.test(options.token) ? options.token : null
   if (found.size === 0 && !hooked) return null
 
+  /* The whole folder, in memory first: what each file holds and its mode. */
+  const files = new PluginFiles()
+  files.put(join('kehikot', 'pid'), String(process.pid), 0o600)
+  for (const [name, text] of found) files.put(join('skills', name, 'SKILL.md'), text, 0o600)
+  if (hooked) writeContextHooks(files, hooked, options.registration ?? join(registryDir(), `${ID}.json`), stableAddress(doors, ID))
+  const unguarded = hooked ? options.unguarded : undefined
+  const list = [...held].sort()
+  files.put(HELD_FILE, `${JSON.stringify(list)}\n`, 0o600)
+  /* Last, so a folder with its plugin.json is a whole one. */
+  files.put(join('.claude-plugin', 'plugin.json'), shipped(join(PLUGIN_DIR, '.claude-plugin', 'plugin.json')), 0o600)
+
   const base = configDirOf(options.base)
-  mkdirSync(base, { recursive: true, mode: 0o700 })
-  chmodSync(base, 0o700)
-  /* A kept folder (`into`) is brought up to date in place: a file whose bytes are already those is not
-     written again, and whatever this start did not write is taken away after (`PluginFiles`). */
+  await mkdir(base, { recursive: true, mode: 0o700 })
+  await chmod(base, 0o700)
+  /* A kept folder (`into`) that already holds exactly this is used as it is: nothing read but its stamp, nothing
+     written. Otherwise it is brought up to date in place — a file whose bytes and mode are already those is not
+     written again — and whatever this start did not write is taken away after (`PluginFiles`). */
+  const stamp = files.stamp(unguarded ?? '')
   let dir: string
   if (options.into) {
     dir = options.into
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-  } else dir = mkdtempSync(join(base, 'plugin-'))
-  chmodSync(dir, 0o700)
-  const files = new PluginFiles(dir)
-  files.put(join('kehikot', 'pid'), String(process.pid), 0o600)
-  for (const [name, text] of found) files.put(join('skills', name, 'SKILL.md'), text, 0o600)
-  if (hooked) {
-    writeContextHooks(files, hooked, options.registration ?? join(registryDir(), `${ID}.json`), stableAddress(doors, ID))
-    if (options.unguarded && writeUnguarded(dir, options.unguarded)) files.kept(UNGUARDED_FILE)
-  }
-  files.put(HELD_FILE, `${JSON.stringify([...held].sort())}\n`, 0o600)
-  /* Last, so a folder with its plugin.json is a whole one. */
-  files.put(join('.claude-plugin', 'plugin.json'), readFileSync(join(PLUGIN_DIR, '.claude-plugin', 'plugin.json'), 'utf8'), 0o600)
+    if ((await readFile(join(dir, STAMP_FILE), 'utf8').catch(() => null)) === stamp) {
+      heldBy.set(dir, list)
+      return dir
+    }
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+  } else dir = await mkdtemp(join(base, 'plugin-'))
+  await chmod(dir, 0o700)
+  await files.write(dir)
+  if (unguarded && (await writeUnguarded(dir, unguarded))) files.kept(UNGUARDED_FILE)
   /* What is written beside them at every start and wake (`writeOwnStatusLine`, `writeComposer`) stays for those to say. */
-  if (options.into) files.sweep([join('kehikot', 'statusline'), join('kehikot', 'compose')])
+  if (options.into) await files.sweep(dir, [join('kehikot', 'statusline'), join('kehikot', 'compose')])
+  /* The stamp last: a folder whose stamp says this holds all of it. */
+  await putFile(join(dir, STAMP_FILE), stamp, 0o600)
+  heldBy.set(dir, list)
   return dir
 }
 
-/** How a file of a session's plugin is read and written, at `mode`: one at another mode reads as not there, so it is written again. */
-function filesAt(mode: number): TextFiles {
-  return {
-    read: (file) => {
-      try {
-        return (statSync(file).mode & 0o777) === mode ? readFileSync(file, 'utf8') : null
-      } catch {
-        return null
-      }
-    },
-    write: (file, text) => {
-      writeFileSync(file, text, { mode })
-      chmodSync(file, mode)
-    },
+/** What a session's plugin folder holds, as one hash (`PluginFiles.stamp`): beside `.claude-plugin`, never read by Claude Code. */
+export const STAMP_FILE = join('kehikot', 'contents')
+
+/** What each plugin folder this process wrote lists as the session's skills (`heldSkills`), so a hook's asking reads no file. */
+const heldBy = new Map<string, string[]>()
+
+/**
+ * The files this module ships (the plugin's scripts and its `plugin.json`), read once: they do not change while
+ * the process runs, and a launch copies them into every session's plugin.
+ */
+const shippedTexts = new Map<string, string>()
+function shipped(file: string): string {
+  let text = shippedTexts.get(file)
+  if (text === undefined) {
+    text = readFileSync(file, 'utf8')
+    shippedTexts.set(file, text)
   }
+  return text
 }
 
 /**
- * What a session's plugin folder is written with: each file only when its bytes or mode change
- * (`writeWhenChanged`), its folders made 0700, and — for a kept folder written again — everything this
- * start did not write taken away (`sweep`), so the folder holds what a new one would. A work machine's
- * antivirus scans every file written.
+ * Write `text` into `file` at `mode`, unless it already holds exactly that at that mode: a file at another mode
+ * reads as not there, so it is written again. Asynchronous, off the way to any answer. True when it was written.
+ */
+async function putFile(file: string, text: string, mode: number): Promise<boolean> {
+  try {
+    if (((await stat(file)).mode & 0o777) === mode && (await readFile(file, 'utf8')) === text) return false
+  } catch {
+    /* Not there: written below. */
+  }
+  await writeFile(file, text, { mode })
+  await chmod(file, mode)
+  return true
+}
+
+/**
+ * What a session's plugin folder is written with: the whole folder gathered in memory (`put`), stamped with one
+ * hash of all of it (`stamp`), then each file written only when its bytes or mode change, its folders made 0700,
+ * and — for a kept folder written again — everything this start did not write taken away (`sweep`), so the folder
+ * holds what a new one would. A work machine's antivirus scans every file written; an unchanged kept folder is not
+ * written at all.
  */
 class PluginFiles {
+  private readonly files = new Map<string, { text: string; mode: number }>()
   private readonly written = new Set<string>()
 
-  constructor(private readonly dir: string) {}
-
   put(path: string, text: string, mode: number): void {
-    const file = join(this.dir, path)
-    mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 })
-    writeWhenChanged(filesAt(mode), file, text)
-    this.written.add(file)
+    this.files.set(path, { text, mode })
+  }
+
+  /** One hash of every file, its path, mode and bytes, and of `beside` (what is written into the folder another way). */
+  stamp(beside: string): string {
+    const hash = createHash('sha256')
+    for (const [path, { text, mode }] of [...this.files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) hash.update(`${path}\0${mode}\0${text.length}\0${text}\0`)
+    hash.update(`\0${beside}`)
+    return hash.digest('hex')
+  }
+
+  /** Write every file into `dir`, in the order put: the last one put is the last written. */
+  async write(dir: string): Promise<void> {
+    for (const [path, { text, mode }] of this.files) {
+      const file = join(dir, path)
+      await mkdir(join(file, '..'), { recursive: true, mode: 0o700 })
+      await putFile(file, text, mode)
+      this.written.add(path)
+    }
   }
 
   /** A file written another way this start, kept by `sweep`. */
   kept(path: string): void {
-    this.written.add(join(this.dir, path))
+    this.written.add(path)
   }
 
-  /** Take away every file and folder this start did not write, but `keep`. */
-  sweep(keep: readonly string[]): void {
-    const kept = new Set([...this.written, ...keep.map((path) => join(this.dir, path))])
-    const walk = (at: string): boolean => {
+  /** Take away every file and folder in `dir` this start did not write, but `keep`. */
+  async sweep(dir: string, keep: readonly string[]): Promise<void> {
+    const kept = new Set([...this.written, ...keep, STAMP_FILE].map((path) => join(dir, path)))
+    const walk = async (at: string): Promise<boolean> => {
       let left = false
-      for (const entry of readdirSync(at, { withFileTypes: true })) {
+      for (const entry of await readdir(at, { withFileTypes: true })) {
         const path = join(at, entry.name)
-        if (entry.isDirectory() && walk(path)) left = true
-        else if (entry.isDirectory()) rmSync(path, { recursive: true, force: true })
+        if (entry.isDirectory() && (await walk(path))) left = true
+        else if (entry.isDirectory()) await rm(path, { recursive: true, force: true })
         else if (kept.has(path)) left = true
-        else rmSync(path, { force: true })
+        else await rm(path, { force: true })
       }
       return left
     }
-    walk(this.dir)
+    await walk(dir)
   }
 }
 
@@ -393,9 +440,15 @@ export const HELD_FILE = 'held-skills.json'
  */
 export function heldSkills(plugin: string | null | undefined): string[] | null {
   if (!plugin) return null
+  /* Written by this process: known without reading. A kept folder of an earlier process is read once, then known. */
+  const known = heldBy.get(plugin)
+  if (known) return [...known]
   try {
     const said = JSON.parse(readFileSync(join(plugin, HELD_FILE), 'utf8')) as unknown
-    return Array.isArray(said) ? said.filter((name): name is string => typeof name === 'string').slice(0, 256) : null
+    if (!Array.isArray(said)) return null
+    const list = said.filter((name): name is string => typeof name === 'string').slice(0, 256)
+    heldBy.set(plugin, list)
+    return [...list]
   } catch {
     return null
   }
@@ -425,11 +478,11 @@ export const statusScriptIn = (dir: string): string => join(dir, STATUS_FILE)
  * and print unchanged — or take it away (`null`). 0600, beside the token. Never throws: a plugin
  * that cannot be written to is one whose status line prints nothing of theirs, and false says so.
  */
-export function writeOwnStatusLine(dir: string, own: string | null): boolean {
+export async function writeOwnStatusLine(dir: string, own: string | null): Promise<boolean> {
   try {
     const file = join(dir, 'kehikot', 'statusline')
-    if (own === null) rmSync(file, { force: true })
-    else writeWhenChanged(filesAt(0o600), file, own)
+    if (own === null) await rm(file, { force: true })
+    else await putFile(file, own, 0o600)
     return true
   } catch {
     return false
@@ -442,11 +495,11 @@ export function writeOwnStatusLine(dir: string, own: string | null): boolean {
  * token; written at every start and wake, so a woken session follows the setting as it is now.
  * Never throws: false says it could not be written.
  */
-export function writeComposer(dir: string, runtime: string | null): boolean {
+export async function writeComposer(dir: string, runtime: string | null): Promise<boolean> {
   try {
     const file = join(dir, 'kehikot', 'compose')
-    if (runtime === null) rmSync(file, { force: true })
-    else writeWhenChanged(filesAt(0o600), file, runtime)
+    if (runtime === null) await rm(file, { force: true })
+    else await putFile(file, runtime, 0o600)
     return true
   } catch {
     return false
@@ -470,31 +523,15 @@ function writeContextHooks(files: PluginFiles, token: string, registration: stri
   /* Every Bash command and file edit, the session's own and its subagents', held to the guards of the modules placed on its kehikko (protocol 2.61.0; edits 2.78.0). */
   hooks.PreToolUse = [{ matcher: GUARD_MATCHER, hooks: [{ type: 'command', command: '/bin/sh "${CLAUDE_PLUGIN_ROOT}/guard.sh" PreToolUse', timeout: GUARD_TIMEOUT }] }]
   files.put(join('hooks', 'hooks.json'), `${JSON.stringify({ hooks }, null, 2)}\n`, 0o600)
-  files.put('context.sh', readFileSync(CONTEXT_SCRIPT, 'utf8'), 0o700)
-  files.put('guard.sh', readFileSync(GUARD_SCRIPT, 'utf8'), 0o700)
-  files.put(STATUS_FILE, readFileSync(STATUS_SCRIPT, 'utf8'), 0o700)
-  files.put(LINE_FILE, readFileSync(LINE_SCRIPT, 'utf8'), 0o600)
+  files.put('context.sh', shipped(CONTEXT_SCRIPT), 0o700)
+  files.put('guard.sh', shipped(GUARD_SCRIPT), 0o700)
+  files.put(STATUS_FILE, shipped(STATUS_SCRIPT), 0o700)
+  files.put(LINE_FILE, shipped(LINE_SCRIPT), 0o600)
   files.put(join('kehikot', 'token'), token, 0o600)
   files.put(join('kehikot', 'origin'), served, 0o600)
   files.put(join('kehikot', 'registration'), registration, 0o600)
   /* Kehikot's stable address for this module (restarted.ts): asked first by the hooks, so a module that came back on another port is found through the host. A kept folder's older one goes with the sweep. */
   if (stable) files.put(join('kehikot', 'stable'), stable, 0o600)
-}
-
-/** How that line is written: to a temporary file and renamed, as `guard.sh` may be reading it; not at all when it says the same. */
-const UNGUARDED_FILES: TextFiles = {
-  read: (file) => {
-    try {
-      return readFileSync(file, 'utf8')
-    } catch {
-      return null
-    }
-  },
-  write: (file, text) => {
-    const temporary = `${file}.${process.pid}.tmp`
-    writeFileSync(temporary, text, { mode: 0o600 })
-    renameSync(temporary, file)
-  },
 }
 
 /** Where a session's plugin keeps what `guard.sh` prints when Kehikot does not answer. */
@@ -505,9 +542,14 @@ export const UNGUARDED_FILE = join('kehikot', 'unguarded')
  * token — at its start and again whenever the work queue the host names changes. A folder without
  * its `kehikot/` is not a session's and is left alone. Never throws: false says it was not written.
  */
-export function writeUnguarded(dir: string, line: string): boolean {
+export async function writeUnguarded(dir: string, line: string): Promise<boolean> {
+  const file = join(dir, UNGUARDED_FILE)
   try {
-    writeWhenChanged(UNGUARDED_FILES, join(dir, UNGUARDED_FILE), line)
+    if ((await readFile(file, 'utf8').catch(() => null)) === line) return true
+    /* To a temporary file and renamed, as `guard.sh` may be reading it. */
+    const temporary = `${file}.${process.pid}.tmp`
+    await writeFile(temporary, line, { mode: 0o600 })
+    await rename(temporary, file)
     return true
   } catch {
     return false
@@ -524,6 +566,7 @@ export const GUARD_TIMEOUT = 30
 /** Remove a session's plugin folder. Never throws. */
 export function removePlugin(dir: string | null): void {
   if (!dir) return
+  heldBy.delete(dir)
   try {
     rmSync(dir, { recursive: true, force: true })
   } catch {

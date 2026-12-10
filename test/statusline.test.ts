@@ -61,8 +61,8 @@ async function plugin(own: string | null, runtime: string | null = null): Promis
   const base = mkdtempSync(join(scratch, 'base-'))
   const dir = (await sessionPlugin([], { base, claudeDir: base, token: TOKEN, registration: join(scratch, 'none.json') }))!
   writeFileSync(join(dir, 'kehikot', 'origin'), origin)
-  expect(writeOwnStatusLine(dir, own)).toBe(true)
-  expect(writeComposer(dir, runtime)).toBe(true)
+  expect(await writeOwnStatusLine(dir, own)).toBe(true)
+  expect(await writeComposer(dir, runtime)).toBe(true)
   return dir
 }
 

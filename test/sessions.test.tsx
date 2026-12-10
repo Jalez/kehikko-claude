@@ -274,6 +274,54 @@ describe('the kehikko by its key', () => {
     expect(s.asked).toEqual([])
     expect(container.textContent).toContain('places.json is not readable JSON.')
   })
+
+  test('Try again says it is trying, asks afresh rather than waiting on the asking that failed, and shows what comes back', async () => {
+    const s = server({ [keyed().key]: [row('a')] })
+    let asks = 0
+    let letGo!: () => void
+    s.api.rekey = async () => {
+      asks += 1
+      /* The first asking is refused, in the host's words; the second waits until it is let go. */
+      if (asks === 1) throw new Error('The host refused: Kehikot is not answering.')
+      await new Promise<void>((done) => (letGo = done))
+    }
+    const { container, getByText } = render(<Sessions theme="dark" at={keyed()} api={s.api} />)
+    await flush()
+    expect(container.textContent).toContain('The host refused: Kehikot is not answering.')
+    expect(container.textContent).not.toContain('Trying…')
+
+    fireEvent.click(getByText('Try again'))
+    await flush()
+    /* Seen at once, with what was refused still beside it, and asked again: not the failed promise reused. */
+    expect(container.textContent).toContain('Trying…')
+    expect(container.textContent).toContain('The host refused: Kehikot is not answering.')
+    expect(asks).toBe(2)
+    expect(s.asked).toEqual([])
+
+    await act(async () => letGo())
+    await flush()
+    expect(container.textContent).not.toContain('Trying…')
+    expect(container.textContent).not.toContain('The host refused')
+    expect(shown(container)).toEqual(['whole@key:4072c9e5:a'])
+  })
+
+  test('Try again on a list refused after its bringing across went through does not ask for that again', async () => {
+    const s = server({ [keyed().key]: [row('a')] })
+    let reads = 0
+    const place = s.api.place
+    s.api.place = async (...args) => {
+      reads += 1
+      if (reads === 1) throw new Error('could not be read')
+      return place(...args)
+    }
+    const { container, getByText } = render(<Sessions theme="dark" at={keyed()} api={s.api} />)
+    await flush()
+    expect(container.textContent).toContain('could not be read')
+    fireEvent.click(getByText('Try again'))
+    await flush()
+    expect(s.order.filter((one) => one.startsWith('rekey ')).length).toBe(1)
+    expect(shown(container)).toEqual(['whole@key:4072c9e5:a'])
+  })
 })
 
 describe('a session from another computer', () => {

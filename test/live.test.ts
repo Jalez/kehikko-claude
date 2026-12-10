@@ -11,9 +11,10 @@ import { olderKey, placeKey } from '../place.ts'
 import { RESEARCH_LINE, SELF as CONTEXT_SELF, unguardedHook, type GuardAnswer } from '../context.ts'
 import { WORK_QUEUE_FRESH_MS } from '../workQueue.ts'
 import { KEHIKKO_SKILLS_HEAD, NOTES_VERSION, UPDATED_HEAD, finishLine, kehikkoSkillText, mapLine, parentLine, spacesWorkLine, sessionNotes, type KehikkoSkill } from 'kehikot-module-protocol'
-import { readFileSync as fsRead, writeFileSync as fsWrite } from 'node:fs'
+import { readFileSync as fsRead } from 'node:fs'
 import { PROGRAM, REFUSAL_EVENTS, SUBAGENT_EVENTS, readActive, type Active, type Program, type Recorded } from '../program.ts'
-import { assign, attach, projectRoot, detach, ignore, markSession, readPlaces, sessionsAt, tokenFor, writeSettings, type NamedPlace } from '../record.ts'
+import { assign, attach, flushRecord, projectRoot, detach, ignore, markSession, readPlaces, rereadRecord, sessionsAt, settingsWritten, tokenFor, writeSettings, type NamedPlace } from '../record.ts'
+import { flushKept, keepLater, readKept } from '../keptTexts.ts'
 import type { AbsentModule, PlacedGuard, ServiceProvider, WorkQueue } from 'kehikot-module-protocol'
 import { freshToken, keptDirOf, writeKeptPlace, type DoorsAsked, type HostPlace, type ModuleOn, type SessionDoor } from '../doorConfig.ts'
 import { readKeptGuards } from '../restarted.ts'
@@ -2410,7 +2411,9 @@ describe('the activity list a page passes to the host', () => {
 
     test('the reminder is on by default: a project that never set it sends a stall back; off, it stops as a stall', async () => {
       const { hear, row, dir } = await going()
+      await flushRecord()
       rmSync(join(dir, '.kehikot', 'claude', 'settings.json'), { force: true })
+      await rereadRecord(dir)
       expect(hear('Stop', 0)).toBe('send-back')
       expect(writeSettings(dir, { remindTurnEnd: false }).ok).toBe(true)
       hear('UserPromptSubmit')
@@ -3631,7 +3634,7 @@ describe('a session started here knows its place and its kehikko’s modules, an
     await w.runs.context('SessionStart', B, token)
     expect(said(await w.runs.context('UserPromptSubmit', B, token)) ?? '').not.toContain('Kehikot restarted')
     /* The marker an earlier process of this module left: it started again in between. */
-    writeFileSync(join(keptDirOf(token, configBase), 'boot'), '1-1')
+    keepLater(join(keptDirOf(token, configBase), 'boot'), '1-1')
     const told = said(await w.runs.context('UserPromptSubmit', B, token))!
     expect(told).toContain('Kehikot restarted since your last turn')
     expect(told).toContain('(lane_take and the others)')
@@ -3639,7 +3642,7 @@ describe('a session started here knows its place and its kehikko’s modules, an
     expect(told).toContain('/mcp reconnect all')
     expect(said(await w.runs.context('UserPromptSubmit', B, token)) ?? '').not.toContain('Kehikot restarted')
     /* A start after a restart has its tools: marked, not told. */
-    writeFileSync(join(keptDirOf(token, configBase), 'boot'), '1-1')
+    keepLater(join(keptDirOf(token, configBase), 'boot'), '1-1')
     expect(said(await w.runs.context('SessionStart', B, token)) ?? '').not.toContain('Kehikot restarted')
     expect(said(await w.runs.context('UserPromptSubmit', B, token)) ?? '').not.toContain('Kehikot restarted')
     /* The running session's guard hook says the queue's words, and follows it when none is named any more. */
@@ -3647,14 +3650,17 @@ describe('a session started here knows its place and its kehikko’s modules, an
     providers = []
     w.later(WORK_QUEUE_FRESH_MS)
     await w.runs.workQueue.fresh()
-    expect(readFileSync(join(run.plugin!, 'kehikot', 'unguarded'), 'utf8')).toBe(unguardedHook(null))
+    /* Written without holding the thread: it arrives a moment after. */
+    const unguarded = () => readFileSync(join(run.plugin!, 'kehikot', 'unguarded'), 'utf8')
+    for (let end = Date.now() + 2_000; unguarded() !== unguardedHook(null) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 10))
+    expect(unguarded()).toBe(unguardedHook(null))
   })
 
   test('with no work queue named, the note after a restart mentions none', async () => {
     const dir = project()
     const { w, token, configBase } = await started(host([NOTES], [], [], undefined, [GUARD_QUEUE]), dir, KEYED, async () => [])
     await w.runs.context('SessionStart', B, token)
-    writeFileSync(join(keptDirOf(token, configBase), 'boot'), '1-1')
+    keepLater(join(keptDirOf(token, configBase), 'boot'), '1-1')
     const told = said(await w.runs.context('UserPromptSubmit', B, token))!
     expect(told).toContain('Kehikot restarted since your last turn')
     expect(told.slice(told.indexOf('Kehikot restarted'))).not.toMatch(/queue/i)
@@ -3889,13 +3895,14 @@ describe('a session started here knows its place and its kehikko’s modules, an
     const token = run.token!
     const first = said(await w.runs.context('SessionStart', B, token))!
     const file = join(keptDirOf(token, base), 'told.json')
-    /* What an earlier version kept: the same record, without the notes' version. */
-    const kept = JSON.parse(fsRead(file, 'utf8'))
+    /* What an earlier version kept: the same record, without the notes' version (as this module holds it, keptTexts.ts). */
+    const kept = JSON.parse(readKept(file)!)
     expect(kept.version).toBe(NOTES_VERSION)
     delete kept.version
-    fsWrite(file, JSON.stringify(kept))
+    keepLater(file, JSON.stringify(kept))
     const updated = said(await w.runs.context('UserPromptSubmit', B, token))!
     expect(updated).toBe(`${UPDATED_HEAD}\n${first}`)
+    await flushKept()
     expect(JSON.parse(fsRead(file, 'utf8')).version).toBe(NOTES_VERSION)
     /* Once: then nothing, and then only what changed. */
     expect(await w.runs.context('UserPromptSubmit', B, token)).toBeNull()
@@ -3929,7 +3936,7 @@ describe('a session started here knows its place and its kehikko’s modules, an
     const token = run.token!
     await w.runs.context('SessionStart', B, token)
     /* What `launch` keeps beside a background conversation's doors. */
-    writeKeptPlace(keptDirOf(token, base), { projectPath: dir, projectId: null, key: olderKey(KEYED), kehikkoName: 'writing', partNames: ['Methods'] })
+    await writeKeptPlace(keptDirOf(token, base), { projectPath: dir, projectId: null, key: olderKey(KEYED), kehikkoName: 'writing', partNames: ['Methods'] })
     /* This module restarts: a new process, with nothing in memory. */
     const again = world({ fetch, configures: true, plugins: true, doors: h.doors, place: h.place, configBase: base })
     again.records(dir, B, 'first prompt')
@@ -4899,8 +4906,10 @@ describe('the project’s other folders (“Other folders sessions may work in�
     const secret = join(process.env.HOME!, '.claude', 'x')
     const { ok, value } = writeSettings(dir, { folders: [one] }) as { ok: true; value: object }
     expect(ok).toBe(true)
+    expect((await settingsWritten(dir)).ok).toBe(true)
     /* As a module before the list refused it, or a hand, left it in the file. */
     writeFileSync(join(dir, '.kehikot', 'claude', 'settings.json'), JSON.stringify({ ...value, folders: [one, secret] }))
+    await rereadRecord(dir)
     const w = world()
     const viewer = new Watcher()
     const run = (await w.runs.open(ask(dir, null), viewer)) as Run

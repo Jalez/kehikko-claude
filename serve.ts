@@ -6,6 +6,7 @@ import { BUILD, MANIFEST, MOST_READ, TICKET, answer, ours, servingAt, stream } f
 import { HOST_DOOR } from './hostServices.ts'
 import { sessionSockets, theRuns } from './live.ts'
 import { ID, PREFERRED_PORT } from './manifest.ts'
+import { startStallLog } from './stall.ts'
 
 /**
  * This module over its BUILT page (`bun run build`), on the same doors, the
@@ -23,6 +24,8 @@ import { ID, PREFERRED_PORT } from './manifest.ts'
  */
 
 const log = (line: string) => console.log(line)
+/* A line whenever the one thread was held, naming what was under way (stall.ts). */
+startStallLog(log)
 let port = PREFERRED_PORT
 const sessions = sessionSockets(() => port, log)
 
