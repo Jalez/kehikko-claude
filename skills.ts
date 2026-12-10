@@ -508,6 +508,8 @@ function writeContextHooks(files: PluginFiles, token: string, registration: stri
   const hooks: Record<string, unknown[]> = Object.fromEntries(CONTEXT_EVENTS.map((event) => [event, [{ hooks: [{ type: 'command', command: command(event), timeout: 10 }] }]]))
   /* Every Bash command and file edit, the session's own and its subagents', held to the guards of the modules placed on its kehikko (protocol 2.61.0; edits 2.78.0). */
   hooks.PreToolUse = [{ matcher: GUARD_MATCHER, hooks: [{ type: 'command', command: '/bin/sh "${CLAUDE_PLUGIN_ROOT}/guard.sh" PreToolUse', timeout: GUARD_TIMEOUT }] }]
+  /* A permission question is up: what it asks, so a run nobody watches (one in the background) says in the Inbox what it waits for. */
+  hooks.PermissionRequest = [{ hooks: [{ type: 'command', command: command('PermissionRequest'), timeout: 10 }] }]
   files.put(join('hooks', 'hooks.json'), `${JSON.stringify({ hooks }, null, 2)}\n`, 0o600)
   files.put('context.sh', shipped(CONTEXT_SCRIPT), 0o700)
   files.put('guard.sh', shipped(GUARD_SCRIPT), 0o700)

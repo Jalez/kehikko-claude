@@ -101,6 +101,19 @@ describe('context.sh, from a session’s plugin', () => {
     expect(heard).toHaveLength(0)
   })
 
+  test('a permission question: the payload goes in the body, so a run nobody watches says what it waits for; nothing is printed', async () => {
+    const dir = await plugin()
+    heard.length = 0
+    /* Whatever the module answers, the question is the person's: nothing is printed for Claude Code. */
+    answer = { status: 200, body: ANSWER }
+    const asked = JSON.stringify({ session_id: SESSION, hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'git status' } })
+    expect(await ran(dir, 'PermissionRequest', asked)).toEqual({ code: 0, out: '' })
+    expect(heard).toHaveLength(1)
+    expect(heard[0]!.url).toBe(`/api/context?event=PermissionRequest&session=${SESSION}`)
+    expect(heard[0]!.ticket).toBe(TOKEN)
+    expect(JSON.parse(heard[0]!.body)).toEqual(JSON.parse(asked))
+  })
+
   test('an answer with nothing in it prints nothing, and is not asked again elsewhere', async () => {
     const registration = join(scratch, 'registration-204.json')
     writeFileSync(registration, JSON.stringify({ id: 'kehikot.claude', url: origin }))
