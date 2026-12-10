@@ -13,6 +13,7 @@ import { ID, NOTICES } from '../ids.ts'
 import type { State } from '../program.ts'
 import { api as realApi, type Api } from './api.ts'
 import { NoConversationBar } from './view/bar.tsx'
+import { sameItems, sameListing } from './view/again.ts'
 import { ToldPanel } from './view/told.tsx'
 import type { Told } from './api.ts'
 import { DISCONNECT, MAKE_OWN, NOT_CONNECTED, NOT_OPENED, RESUME, TOLD, VIEW, asksLive, connected, disconnectedLine, itemSession, landingStep, resumeToggle, showStep, STATUS_LINE, statusLineToggle, viewHeader, NEW } from './view/conversations.ts'
@@ -409,6 +410,7 @@ export function Sessions({
   /** The installer's own view, while it runs and after it fails. */
   const [log, setLog] = useState(false)
   const [installing, setInstalling] = useState<{ n: number; failed: string | null } | null>(null)
+  /** The list read again because the server said something changed (the feed's `sessions`, a session that came to exist), or a press. */
   const [again, setAgain] = useState(0)
   /** Each session's context as last said (meter.ts): by its view's socket, the feed, or the list. Null is "nothing known". */
   const [contexts, setContexts] = useState<Record<string, Context | null>>({})
@@ -454,9 +456,18 @@ export function Sessions({
       const { state: _was, since: _when, ...rest } = metered
       return said.state ? { ...rest, state: said.state, since: said.since } : rest
     }
-    return { ...read, sessions: read.sessions.map(now), others: read.others.map(now) }
+    /* The project's others are carried as read: nothing here draws what they are doing (`connected` reads this place's own). */
+    return { ...read, sessions: read.sessions.map(now) }
   }, [read, states, contexts])
   const view = id !== null ? (views.find((one) => one.n === shownBy[id]) ?? null) : null
+  /*
+   * The conversations whose state and context this page draws: this place's, and the one on screen. The feed says
+   * every running conversation's news, and in a project with hundreds of spaces nearly all of it is about others:
+   * drawing the whole page again for each of those made what was typed wait. Their news is let pass; the list
+   * carries their state whenever it is read again.
+   */
+  const drawn = useRef<ReadonlySet<string>>(new Set())
+  drawn.current = new Set([...(read?.sessions.map((one) => one.id) ?? []), ...(views.flatMap((one) => (one.session ? [one.session] : [])))])
   if (goTo) goTo.view.current = view?.session ?? null
 
   /* The canvas moved, or something changed that the list should reflect. */
@@ -489,7 +500,12 @@ export function Sessions({
     }
     ready
       .then(() => api.place(project, key, projectId))
-      .then((value) => live && setListing({ id: placeId({ projectPath: project, projectId, key }), value }))
+      .then((value) => {
+        if (!live) return
+        const read = placeId({ projectPath: project, projectId, key })
+        /* The same list read again is the same value: nothing below it is drawn again for a read that changed nothing. */
+        setListing((was) => (was && was.id === read && sameListing(was.value, value) ? was : { id: read, value }))
+      })
       .catch((error: unknown) => live && setRefusal(error instanceof Error ? error.message : String(error)))
     return () => {
       live = false
@@ -746,13 +762,19 @@ export function Sessions({
     return api.feed(framed, {
       /* The feed (re)opened: the server keeps what this page shows only while it is open. */
       attached: () => tellShowing.current(),
-      state: (stated) => setStates((all) => ({ ...all, [stated.session]: { state: stated.state, since: stated.since } })),
+      /* Only the conversations this page draws (`drawn`): news of the project's others changes nothing here. */
+      state: (stated) => {
+        if (drawn.current.has(stated.session)) setStates((all) => ({ ...all, [stated.session]: { state: stated.state, since: stated.since } }))
+      },
       /* A running session's context changed: what its line in the View menu says. */
-      context: (metered) => setContexts((all) => ({ ...all, [metered.session]: metered.context })),
+      context: (metered) => {
+        if (drawn.current.has(metered.session)) setContexts((all) => ({ ...all, [metered.session]: metered.context }))
+      },
       /* The server writes the whole list and says it again on every change and on arrival; this only
-         passes it on. The client drops an identical one and sends nothing to a host without the method. */
+         passes it on. The client drops an identical one and sends nothing to a host without the method.
+         An identical list is not drawn again here either. */
       activity: (items) => {
-        setDoings(items as ActivityItem[])
+        setDoings((was) => (sameItems(was, items as ActivityItem[]) ? was : (items as ActivityItem[])))
         told.current.hosted?.activity?.(items)
       },
       /* The project's record changed: the list is read again. When it was `/kehikot-here` connecting a

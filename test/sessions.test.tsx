@@ -2,7 +2,7 @@ import { afterEach, describe, expect, mock, test } from 'bun:test'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { footerItemsSchema as footersSchema, headerItemsSchema } from 'kehikot-module-protocol'
 import { resetServerStanding } from 'kehikot-module-protocol/client'
-import { useEffect, useRef } from 'react'
+import { Profiler, useEffect, useRef } from 'react'
 
 import type { Listing, Row } from '../doors.ts'
 import { contextOf, emptyGauge } from '../meter.ts'
@@ -656,6 +656,37 @@ describe('what the session on screen is doing', () => {
     expect(title()).toBe('tighten the methods')
     expect(height(container)).toBe(rows)
   })
+  test('news of the project’s other conversations draws nothing here, however many there are', async () => {
+    /* A project with hundreds of spaces: nearly everything the feed says is about conversations of other places. */
+    const s = told({ [KEY()]: [row('a', { label: 'one', running: true })] })
+    s.state.own = 'a'
+    s.state.others = Array.from({ length: 400 }, (_, n) => row(`o${n}`, { label: `other ${n}`, running: true }))
+    let commits = 0
+    render(
+      <Profiler id="sessions" onRender={() => void (commits += 1)}>
+        <Sessions theme="dark" at={at()} api={s.api} hosted={s.hosted} />
+      </Profiler>,
+    )
+    await flush()
+    const before = commits
+    for (let n = 0; n < 50; n++) {
+      act(() => s.feeds[0]!.heard.state({ session: `o${n}`, state: n % 2 ? 'working' : 'needs-you', since: Date.now() }))
+      act(() => (s.feeds[0]!.heard as { context?(said: { session: string; context: null }): void }).context?.({ session: `o${n}`, context: null }))
+    }
+    expect(commits - before).toBe(0)
+    /* The same activity list said again draws nothing; this place's own news still does. */
+    const items = [{ id: 'x', label: 'x', state: 'working' }] as unknown as ActivityRow[]
+    act(() => s.feeds[0]!.heard.activity?.(items))
+    /* React may render once more to find an equal state equal (its bail-out); from then on, nothing. */
+    act(() => s.feeds[0]!.heard.activity?.(structuredClone(items)))
+    const after = commits
+    for (let n = 0; n < 20; n++) act(() => s.feeds[0]!.heard.activity?.(structuredClone(items)))
+    expect(commits).toBe(after)
+    act(() => s.feeds[0]!.heard.state({ session: 'a', state: 'working', since: Date.now() }))
+    expect(commits).toBeGreaterThan(after)
+    expect(lastHeader(s)[0]!.options![0]!.detail).toBe('working')
+  })
+
   test('the chooser shows what the feed has said since it was read, for conversations this page has no view of', async () => {
     const s = told({ [KEY()]: [row('a', { label: 'one', running: true }), row('b', { label: 'two', running: true, state: 'working', since: 1 })] })
     s.state.own = 'a'
@@ -1226,6 +1257,16 @@ describe('the bar, when no conversation is connected to this kehikko', () => {
     await flush()
     expect(shown(container)).toEqual(['whole@3:t'])
   })
+
+  test('news that the list changed reads it at once, with no wait', async () => {
+    const s = told({ [KEY()]: [row('a', { label: 'mine' })] })
+    render(<Real theme="dark" at={at()} api={s.api} hosted={s.hosted} settleMs={0} />)
+    await flush()
+    const reads = s.asked.filter((one) => one === KEY()).length
+    act(() => s.feeds[0]!.heard.sessions?.({ project: P }))
+    await flush()
+    expect(s.asked.filter((one) => one === KEY()).length - reads).toBe(1)
+  })
 })
 
 describe('the conversation chooser', () => {
@@ -1582,34 +1623,30 @@ describe('what this page has on screen, said to the server', () => {
 describe('the feed, as the page opens it', () => {
   test('tells `attached` each time the stream opens, and asks nothing else', async () => {
     const { api: real } = await import('../src/api.ts')
-    /* The feed is read over fetch since protocol 2.152.0 (`StreamSource`, which carries the page's ticket). */
+    /* The stream is read with `fetch`, carrying the page's ticket (protocol 2.152.0). The first answer says to come
+       back at once and ends, as a server going away does; the stream opens again by itself, and the second stays. */
     const fetched: string[] = []
-    const streams: ReadableStreamDefaultController<Uint8Array>[] = []
     const wasFetch = globalThis.fetch
     globalThis.fetch = (async (url: string) => {
-      fetched.push(String(url))
-      const body = new ReadableStream<Uint8Array>({ start: (stream) => void streams.push(stream) })
+      const first = fetched.push(String(url)) === 1
+      const body = new ReadableStream<Uint8Array>({
+        start(stream) {
+          stream.enqueue(new TextEncoder().encode('retry: 1\n\n'))
+          if (first) stream.close()
+        },
+      })
       return new Response(body, { headers: { 'content-type': 'text/event-stream' } })
-    }) as unknown as typeof fetch
-    const until = async (done: () => boolean) => {
-      for (let i = 0; i < 400 && !done(); i++) await new Promise((wake) => setTimeout(wake, 5))
-    }
+    }) as typeof fetch
     try {
       let attached = 0
       const stop = real.feed!(true, { state() {}, notice() {}, attached: () => void attached++ }, P, 'page-abcdefgh')
-      await until(() => attached === 1)
-      expect(attached).toBe(1)
-      expect(fetched).toHaveLength(1)
-      expect(fetched[0]).toContain('page=page-abcdefgh')
-      /* The stream ending and opening again by itself: said again. */
-      streams[0]!.enqueue(new TextEncoder().encode('retry: 1\n\n'))
-      streams[0]!.close()
-      await until(() => attached === 2)
+      for (let wait = 0; attached < 2 && wait < 200; wait += 1) await new Promise((done) => setTimeout(done, 5))
       expect(attached).toBe(2)
       stop()
-      /* Nothing asked but the feed itself. */
+      /* Nothing but the feed itself, each time with the page's id. */
       expect(fetched).toHaveLength(2)
-      expect(fetched.every((url) => url.includes('page=page-abcdefgh'))).toBe(true)
+      for (const url of fetched) expect(url).toContain('page=page-abcdefgh')
+      expect(fetched.every((url) => url.includes('api/feed'))).toBe(true)
     } finally {
       globalThis.fetch = wasFetch
     }

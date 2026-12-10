@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { HOST_CALLER, SERVICE_CALLER_HEADER, SERVICE_PASS_HEADER, agentTasksSchema, conversationsFinderSchema, conversationsFindResult } from 'kehikot-module-protocol'
-import { vouchHost } from 'kehikot-module-protocol/serve'
+import { beforeInfo, vouchHost } from 'kehikot-module-protocol/serve'
 
 import { BRING_PATH, FIND_PATH, START_PATH, bringConversation, findConversations, hostDoor, readChangeUrl, readRef, startTask, type HostNeeds } from '../hostServices.ts'
 import { NOWHERE, Runs, headless, type Pty } from '../live.ts'
@@ -361,7 +361,8 @@ describe('the door answers only the host', () => {
   }
   const post = (path: string, body: unknown, headers: Record<string, string> = { [SERVICE_CALLER_HEADER]: HOST_CALLER, [SERVICE_PASS_HEADER]: PASS }) => {
     const request = new Request(`http://127.0.0.1:8010${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) })
-    return { request, info: { asker: 'program' as const, url: new URL(request.url), ticket: null, secret: true, session: true } }
+    /* What a server hands `before` for it, as the protocol reads it: its asker, ticket and launch secret (2.148.0). */
+    return { request, info: beforeInfo(request) }
   }
 
   test('find, bring and start each answer the host', async () => {
@@ -408,7 +409,7 @@ describe('the door answers only the host', () => {
     const other = post('/api/place', {})
     expect(await d.fn(other.request, other.info)).toBeUndefined()
     const request = new Request(`http://127.0.0.1:8010${FIND_PATH}`)
-    expect((await d.fn(request, { asker: 'program', url: new URL(request.url), ticket: null, secret: true, session: true }))!.status).toBe(405)
+    expect((await d.fn(request, beforeInfo(request)))!.status).toBe(405)
   })
 
   test('a brief of the most characters the host sends, each spelled long in JSON, is taken', async () => {

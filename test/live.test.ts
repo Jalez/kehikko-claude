@@ -2600,9 +2600,11 @@ describe('what the Inbox calls a conversation that has only the name it was give
     assign(dir, HERE, A, { label: placeName(dir, HERE) })
     const read = readPlaces(dir)
     if (!read.ok) throw new Error(read.error)
-    read.value.sessions[A]!.cutOff = { through: 1, open: [{ at: 1, kind: 'ended', summary: 'x', tasks: 1 }] }
-    expect(recordRows(read.value, dir, 2)[0]!.label).toMatch(new RegExp(`^${dir.split('/').at(-1)} · ${A.slice(0, 8)} · started [^:]+:\\d\\d: `))
-    expect(recordRows(read.value, dir, 2, new Map([[A, 'Tighten it']]))[0]!.label).toStartWith('Tighten it: ')
+    /* The record read is shared and frozen: the cut-off is laid on a copy of the test's own. */
+    const places = structuredClone(read.value)
+    places.sessions[A]!.cutOff = { through: 1, open: [{ at: 1, kind: 'ended', summary: 'x', tasks: 1 }] }
+    expect(recordRows(places, dir, 2)[0]!.label).toMatch(new RegExp(`^${dir.split('/').at(-1)} · ${A.slice(0, 8)} · started [^:]+:\\d\\d: `))
+    expect(recordRows(places, dir, 2, new Map([[A, 'Tighten it']]))[0]!.label).toStartWith('Tighten it: ')
   })
 
   test('nor in the notice, with nobody looking', async () => {
@@ -3046,8 +3048,10 @@ describe('an Inbox line nobody can tell apart is never made', () => {
     await w.runs.watch()
     const read = readPlaces(dir)
     if (!read.ok) throw new Error(read.error)
-    read.value.sessions[A]!.cutOff = { through: 1, open: [{ at: 1, kind: 'ended', summary: 'x', tasks: 1 }] }
-    const said = [...w.runs.activity(dir), ...recordRows(read.value, dir, 2), ...feed.got].map((one) => one.label)
+    /* The record read is shared and frozen: the cut-off is laid on a copy of the test's own. */
+    const places = structuredClone(read.value)
+    places.sessions[A]!.cutOff = { through: 1, open: [{ at: 1, kind: 'ended', summary: 'x', tasks: 1 }] }
+    const said = [...w.runs.activity(dir), ...recordRows(places, dir, 2), ...feed.got].map((one) => one.label)
     expect(said).toHaveLength(3)
     for (const label of said) expect(label).toContain(A.slice(0, 8))
     expect(said.join('\n')).not.toContain('Claude session')
