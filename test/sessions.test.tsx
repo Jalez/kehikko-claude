@@ -1623,39 +1623,31 @@ describe('what this page has on screen, said to the server', () => {
 describe('the feed, as the page opens it', () => {
   test('tells `attached` each time the stream opens, and asks nothing else', async () => {
     const { api: real } = await import('../src/api.ts')
-    const opened: FakeSource[] = []
-    class FakeSource {
-      readyState = 0
-      onopen: (() => void) | null = null
-      onmessage: ((message: { data: string }) => void) | null = null
-      onerror: (() => void) | null = null
-      constructor(readonly url: string) {
-        opened.push(this)
-      }
-      addEventListener() {}
-      close() {
-        this.readyState = 2
-      }
-    }
-    const was = globalThis.EventSource
+    /* The stream is read with `fetch`, carrying the page's ticket (protocol 2.152.0). The first answer says to come
+       back at once and ends, as a server going away does; the stream opens again by itself, and the second stays. */
     const fetched: string[] = []
     const wasFetch = globalThis.fetch
-    globalThis.EventSource = FakeSource as unknown as typeof EventSource
-    globalThis.fetch = (async (url: string) => (fetched.push(String(url)), new Response('{}'))) as typeof fetch
+    globalThis.fetch = (async (url: string) => {
+      const first = fetched.push(String(url)) === 1
+      const body = new ReadableStream<Uint8Array>({
+        start(stream) {
+          stream.enqueue(new TextEncoder().encode('retry: 1\n\n'))
+          if (first) stream.close()
+        },
+      })
+      return new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+    }) as typeof fetch
     try {
       let attached = 0
       const stop = real.feed!(true, { state() {}, notice() {}, attached: () => void attached++ }, P, 'page-abcdefgh')
-      expect(opened.length).toBe(1)
-      expect(opened[0]!.url).toContain('page=page-abcdefgh')
-      opened[0]!.onopen?.()
-      expect(attached).toBe(1)
-      /* The browser reconnecting by itself opens it again: said again. */
-      opened[0]!.onopen?.()
+      for (let wait = 0; attached < 2 && wait < 200; wait += 1) await new Promise((done) => setTimeout(done, 5))
       expect(attached).toBe(2)
       stop()
-      expect(fetched).toEqual([])
+      /* Nothing but the feed itself, each time with the page's id. */
+      expect(fetched).toHaveLength(2)
+      for (const url of fetched) expect(url).toContain('page=page-abcdefgh')
+      expect(fetched.every((url) => url.includes('api/feed'))).toBe(true)
     } finally {
-      globalThis.EventSource = was
       globalThis.fetch = wasFetch
     }
   })
