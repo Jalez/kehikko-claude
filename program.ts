@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs'
-import { open, readdir, stat } from 'node:fs/promises'
+import { constants, readFileSync, realpathSync } from 'node:fs'
+import { access, open, readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
 
@@ -304,7 +304,8 @@ export interface Program {
   name: string
   /** The file it is looked for under. */
   binary: string
-  find(env?: NodeJS.ProcessEnv): Found
+  /** Where it is installed: looked for without holding this process's one thread. A stand-in may answer at once. */
+  find(env?: NodeJS.ProcessEnv): Found | Promise<Found>
   supports(file: string): Promise<Able>
   /** An id for a session that does not exist yet. */
   newId(): string
@@ -430,19 +431,19 @@ function usualDirs(env: NodeJS.ProcessEnv): string[] {
   ]
 }
 
-function runnable(file: string): boolean {
+async function runnable(file: string): Promise<boolean> {
   try {
-    /* `statSync` follows a link, so a launcher that is a symlink to a version
+    /* `stat` follows a link, so a launcher that is a symlink to a version
        that has been deleted is not a binary. */
-    if (!statSync(file).isFile()) return false
-    accessSync(file, constants.X_OK)
+    if (!(await stat(file)).isFile()) return false
+    await access(file, constants.X_OK)
     return true
   } catch {
     return false
   }
 }
 
-function find(env: NodeJS.ProcessEnv = process.env): Found {
+async function find(env: NodeJS.ProcessEnv = process.env): Promise<Found> {
   const looked: string[] = []
   const usual = usualDirs(env)
   const dirs = [...(env.PATH ?? '').split(delimiter).filter(Boolean), ...usual]
@@ -450,7 +451,7 @@ function find(env: NodeJS.ProcessEnv = process.env): Found {
     if (looked.includes(dir)) continue
     looked.push(dir)
     const file = join(dir, BINARY)
-    if (runnable(file)) return { file, looked, usual }
+    if (await runnable(file)) return { file, looked, usual }
   }
   return { file: null, looked, usual }
 }
@@ -592,7 +593,7 @@ function answered(file: string, args: readonly string[], env?: NodeJS.ProcessEnv
 async function supports(file: string): Promise<Able> {
   let stamp = file
   try {
-    stamp = `${file}@${statSync(file).mtimeMs}`
+    stamp = `${file}@${(await stat(file)).mtimeMs}`
   } catch {
     /* Gone between being found and being asked. Unknown, like any other failure below. */
   }
@@ -622,13 +623,22 @@ async function supports(file: string): Promise<Able> {
  * after the directory it finds itself in and `/tmp` is `/private/tmp` there.
  */
 export function recordDirs(projectPath: string, env: NodeJS.ProcessEnv = process.env): string[] {
-  const spellings = [projectPath]
+  let real: string | null = null
   try {
-    const real = realpathSync(projectPath)
-    if (real !== projectPath) spellings.push(real)
+    real = realpathSync(projectPath)
   } catch {
     /* Not there. The spelling given is the only one there is. */
   }
+  return dirsOf(projectPath, real, env)
+}
+
+/** `recordDirs`, for a caller that can wait: the folder resolved without holding this process's one thread. */
+export async function recordDirsLater(projectPath: string, env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
+  return dirsOf(projectPath, await realpath(projectPath).catch(() => null), env)
+}
+
+function dirsOf(projectPath: string, real: string | null, env: NodeJS.ProcessEnv): string[] {
+  const spellings = real && real !== projectPath ? [projectPath, real] : [projectPath]
   return spellings.map((one) => join(configDir(env), 'projects', one.replace(/[^a-zA-Z0-9]/g, '-')))
 }
 
@@ -831,7 +841,7 @@ async function recorded(id: string, file: string): Promise<Recorded | null> {
 
 async function sessions(projectPath: string, also: readonly string[] = []): Promise<Recorded[]> {
   const found = new Map<string, Recorded>()
-  for (const dir of recordDirs(projectPath)) {
+  for (const dir of await recordDirsLater(projectPath)) {
     let names: string[] = []
     try {
       names = await readdir(dir)
@@ -899,7 +909,7 @@ const ELSEWHERE_MOST = 256
  */
 export async function recordFile(projectPath: string, id: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
   if (!SESSION_ID.test(id)) return null
-  for (const dir of recordDirs(projectPath, env)) {
+  for (const dir of await recordDirsLater(projectPath, env)) {
     const file = join(dir, `${id}.jsonl`)
     if (await isFile(file)) return file
   }

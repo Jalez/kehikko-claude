@@ -2,9 +2,10 @@ import { spaceOf } from 'kehikot-agent-kit/page/place'
 import { subSpacesNote } from 'kehikot-agent-kit/serve/sub-spaces'
 import type { SpaceNode } from 'kehikot-module-protocol'
 import type { BetweenTools } from 'kehikot-agent-kit/serve/between-tools'
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+
+import { keepLater, readKept } from './keptTexts.ts'
 
 import { checkToolCall, checkoutOf } from 'kehikot-module-protocol/serve'
 import { NOTICE_LIMITS, type BoardTold, CLI_TOOLS, doorCarriesPlace, guardSays, toolReading, researchLine, sessionNotes, subagentNotes, type NotesPlace, type NotesTold, type PlacedGuard, type WorkQueue } from 'kehikot-module-protocol'
@@ -157,7 +158,8 @@ export const RESEARCH_LINE = researchLine(SELF)
 
 export function readTold(file: string): Told | null {
   try {
-    const said = JSON.parse(readFileSync(file, 'utf8')) as { key?: unknown; version?: unknown; modules?: unknown; absent?: unknown; names?: unknown; said?: unknown; kehikkoSkills?: unknown; lines?: unknown; act?: unknown; versions?: unknown; host?: unknown; board?: unknown }
+    /* From memory once read (keptTexts.ts): asked at every prompt and between tool calls. */
+    const said = JSON.parse(readKept(file) ?? '') as { key?: unknown; version?: unknown; modules?: unknown; absent?: unknown; names?: unknown; said?: unknown; kehikkoSkills?: unknown; lines?: unknown; act?: unknown; versions?: unknown; host?: unknown; board?: unknown }
     const ids = (list: unknown): string[] | null => (Array.isArray(list) ? list.filter((one): one is string => typeof one === 'string') : null)
     const names = said.names && typeof said.names === 'object' && !Array.isArray(said.names) ? Object.fromEntries(Object.entries(said.names).filter((pair): pair is [string, string] => typeof pair[1] === 'string')) : undefined
     return {
@@ -216,16 +218,12 @@ export function toldWords(file: string): Said | null {
   return readTold(file)?.said ?? null
 }
 
+/**
+ * Known at once, and written after a quiet without holding the thread (keptTexts.ts): a burst of tool calls is one
+ * write, and the same again is none. Not written: the next prompt says it again, which is the most that costs.
+ */
 function writeTold(file: string, told: Told): void {
-  try {
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-    chmodSync(dirname(file), 0o700)
-    const temporary = `${file}.${process.pid}.tmp`
-    writeFileSync(temporary, JSON.stringify(told), { mode: 0o600 })
-    renameSync(temporary, file)
-  } catch {
-    /* Not kept: the next prompt says it again, which is the most that costs. */
-  }
+  keepLater(file, JSON.stringify(told))
 }
 
 /** A place filed under a key, with the names the record and the place it was started at know it by. */

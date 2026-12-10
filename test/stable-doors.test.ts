@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { doorConfigProblems, isStableDoor, keptFolderName, legacyKeptFolderName } from 'kehikot-module-protocol/serve'
 
 import { configDirOf, hostPlace, keptDirOf, keptOwner, withOwnDoor, writeKeptPlace, type SessionDoor } from '../doorConfig.ts'
+import { flushKept } from '../keptTexts.ts'
 import { Runs } from '../live.ts'
 import { ID } from '../manifest.ts'
 import { attach, markSession, tokenFor } from '../record.ts'
@@ -78,7 +79,7 @@ describe('kept folders are the starting host’s, and stale ones are rewritten',
   const SESSION = '33333333-3333-4333-8333-333333333333'
 
   /** A project whose record holds a background conversation, and the folder its kept files were in before 2.95.0. */
-  function conversation(doors: Record<string, string>, placePath?: string) {
+  async function conversation(doors: Record<string, string>, placePath?: string) {
     const project = scratch('kehikko-claude-stable-')
     const base = scratch('kehikko-claude-base-')
     attach(project, place, SESSION)
@@ -87,7 +88,7 @@ describe('kept folders are the starting host’s, and stale ones are rewritten',
     const legacy = join(configDirOf(base), legacyKeptFolderName(token))
     mkdirSync(legacy, { recursive: true })
     writeFileSync(join(legacy, 'mcp.json'), JSON.stringify({ mcpServers: Object.fromEntries(Object.entries(doors).map(([name, url]) => [name, { type: 'http', url: `${url}?kehikot-place=${token}` }])) }))
-    writeKeptPlace(legacy, { projectPath: placePath ?? project, projectId: null, key: 'epic=thesis;parts=-;kehikko=key:k1a2b3c4' })
+    await writeKeptPlace(legacy, { projectPath: placePath ?? project, projectId: null, key: 'epic=thesis;parts=-;kehikko=key:k1a2b3c4' })
     return { project, base, token, legacy }
   }
 
@@ -95,7 +96,7 @@ describe('kept folders are the starting host’s, and stale ones are rewritten',
     new Runs({ spawn: (() => { throw new Error('nothing is spawned here') }) as never, screen: (() => { throw new Error('no screen') }) as never, every: null, watchEvery: null, meterEvery: null, configBase: base, host: HOST, answers, doors: async () => doors })
 
   test('a session another host wrote over (doors on a host that is gone, place in its copy) is claimed and put back on the stable doors', async () => {
-    const { project, base, token, legacy } = conversation({ kehikko: `${SCRATCH}/mcp`, paper: `${SCRATCH}/m/kehikot.paper/mcp`, notes: 'http://127.0.0.1:7940/mcp' }, '/elsewhere/s2/proj/CS-DEGREE')
+    const { project, base, token, legacy } = await conversation({ kehikko: `${SCRATCH}/mcp`, paper: `${SCRATCH}/m/kehikot.paper/mcp`, notes: 'http://127.0.0.1:7940/mcp' }, '/elsewhere/s2/proj/CS-DEGREE')
     const r = runs(base, async () => false)
     expect(await r.repairKept(project)).toBe(1)
     expect(keptOwner(legacy)).toBe(HOST)
@@ -104,14 +105,15 @@ describe('kept folders are the starting host’s, and stale ones are rewritten',
     expect(doorConfigProblems(config, HOST)).toEqual([])
     expect(Object.keys(config.mcpServers).sort()).toEqual(['kehikko', 'kehikko-claude', 'paper'])
     for (const one of Object.values(config.mcpServers) as { url: string }[]) expect(isStableDoor(one.url, HOST)).toBe(true)
-    /* Its place is this project again. */
+    /* Its place is this project again: known at once, and on disk once written (without holding the thread). */
+    await flushKept()
     expect(JSON.parse(readFileSync(join(legacy, 'place.json'), 'utf8')).projectPath).toBe(project)
     /* Asked again: nothing left to do. */
     expect(await r.repairKept(project)).toBe(0)
   })
 
   test('the host’s own answer is what is written when it answers', async () => {
-    const { project, base, token, legacy } = conversation({ kehikko: `${SCRATCH}/mcp` })
+    const { project, base, token, legacy } = await conversation({ kehikko: `${SCRATCH}/mcp` })
     const r = runs(base, async () => false, [{ module: 'kehikot.notes', name: 'notes', url: `http://127.0.0.1:7940/mcp?kehikot-place=${token}`, transport: 'http' }])
     expect(await r.repairKept(project)).toBe(1)
     const config = JSON.parse(readFileSync(join(legacy, 'mcp.json'), 'utf8'))
@@ -119,7 +121,7 @@ describe('kept folders are the starting host’s, and stale ones are rewritten',
   })
 
   test('a folder another host that still answers has claimed is left to it; this host’s copy keeps its own', async () => {
-    const { project, base, token, legacy } = conversation({ kehikko: `${SCRATCH}/mcp` }, '/elsewhere/copy')
+    const { project, base, token, legacy } = await conversation({ kehikko: `${SCRATCH}/mcp` }, '/elsewhere/copy')
     writeFileSync(join(legacy, 'owner.json'), JSON.stringify({ host: SCRATCH }))
     const before = readFileSync(join(legacy, 'mcp.json'), 'utf8')
     const r = runs(base, async () => true)

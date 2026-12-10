@@ -11,12 +11,13 @@ import { ADOPT, DELIVER_PATH, ID, MANIFEST as DECLARED, VERSION } from './manife
 import { isKehikkoKey, kehikkoOf, placeKey, readPlaceKey, spaceKeyOf, type Place } from './place.ts'
 import { PROGRAM, headOf, home, type Program, type Recorded, type Running, type State } from './program.ts'
 import { inRecordedFolders } from './runFolder.ts'
-import { PLACE_TOKEN, WHERE, assign, detach, follow, homeOf, isDetached, listedAt, ownOf, projectRoot, readPlaces, readSettings, recordedIds, rekey, sessionsAt, writeSettings, type NamedPlace, type Places, type Settings } from './record.ts'
+import { PLACE_TOKEN, WHERE, assign, detach, follow, homeOf, isDetached, listedAt, ownOf, primePlaces, projectRoot, projectRootLater, readPlaces, readSettings, recordedIds, rekey, sessionsAt, settingsWritten, writeSettings, type NamedPlace, type Places, type Settings } from './record.ts'
 import { enable, enabled, hookCommand, settingsFile } from './hook.ts'
 import { here } from './here.ts'
 import { placeSpace } from './spaces.ts'
 import { isSkillPath, serveFrom, skillAt, skillDeclarations } from './skills.ts'
 import { contextWords, costSaid, percentOf, type Context } from './meter.ts'
+import { during } from './stall.ts'
 
 /** Claude Code, asked about each conversation in the folder it ran in (the kit's `inFolders`). */
 const FOLDERED = inRecordedFolders(PROGRAM)
@@ -129,8 +130,9 @@ const settings = settingsDoor({
     /* The kit's one check (`agentSettingIssue`): an unknown key, the protocol's type, a model's spelling, the folders. */
     const issue = agentSettingIssue(SETTINGS, key, value, foldersIssue)
     if (issue) return issue
-    const written = writeSettings(root.value, { [key]: value } as Partial<Settings>)
-    if (written.ok && key === 'folders') theRuns().settingsSaved(root.value)
+    const held = writeSettings(root.value, { [key]: value } as Partial<Settings>)
+    const written = held.ok ? await settingsWritten(root.value) : held
+    if (held.ok && key === 'folders') theRuns().settingsSaved(root.value)
     return written.ok ? null : written.error
   },
 })
@@ -342,18 +344,21 @@ export async function listing(
   /** The project's permanent id (`context.projectId`), when the page has one: what a run is matched by. */
   projectId: string | null = null,
 ): Promise<Listing | { ok: false; error: string }> {
-  const root = projectRoot(projectPath)
+  /* Nothing on this path touches the disk synchronously: the page asks it often, and of every conversation. */
+  const root = await projectRootLater(projectPath)
   if (!root.ok) return root
   /* A key an older page spelled (epic, parts and kehikko) is its space's: asked for under the one spelling. */
   const filed = spaceKeyOf(key)
   if (!filed) return { ok: false, error: 'That is not a place.' }
   key = filed
+  /* Read from disk once, here, if this process has not yet: every read after this one is the record in memory. */
+  await primePlaces(root.value)
   const recorded = readPlaces(root.value)
   if (!recorded.ok) return recorded
   /* The page framed in this project: the background sessions of all its places are listed from now on, viewed or not. */
   runs.know(root.value)
 
-  const found = program.find()
+  const found = await program.find()
   const able = found.file ? await program.supports(found.file) : { ok: true, missing: null, tells: false, lists: false }
   const live = runs.sessions()
   /* A session started before this project's folder was renamed is still this project's: it is
@@ -461,7 +466,7 @@ export async function listing(
         return home && home !== key && Object.hasOwn(read.value.places, home) ? [[id, placeSaid(read.value.places[home]!)]] : []
       }),
     ),
-    hook: enabled(),
+    hook: await enabled(),
     others: ordered(held, here, key, read.value).map(({ one, near }) => ({
       ...row(one.id),
       ...(near.length ? { near } : {}),
@@ -726,7 +731,12 @@ async function mcp(rpc: Rpc, token: string | null = null): Promise<Reply> {
  * The doors.
  * ------------------------------------------------------------------ */
 
-export async function answer(
+/** Every request, named for the stall log while it is answered (`stall.ts`): its method and path, never its query or body. */
+export function answer(method: string, path: string, query: URLSearchParams, body: Record<string, unknown> | null, ticket: string | null): Promise<Reply | null> {
+  return during(`${method} ${path}`, () => answerAt(method, path, query, body, ticket))
+}
+
+async function answerAt(
   method: string,
   path: string,
   query: URLSearchParams,
@@ -752,6 +762,11 @@ export async function answer(
   }
 
   if (!path.startsWith('/api/')) return null
+
+  /* The project's record read from disk, without holding the thread, the first time a door names the project: every
+     read of it on the way to the answer is then the record in memory (record.ts). */
+  const named = query.get('projectPath') ?? query.get('project') ?? (typeof body?.projectPath === 'string' ? body.projectPath : null)
+  if (named) await primePlaces(named)
 
   /* Settings, for the host (protocol 2.15.0): before the page's ticket rule, which it keeps itself. */
   const said = await settings(method, path, query, body, ticket)
@@ -945,9 +960,11 @@ export async function answer(
     if (Object.keys(said).length === 0) return bad('say whether conversations cut off by a restart are resumed, or whether sessions show the status line: true or false')
     const project = typeof body?.projectPath === 'string' ? body.projectPath : null
     const written = writeSettings(project, said)
-    const root = projectRoot(project)
-    if (written.ok && root.ok) theRuns().settingsSaved(root.value)
-    return written.ok ? ok({ ok: true, settings: written.value }) : bad(written.error)
+    if (!written.ok) return bad(written.error)
+    const saved = await settingsWritten(project)
+    const root = await projectRootLater(project)
+    if (root.ok) theRuns().settingsSaved(root.value)
+    return saved.ok ? ok({ ok: true, settings: written.value }) : bad(saved.error)
   }
 
   /* End a running session, because a person chose that one. Never asked OF a
@@ -983,7 +1000,7 @@ export async function answer(
 
   /* Whether sessions started outside Kehikot are reported, and the press that makes them so. */
   if (path === '/api/hook' && method === 'GET') {
-    return ok({ ok: true, enabled: enabled(), file: settingsFile(), command: hookCommand() })
+    return ok({ ok: true, enabled: await enabled(), file: settingsFile(), command: hookCommand() })
   }
   if (path === '/api/hook' && method === 'POST') {
     const done = enable()

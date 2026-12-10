@@ -29,7 +29,7 @@ for (let n = 1; n <= SPACES; n++) {
   writeFileSync(join(dir!, `${id(n)}.jsonl`), `${JSON.stringify({ type: 'user', message: { content: `work ${n}` } })}\n`)
   attach(project, placeOf(n), id(n), { label: `work ${n}` })
 }
-flushRecord()
+await flushRecord()
 
 describe('the record, in a project with many spaces', () => {
   test('is the same value for every read of one event, and nothing may change it', () => {
