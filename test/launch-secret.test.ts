@@ -44,10 +44,10 @@ describe('the doors a session is written', () => {
     expect(mcpConfig(DOORS, SECRET)).not.toContain('${')
   })
 
-  test('the files holding it are this user’s alone: 0600 in a 0700 folder', () => {
+  test('the files holding it are this user’s alone: 0600 in a 0700 folder', async () => {
     const base = mkdtempSync(join(tmpdir(), 'launch-doors-'))
-    const file = writeConfig(DOORS, base)
-    const kept = writeKeptConfig(DOORS, join(base, 'kept'))
+    const file = await writeConfig(DOORS, base)
+    const kept = await writeKeptConfig(DOORS, join(base, 'kept'))
     for (const one of [file, kept]) {
       expect(statSync(one).mode & 0o777).toBe(0o600)
       expect(statSync(join(one, '..')).mode & 0o777).toBe(0o700)
