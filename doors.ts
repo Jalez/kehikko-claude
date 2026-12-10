@@ -817,11 +817,12 @@ async function answerAt(
      module delivers to the conversations it runs there that have messages waiting (`messageDelivery`).
      The knock grants nothing: what a session may read is the host's to say when this module asks. */
   if (path === DELIVER_PATH)
-    return deliveryReply(method, body, async (project) => {
+    return deliveryReply(method, body, async (project, knock) => {
       /* A session in a turn asks at its next tool call (#558); one at its prompt is typed to, as before. */
       const root = projectRoot(project)
       theRuns().between.knocked(root.ok ? root.value : project)
-      return (await theRuns().delivery?.tick(project)) ?? 0
+      /* Only the sessions the knock names are asked about (protocol 2.162.0); none named, every one. */
+      return (await theRuns().delivery?.tick(project, knock.sessions)) ?? 0
     })
 
   /* Claude Code's SessionStart hook, through `started.sh`: a session started somewhere, in a
