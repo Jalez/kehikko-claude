@@ -5,7 +5,7 @@ import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { askedHosts, loopbackOrigin, doorConfigProblems, doorUrl, keptFolderName, legacyKeptFolderName, stableDoors, startingHost, tokenOnDoor } from 'kehikot-module-protocol/serve'
+import { launchHeaders, launchSecret, askedHosts, loopbackOrigin, doorConfigProblems, doorUrl, keptFolderName, legacyKeptFolderName, stableDoors, startingHost, tokenOnDoor } from 'kehikot-module-protocol/serve'
 
 import { forgetKept, readKept, writeKept } from './keptTexts.ts'
 import { ID } from './manifest.ts'
@@ -186,7 +186,8 @@ export async function hostPlace(asked: DoorsAsked, options: { env?: Record<strin
     try {
       const response = await (options.fetch ?? fetch)(`${origin}/host/place`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        /* A program's write to the host: it carries the launch key (protocol 2.148.0), none from an older host. */
+        headers: { 'content-type': 'application/json', ...launchHeaders(launchSecret(options.env ?? process.env)) },
         body: JSON.stringify({ module: ID, token: asked.token, project: asked.projectPath, projectId: asked.projectId, kehikko: asked.kehikko, messages: asked.messages !== false, ...(asked.notices ? { notices: true } : {}) }),
         signal: control.signal,
       })
@@ -276,10 +277,20 @@ function isDoor(raw: unknown): raw is SessionDoor {
   }
 }
 
-/** The JSON Claude Code reads with `--mcp-config`: one server per door. */
-export function mcpConfig(doors: readonly SessionDoor[]): string {
+/**
+ * The JSON Claude Code reads with `--mcp-config`: one server per door, each carrying the launch key
+ * (protocol 2.148.0) as its `Authorization` header when this module was started with one. Written as
+ * it is, not as `${KEHIKOT_LAUNCH_SECRET}`: Claude Code documents expanding variables in `.mcp.json`
+ * only, not in a `--mcp-config` file (code.claude.com/docs/en/mcp). The file holding it is 0600 in a
+ * 0700 folder of this user's (`writeConfig`, `writeKeptConfig`), the same protection as the host's own
+ * key file. Without a key (an older host) the doors are as they were.
+ */
+export function mcpConfig(doors: readonly SessionDoor[], secret: string | null = launchSecret()): string {
+  const headers = launchHeaders(secret)
   return JSON.stringify({
-    mcpServers: Object.fromEntries(doors.map((door) => [door.name, { type: door.transport === 'sse' ? 'sse' : 'http', url: door.url }])),
+    mcpServers: Object.fromEntries(
+      doors.map((door) => [door.name, { type: door.transport === 'sse' ? 'sse' : 'http', url: door.url, ...(secret ? { headers: { Authorization: headers.authorization } } : {}) }]),
+    ),
   })
 }
 
