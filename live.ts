@@ -8,8 +8,8 @@ import type { Duplex } from 'node:stream'
 import { PREPARE_SAYS, PROJECT_ID, projectFile, readProjectFile } from 'kehikot-module-protocol'
 import type { RunSockets } from 'kehikot-module-protocol/run'
 import { workFactsOf, WAKE_EVERY_MS, askHost, isStableDoor, messageDelivery, mintTicket, pasted, sameTicket, startingHost, watchKnownProjects, type DeliverySession, type KnownProjects, type KnownProjectsOptions } from 'kehikot-module-protocol/serve'
-import type { DeliveryState, KehikkoSkill, RecordedPlaceResult, SessionFacts } from 'kehikot-module-protocol'
-import { DECISION_EVENT, DELIVER_MOST, LIMITS, wakeMessages, REFUSED_EVENT, RESUME_WINDOW_MS, cutOffByRestart, keepsCutOffMark, restartOf, resumeLine, RESEARCH_COMPLETE_EVENT, STALLED_EVENT, TURN_EVENTS, TURN_KINDS, refusalEnd, refusalOf, refusalWords, toldReply, turnEnd, turnQuestion, type ActivityQuestion, type Refusal as Refused, type TurnEnd, type TurnKind } from 'kehikot-module-protocol'
+import type { DeliveryState, MessageReadResult, KehikkoSkill, RecordedPlaceResult, SessionFacts } from 'kehikot-module-protocol'
+import { DECISION_EVENT, wakeMessages, REFUSED_EVENT, RESUME_WINDOW_MS, cutOffByRestart, keepsCutOffMark, restartOf, resumeLine, RESEARCH_COMPLETE_EVENT, STALLED_EVENT, TURN_EVENTS, TURN_KINDS, refusalEnd, refusalOf, refusalWords, toldReply, turnEnd, turnQuestion, type ActivityQuestion, type Refusal as Refused, type TurnEnd, type TurnKind } from 'kehikot-module-protocol'
 
 import { emptyPrompt, promptAfter, typedByPerson, type Prompt } from 'kehikot-agent-kit/page/input'
 import { Gauges } from './gauges.ts'
@@ -4899,18 +4899,17 @@ export function keptProjects(runs: Pick<Runs, 'know'>, options: Partial<Omit<Kno
  * safety. `sessions` is the runs' own list; the conformance test hands it one session to watch the loop idle.
  */
 export function deliveryOf(runs: Runs, log: (line: string) => void = () => {}, sessions: () => DeliverySession[] = () => runs.deliverySessions(), ask: typeof askHost = askHost) {
-  /* As delivery asks by itself, except for a conversation listed only for its question (`answersOnly`): what wakes
+  /* What the protocol's delivery keeps of a peek (2.163.0, `messages.peek`: every session due in one question), except for a conversation listed only for its question (`answersOnly`): what wakes
      that one is a word to it alone — the person's, or another conversation's once per question (#694, `answersQuestion`);
      never a module's notice. */
-  const read = async (token: string, unread: boolean) => {
-    const asked = await ask('messages.read', unread ? { token, unread: true, limit: DELIVER_MOST } : { token, limit: LIMITS.MESSAGES_READ }, { module: 'kehikot.claude' })
-    if (unread || !asked.ok || !runs.answersOnly.has(token)) return asked
+  const filter = (token: string, data: MessageReadResult): MessageReadResult => {
+    if (!runs.answersOnly.has(token)) return data
     const once = runs.wakes.mayWakeFor(token)
-    const messages = wakeMessages(asked.data).filter((one) => answersQuestion(one, once))
-    return { ...asked, data: { ...asked.data, messages, unread: messages.length } }
+    const messages = wakeMessages(data).filter((one) => answersQuestion(one, once))
+    return { ...data, messages, unread: messages.length }
   }
   /* A refused session is asked again after a backoff, by the protocol's loop (2.157.0). */
-  return messageDelivery({ module: 'kehikot.claude', queues: true, sessions, read, type: (key, text) => runs.deliver(key, text), resume: (key, text) => runs.resumeFor(key, text), log })
+  return messageDelivery({ module: 'kehikot.claude', queues: true, sessions, filter, asker: ask, type: (key, text) => runs.deliver(key, text), resume: (key, text) => runs.resumeFor(key, text), log })
 }
 
 /** How long one listing of the sessions serves every project's delivery: the looks of one moment read the files once. */
