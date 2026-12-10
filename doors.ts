@@ -860,7 +860,9 @@ async function answerAt(
      what Claude Code reads from a hook, or nothing (204). */
   if (path === '/api/context') {
     if (method !== 'POST') return bad('this door takes POST', 405)
-    const said = await theRuns().context(query.get('event') ?? '', (query.get('session') ?? '').slice(0, 64), ticket)
+    const event = query.get('event') ?? ''
+    /* At PermissionRequest the hook's payload is the body: a few words of the tool and its command are kept (`waitingOf`). */
+    const said = await theRuns().context(event, (query.get('session') ?? '').slice(0, 64), ticket, event === 'PermissionRequest' ? body : undefined)
     return said ? { status: 200, body: null, raw: { bytes: JSON.stringify(said), type: 'application/json' } } : { status: 204, body: null }
   }
 

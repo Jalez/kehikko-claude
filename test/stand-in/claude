@@ -82,7 +82,15 @@ if [ "$1" = "--help" ]; then
     [ -z "$STANDIN_NOPLUGINS" ] && echo "  --plugin-dir <path>      Load a plugin from a directory or .zip for this session only"
     [ -n "$STANDIN_BG" ] && echo "  --bg, --background       Start the session in the background and return immediately"
     if [ -z "$STANDIN_NOREADS" ]; then
-      echo "  --permission-mode <mode>  Permission mode to use for the session (choices: \"acceptEdits\", \"bypassPermissions\", \"default\", \"plan\")"
+      # Wrapped over lines as the real help wraps it. STANDIN_NOAUTO=1 lists the modes of a copy from before auto mode.
+      echo "  --permission-mode <mode>  Permission mode to use for the session"
+      if [ -n "$STANDIN_NOAUTO" ]; then
+        echo "                            (choices: \"acceptEdits\", \"bypassPermissions\", \"default\", \"plan\")"
+      else
+        echo "                            (choices: \"acceptEdits\", \"auto\","
+        echo "                            \"bypassPermissions\", \"manual\","
+        echo "                            \"dontAsk\", \"plan\")"
+      fi
       echo "  --disallowedTools, --disallowed-tools <tools...>  Comma or space-separated list of tool names to deny"
     fi
     if [ -z "$STANDIN_NOAGENTS" ]; then

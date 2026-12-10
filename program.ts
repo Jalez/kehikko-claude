@@ -54,8 +54,12 @@ import { personEnv } from 'kehikot-module-protocol/serve'
  * off mid-turn, behind a setting the person can turn off (`RESUME_LINE` in
  * live.ts), and the brief of a task Kehikot starts (`startTask`), as the first
  * prompt of the conversation started for it. And no flag
- * that widens what the program may do. One flag pair narrows it: a conversation that only reads (protocol 2.126.0)
- * is run in plan mode with the tools that change something refused (`readOnly`), on every start and resume. `fresh` and `resume` name a session;
+ * that widens what the program may do unless the person chose it: a conversation Kehikot starts for a
+ * space runs in the permission mode the person picked for those ("Permission mode for runs that spaces
+ * start", `permits`), never `bypassPermissions`, and a conversation the person opens never gets it. One
+ * flag pair narrows it: a conversation that only reads (protocol 2.126.0)
+ * is run in plan mode with the tools that change something refused (`readOnly`), on every start and resume,
+ * and that wins over the mode above. `fresh` and `resume` name a session;
  * `reports` adds, for a copy that can take it, the one other thing on the
  * command line — the program's own hooks, pointed at this module, and its
  * status line (`statusLine`, which runs the person's own first, or prints
@@ -74,6 +78,10 @@ import { personEnv } from 'kehikot-module-protocol/serve'
  *                                                     a conversation of a place's, started or resumed in the background
  *     claude stop <handle>                            a background session of this module's, ended by a person
  *     claude rm <handle>                              one this module started that nobody ever typed into
+ *
+ * A start or resume of a conversation that only reads also carries `--permission-mode plan --disallowedTools=…`
+ * (`readOnly`); one of a conversation Kehikot started for a space, `--permission-mode <the person's choice>`
+ * (`permits`), unless the person's choice is their own default.
  *
  * `agents --json` and `attach` were added for the eighth question, deliberately.
  * Neither carries a prompt or a permission. `<uuid>` is an id this module minted or
@@ -157,6 +165,8 @@ export interface Able {
   plugins?: boolean
   /** Whether this copy can be held to reading (`--permission-mode` and `--disallowedTools`): what a conversation that only reads is run with (`readOnly`). */
   reads?: boolean
+  /** The modes this copy's `--permission-mode` lists as its choices, as its help spells them: what `permits` may pass. */
+  modes?: string[]
   /**
    * Whether this copy runs a session in the background and can stop one (`--bg`, `stop`, `rm`):
    * how a conversation outlives this module's process. Only with `lists`, since a background
@@ -374,6 +384,11 @@ export interface Program {
   backgroundArgs?(resume: string | null, name: string | undefined, saved: boolean, line?: string): string[]
   /** Protocol 2.126.0: the flags that hold a run to reading, added to every start and resume of a conversation that only reads. */
   readOnly?(): string[]
+  /**
+   * The flags that run a conversation Kehikot started for a space in the permission mode the person chose for those
+   * (`spaceRunMode`): none for their own default, and none for a mode this copy does not list (`Able.modes`).
+   */
+  permits?(mode: string, able: Able): string[]
   /** Start or wake a session in the background, in `cwd`: `claude --bg <args>`. Only for a copy whose `supports()` said `backgrounds`. */
   background?(file: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv): Promise<Backgrounded>
   /** Stop a background session by its handle; its conversation is kept. False when the program did not say it did. */
@@ -540,6 +555,30 @@ const READS = ['--permission-mode <', '--disallowedTools']
 export const READ_ONLY_DENIED = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash', 'ExitPlanMode'] as const
 
 /**
+ * The permission modes a copy's help lists for `--permission-mode`. From the help of the copy installed on 2026-12-10:
+ *
+ *     --permission-mode <mode>   Permission mode to use for the session
+ *                                (choices: "acceptEdits", "auto",
+ *                                "bypassPermissions", "manual",
+ *                                "dontAsk", "plan")
+ *
+ * The choices wrap over lines, so everything up to the closing parenthesis is read. None for a help without them.
+ */
+export function permissionModes(help: string): string[] {
+  const listed = /--permission-mode <[^>]*>[^(]*\(choices:([^)]*)\)/.exec(help)?.[1] ?? ''
+  return [...listed.matchAll(/"([A-Za-z]{1,32})"/g)].map((one) => one[1]!)
+}
+
+/**
+ * `--permission-mode <mode>` for a conversation Kehikot started for a space (`spaceRunMode` in settings.ts): nothing for
+ * the person's own default, for a mode this copy does not list, or for `bypassPermissions`, which is never offered.
+ */
+export function spaceRunFlags(mode: string, able: Pick<Able, 'modes'>): string[] {
+  if (mode === 'bypassPermissions' || !able.modes?.includes(mode)) return []
+  return ['--permission-mode', mode]
+}
+
+/**
  * What a copy that runs sessions in the background has: the flag, and the commands that stop and
  * remove one. From the help of 2.1.306:
  *
@@ -603,11 +642,11 @@ async function supports(file: string): Promise<Able> {
   /* Nothing was learned, so nothing extra is passed either: a flag this copy
      turned out not to have would stop it from starting at all. */
   const said: Able = !stdout
-    ? { ok: true, missing: null, tells: false, lists: false, names: false, configures: false, plugins: false, backgrounds: false, reads: false }
+    ? { ok: true, missing: null, tells: false, lists: false, names: false, configures: false, plugins: false, backgrounds: false, reads: false, modes: [] }
     : (() => {
         const missing = NEEDS.find((flag) => !stdout.includes(flag)) ?? null
         const lists = LISTS.every((command) => command.test(stdout))
-        return { ok: missing === null, missing, tells: stdout.includes(TELLS), lists, names: stdout.includes(NAMES), configures: stdout.includes(CONFIGURES), plugins: stdout.includes(PLUGINS), backgrounds: lists && BACKGROUNDS.every((one) => one.test(stdout)), reads: READS.every((one) => stdout.includes(one)) }
+        return { ok: missing === null, missing, tells: stdout.includes(TELLS), lists, names: stdout.includes(NAMES), configures: stdout.includes(CONFIGURES), plugins: stdout.includes(PLUGINS), backgrounds: lists && BACKGROUNDS.every((one) => one.test(stdout)), reads: READS.every((one) => stdout.includes(one)), modes: permissionModes(stdout) }
       })()
   able.set(stamp, said)
   return said
@@ -1387,6 +1426,7 @@ export const PROGRAM: Program = {
   background,
   /* Protocol 2.126.0. One argument each, so no flag takes a word that follows it. */
   readOnly: () => ['--permission-mode', 'plan', `--disallowedTools=${READ_ONLY_DENIED.join(',')}`],
+  permits: spaceRunFlags,
   stop: (file, handle, env) => command('stop', file, handle, env),
   remove: (file, handle, env) => command('rm', file, handle, env),
 }
