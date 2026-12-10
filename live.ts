@@ -47,6 +47,7 @@ import { ID } from './manifest.ts'
 import { stepRecorder } from './stepRecord.ts'
 import { QuestionWakes, answersQuestion } from 'kehikot-agent-kit/serve/answer-wake'
 import { during } from './stall.ts'
+import { boxOnScreen, type BufferedTerminal } from './promptBox.ts'
 
 /**
  * The sessions that are running, and the socket a page watches one through.
@@ -335,6 +336,14 @@ export const COMMANDS = { compact: '/compact', clear: '/clear' } as const
 export type Command = keyof typeof COMMANDS
 /** How long after a command's text its Enter is typed: Claude Code's command menu settles on what was typed first (measured on 2.1.310). */
 const ENTER_AFTER = 250
+/**
+ * How long after the person's last key, unless it sent their line, Kehikot still counts them as typing and
+ * types nothing at the prompt (#751): a key on its way to the screen, or one that emptied the line for a
+ * moment, is not a free prompt.
+ */
+export const TYPING_QUIET_MS = 4_000
+/** How long after Kehikot's own Enter the person's keys held meanwhile are handed on: its line is taken first, alone. */
+const HELD_AFTER = 100
 /** How recently a conversation was used for a message to resume it when it is asleep: older unread messages are never unread (`MESSAGES_UNREAD_MS`). */
 const ASLEEP_FOR = 24 * 60 * 60_000
 /** How long a session resumed for a message, opened here, is given to come to its prompt before what came is typed, and a task's to take its brief. */
@@ -616,6 +625,8 @@ export interface Screen {
   resize(cols: number, rows: number): void
   /** The screen and its scrollback, as bytes a fresh emulator can be written. */
   serialize(): string
+  /** What Claude Code's input box holds on screen now, whoever typed it (`promptBox.ts`); null when no box is on screen. */
+  input?(): string | null
   dispose(): void
 }
 
@@ -809,6 +820,12 @@ export interface Run {
   idleAt: number
   /** What is typed at its prompt and not sent, counted (`promptAfter` in input.ts). */
   prompt: Prompt
+  /**
+   * The person's keys that came while Kehikot was typing at its prompt (`typeAtPrompt`): held, and handed on
+   * after its Enter, so nothing the person types goes out inside Kehikot's line or splits it (#751). Absent or
+   * null: nothing is being typed.
+   */
+  holding?: string[] | null
 }
 
 /** A conversation's place, as this module's record says it: what `/api/kehikot/place` answers. */
@@ -2289,7 +2306,7 @@ export class Runs {
   standing(run: Run): { state: DeliveryState; why: string } {
     if (run.what !== 'session' || run.ended) return { state: 'unknown', why: 'The session is not running.' }
     if (!run.settled) return { state: 'unknown', why: 'Nothing has been said in this conversation yet.' }
-    if (run.prompt.chars > 0) return { state: 'typing', why: 'Something is typed at Claude’s prompt and not sent. Send it or clear it first.' }
+    if (this.typing(run)) return { state: 'typing', why: 'Something is typed at Claude’s prompt and not sent. Send it or clear it first.' }
     const said: { at: number; idle: boolean; why: string; state: DeliveryState }[] = []
     const busy = 'Claude is working. Compact and Clear wait until it is back at its prompt.'
     const asking = 'Claude is waiting for an answer on screen.'
@@ -2313,6 +2330,65 @@ export class Runs {
     if (newest.at <= run.prompt.sentAt + taken) return { state: 'busy', why: 'Claude has not been seen at its prompt since a line was sent to it.' }
     /* Not what it prints: an idle program redraws when its terminal gains or loses the keyboard (measured), so printing says nothing here. */
     return { state: 'idle', why: '' }
+  }
+
+  /**
+   * Whether the person has something at the prompt (#751): keys counted through this terminal and not sent,
+   * or text in the input box on screen, whoever typed it — a background session's box is the session's, and
+   * a draft from before this view attached, or from the same session attached elsewhere, never came through
+   * these keys. Nothing is typed at the prompt while this holds: not Compact or Clear, not a message.
+   */
+  private typing(run: Run): boolean {
+    if (run.prompt.chars > 0) return true
+    let shown: string | null = null
+    try {
+      shown = run.screen.input?.() ?? null
+    } catch {
+      shown = null
+    }
+    return Boolean(shown)
+  }
+
+  /**
+   * Whether the person pressed a key in the last `TYPING_QUIET_MS` that did not send a line (#751): a message
+   * waits for them to stop, even when the line is empty for a moment. Not Compact and Clear, which are the
+   * person's own press.
+   */
+  private typedLately(run: Run): boolean {
+    return !run.prompt.sent && run.typedAt > 0 && this.now() - run.typedAt < TYPING_QUIET_MS
+  }
+
+  /** Where a run stands for a message typed into it: `standing`, and `typing` while the person typed a moment ago (`typedLately`). */
+  private deliveryState(run: Run): DeliveryState {
+    const state = this.standing(run).state
+    return (state === 'idle' || state === 'busy') && this.typedLately(run) ? 'typing' : state
+  }
+
+  /**
+   * Type Kehikot's own line at the prompt and send it (#751): `text`, then Enter `ENTER_AFTER` later. The
+   * person's keys that come meanwhile are held (`holding`), and handed on `HELD_AFTER` after the Enter, so
+   * they begin a line of their own and none of them is sent inside this one. The caller has checked that
+   * nothing is at the prompt (`standing`).
+   */
+  private typeAtPrompt(run: Run, text: string): void {
+    run.holding = []
+    run.pty.write(text)
+    setTimeout(() => {
+      if (run.ended) {
+        run.holding = null
+        return
+      }
+      run.pty.write('\r')
+      setTimeout(() => this.release(run), HELD_AFTER).unref?.()
+    }, ENTER_AFTER).unref?.()
+  }
+
+  /** Hand on the person's keys held while Kehikot typed (`typeAtPrompt`), in order, as if they came now. */
+  private release(run: Run): void {
+    const held = run.holding ?? []
+    run.holding = null
+    if (run.ended) return
+    for (const data of held) this.type(run, data)
   }
 
   /** Say a run's context, and whether Compact and Clear can be pressed, to its viewers when it changed — and to `viewer` regardless. */
@@ -2351,15 +2427,13 @@ export class Runs {
     if (why) return why
     const text = COMMANDS[which]
     const now = this.now()
-    run.prompt = { chars: 0, sentAt: now + ENTER_AFTER }
+    /* Pressed by the person themself, and sent: it does not hold Kehikot's typing back as their keys would (`typing`). */
+    run.prompt = { chars: 0, sentAt: now + ENTER_AFTER, sent: true }
     run.touched = true
     run.stirredAt = now
     run.attendedAt = now
     run.typedAt = now
-    run.pty.write(text)
-    setTimeout(() => {
-      if (!run.ended) run.pty.write('\r')
-    }, ENTER_AFTER).unref?.()
+    this.typeAtPrompt(run, text)
     this.log(`claude: ${text} typed into ${run.settled}, on a person's press in the page`)
     void this.meter(run)
     return true
@@ -2390,7 +2464,7 @@ export class Runs {
         key,
         token: run.token,
         own: run.token !== null && (run.joined === null || run.owned),
-        state: this.standing(run).state,
+        state: this.deliveryState(run),
         wake: settings.wakeOnMessages,
         act: settings.actOnMessages,
       })
@@ -2437,22 +2511,22 @@ export class Runs {
    * Type messages (`typedMessages`: Kehikot's frame around each sender's words) into a session's
    * prompt as one bracketed paste and send it, through the pty the person's keys go to, exactly as
    * Compact and Clear are typed. At its prompt, or while it works — Claude Code takes a line typed
-   * during a turn as the next prompt. Never into a question on screen or text the person has not
-   * sent. False when it cannot be now.
+   * during a turn as the next prompt; the protocol's loop waits for its prompt (`queues: false`, #751),
+   * since a working session hears its messages between tool calls (`PostToolUse`, #558) with nothing
+   * typed. Never into a question on screen, nor while the person has text at the prompt or is typing
+   * (`typing`); their keys that come while it is typed wait for its Enter (`typeAtPrompt`). False when
+   * it cannot be now, and the loop tries again at a later look.
    */
   deliver(key: string, text: string): boolean {
     const run = this.runOf(key)
     if (!run || run.rested) return false
-    const state = this.standing(run).state
+    const state = this.deliveryState(run)
     if (state !== 'idle' && state !== 'busy') return false
     if (!text.trim()) return false
     const now = this.now()
     run.prompt = { chars: 0, sentAt: now + ENTER_AFTER }
     run.stirredAt = now
-    run.pty.write(pasted(text))
-    setTimeout(() => {
-      if (!run.ended) run.pty.write('\r')
-    }, ENTER_AFTER).unref?.()
+    this.typeAtPrompt(run, pasted(text))
     /* A reply the person sent from the Inbox answers it; a module's or another session's note does not. */
     if (text.includes(PERSON_FRAME)) this.answered(run)
     this.log(`claude: a message came for ${run.settled ?? run.id}, ${state === 'idle' ? 'idle at its prompt' : 'working'}; typed into it`)
@@ -4605,6 +4679,11 @@ export class Runs {
    */
   type(run: Run, data: string): void {
     if (run.ended) return
+    /* Kehikot is typing its own line at the prompt: the person's keys wait for its Enter (#751). */
+    if (run.holding && typedByPerson(data)) {
+      run.holding.push(data)
+      return
+    }
     if (typedByPerson(data)) {
       run.touched = true
       run.stirredAt = this.now()
@@ -4909,7 +4988,7 @@ export function deliveryOf(runs: Runs, log: (line: string) => void = () => {}, s
     return { ...data, messages, unread: messages.length }
   }
   /* A refused session is asked again after a backoff, by the protocol's loop (2.157.0). */
-  return messageDelivery({ module: 'kehikot.claude', queues: true, sessions, filter, asker: ask, type: (key, text) => runs.deliver(key, text), resume: (key, text) => runs.resumeFor(key, text), log })
+  return messageDelivery({ module: 'kehikot.claude', queues: false, sessions, filter, asker: ask, type: (key, text) => runs.deliver(key, text), resume: (key, text) => runs.resumeFor(key, text), log })
 }
 
 /** How long one listing of the sessions serves every project's delivery: the looks of one moment read the files once. */
@@ -5016,7 +5095,7 @@ export function theRuns(log: (line: string) => void = () => {}): Runs {
   })
   held[HELD] = runs
   /* A message to a session idle at its prompt wakes it (protocol 2.43.0): the protocol's rule, typed through `wake`. */
-  /* Claude Code takes a line typed during a turn as its next prompt: a working session is typed into at once. */
+  /* A working session is not typed into (#751): it hears its messages between its tool calls (`PostToolUse`, #558), and what is left is typed once it is back at its prompt with nothing of the person's there. */
   const delivery = deliveriesOf(
     () => runs.deliverySessions(),
     (key) => runs.deliveryProjects.get(key),
@@ -5072,6 +5151,7 @@ export async function headless(cols: number, rows: number): Promise<Screen> {
     write: (data, done) => terminal.write(data, done),
     resize: (c, r) => terminal.resize(c, r),
     serialize: () => serializer.serialize(),
+    input: () => boxOnScreen(terminal as unknown as BufferedTerminal),
     dispose: () => terminal.dispose(),
   }
 }

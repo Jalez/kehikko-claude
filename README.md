@@ -625,8 +625,18 @@ indented. A typed message is counted delivered: the notes and `read_messages({ u
 not say it again, and `read_messages` keeps it as history.
 
 - **At its prompt**: typed a couple of seconds after the session settled.
-- **Working**: typed at once — Claude Code takes a line typed during a turn as its next prompt.
+- **Working**: not typed (Jalez/kehikko#751). It hears its messages between its tool calls (the
+  `PostToolUse` hook, #558), with nothing typed into a box the person may be writing in; what is left
+  is typed once it is back at its prompt.
 - **Waiting for an answer on screen, or with something typed and unsent**: never typed into; it waits.
+  "Something typed" is what the person's keys put at the prompt through this terminal, a key in the
+  last 4 seconds that did not send a line, and any text in Claude Code's input box on screen, whoever
+  put it there (`promptBox.ts`): a background session's box is the session's, so a draft from before
+  this view attached, or from the same session attached elsewhere, never came through these keys. It
+  is retried at the delivery loop's next look; nothing new polls.
+- **The person types while a message goes in**: their keys wait for its Enter (250 ms) and follow it
+  a moment later, in order, as a line of their own, so nothing of theirs is sent inside the message
+  and nothing of it is split.
 - **Put away** (quiet 30 minutes) **or not open since a restart**, a conversation of this module's
   with a place, used in the last day (asking you something, however long ago: then by your own answer
   to it and nothing else): resumed in the background with the messages as its first
