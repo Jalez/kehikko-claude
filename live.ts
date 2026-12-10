@@ -1484,7 +1484,7 @@ export class Runs {
   private readonly followers = new Set<Follower>()
   /** Notices no page was there to take, oldest first. */
   /** The message delivery running for this server, when there is one: the host's knock asks it to look now, at the project it names. */
-  delivery: { tick(project?: string): Promise<number> } | null = null
+  delivery: { tick(project?: string, sessions?: readonly string[]): Promise<number> } | null = null
   /** The project folder of each session last listed for delivery (`deliverySessions`), by key. */
   readonly deliveryProjects = new Map<string, string>()
   private readonly held: Notice[] = []
@@ -4930,7 +4930,7 @@ export const LISTED_FOR_MS = 250
 
 /** One project's delivery, as `deliveriesOf` drives it. */
 export interface ProjectDelivery {
-  tick(): Promise<number>
+  tick(sessions?: readonly string[]): Promise<number>
   look(): Promise<number>
 }
 
@@ -4982,15 +4982,18 @@ export function deliveriesOf(
     return done
   }
   return {
-    /** A knock: the project's sessions are asked about now. Without a project (an older host): every project's. */
-    async tick(project?: string): Promise<number> {
+    /**
+     * A knock: the project's sessions are asked about now — only those it names (`sessions`, protocol 2.162.0), else
+     * every one. Without a project (an older host): every project's.
+     */
+    async tick(project?: string, sessions?: readonly string[]): Promise<number> {
       sweep()
       if (project !== undefined) {
         const root = rootOf(project)
-        return each.has(root) ? of(root).tick() : 0
+        return each.has(root) ? of(root).tick(sessions) : 0
       }
       let done = 0
-      for (const one of [...each.values()]) done += await one.tick()
+      for (const one of [...each.values()]) done += await one.tick(sessions)
       return done
     },
     look: lookAll,
