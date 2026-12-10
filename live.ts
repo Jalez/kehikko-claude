@@ -7,7 +7,7 @@ import type { Duplex } from 'node:stream'
 
 import { PREPARE_SAYS, PROJECT_ID, projectFile, readProjectFile } from 'kehikot-module-protocol'
 import type { RunSockets } from 'kehikot-module-protocol/run'
-import { workFactsOf, HOST_DOOR_MODULE, WAKE_EVERY_MS, askHost, isStableDoor, messageDelivery, mintTicket, pasted, sameTicket, startingHost, watchKnownProjects, type DeliverySession, type KnownProjects, type KnownProjectsOptions } from 'kehikot-module-protocol/serve'
+import { workFactsOf, WAKE_EVERY_MS, askHost, isStableDoor, messageDelivery, mintTicket, pasted, sameTicket, startingHost, watchKnownProjects, type DeliverySession, type KnownProjects, type KnownProjectsOptions } from 'kehikot-module-protocol/serve'
 import type { DeliveryState, KehikkoSkill, RecordedPlaceResult, SessionFacts } from 'kehikot-module-protocol'
 import { DECISION_EVENT, DELIVER_MOST, LIMITS, wakeMessages, REFUSED_EVENT, RESUME_WINDOW_MS, cutOffByRestart, keepsCutOffMark, restartOf, resumeLine, RESEARCH_COMPLETE_EVENT, STALLED_EVENT, TURN_EVENTS, TURN_KINDS, refusalEnd, refusalOf, refusalWords, toldReply, turnEnd, turnQuestion, type ActivityQuestion, type Refusal as Refused, type TurnEnd, type TurnKind } from 'kehikot-module-protocol'
 
@@ -37,7 +37,7 @@ import { readKeptGuards, writeKeptGuards } from './restarted.ts'
 import { repair as repairHook } from './hook.ts'
 import { heldSkills, removePlugin, sessionPlugin, statusScriptIn, sweepKits, writeComposer, writeOwnStatusLine, writeUnguarded } from './skills.ts'
 import { WorkQueueLookup, askedProviders, keptAt, type FindProviders } from './workQueue.ts'
-import { answersAt, claimable, configDirOf, freshToken, handedDoors, hostDoors, hostPlace, keptDirOf, keptDoors, keptPlace, keptProblems, legacyKeptDirOf, onStartingHost, removeConfig, sweepKept, writeConfig, withOwnDoor, writeKeptConfig, writeKeptOwner, writeKeptPlace, type DoorsAsked, type HostPlace, type SessionDoor } from './doorConfig.ts'
+import { answersAt, claimable, configDirOf, freshToken, handedDoors, hostDoors, hostPlace, keptDirOf, keptDoors, keptDoorsRead, keptPlace, lastHanded, keptProblems, legacyKeptDirOf, onStartingHost, removeConfig, sweepKept, writeConfig, withOwnDoor, writeKeptConfig, writeKeptOwner, writeKeptPlace, type DoorsAsked, type HostPlace, type SessionDoor } from './doorConfig.ts'
 import { readPlaceKey } from './place.ts'
 import { extraFolders, folderFlags, refusedLine, sameFolders } from './folders.ts'
 import { AGENT_ID, AGENT_TYPE, FOUND_MOST, isResearch, subagentMeta, type Found, type Told } from './research.ts'
@@ -2917,9 +2917,8 @@ export class Runs {
       const kehikko = place?.kehikko && 'key' in place.kehikko ? place.kehikko.key : null
       const projectId = await projectIdAt(projectPath)
       const asked = await this.startPlace({ projectPath, projectId, token, kehikko, messages: false }).catch(() => null)
-      /* A kept file names no module: the host's own door is the one under its name; a module's raw port says nothing of which module, and goes. */
-      const named = had.map((door) => (door.module || door.name !== HOST_DOOR_MODULE ? door : { ...door, module: HOST_DOOR_MODULE }))
-      const doors = asked?.answered && asked.doors ? asked.doors : withOwnDoor(onStartingHost(named, host, token), host, token) ?? []
+      /* Not answered: the doors it was last handed, onto the stable address (`lastHanded`); a module's raw port says nothing of which module, and goes. */
+      const doors = asked?.answered && asked.doors ? asked.doors : lastHanded(had, host, token) ?? []
       try {
         await writeKeptConfig(doors, kept)
         if (place) this.issue(token, { projectPath, projectId, place }, kept)
@@ -2942,13 +2941,50 @@ export class Runs {
   private async startPlace(asked: DoorsAsked): Promise<{ doors: SessionDoor[] | null; kehikkoSkills: KehikkoSkill[] | null; answered: boolean }> {
     /* This module's own door is always among them, with the token (`withOwnDoor`, issue #80). */
     const host = this.host()
+    let handed: SessionDoor[] | null
+    let kehikkoSkills: KehikkoSkill[] | null
     if (this.options.doors) {
       const doors = await this.options.doors(asked).catch(() => null)
       const placed = this.options.place ? await this.options.place(asked).catch(() => null) : null
-      return { doors: withOwnDoor(doors && onStartingHost(doors, host, asked.token), host, asked.token), kehikkoSkills: placed?.kehikkoSkills ?? null, answered: doors !== null }
+      handed = doors && onStartingHost(doors, host, asked.token)
+      kehikkoSkills = placed?.kehikkoSkills ?? null
+    } else {
+      const got = await hostPlace(asked).catch(() => null)
+      handed = got?.doors ?? null
+      kehikkoSkills = got?.kehikkoSkills ?? null
     }
-    const got = await hostPlace(asked).catch(() => null)
-    return { doors: withOwnDoor(got?.doors ?? null, host, asked.token), kehikkoSkills: got?.kehikkoSkills ?? null, answered: got !== null }
+    const kept = PLACE_TOKEN.test(asked.token) ? keptDirOf(asked.token, this.options.configBase, host) : null
+    if (handed) {
+      const doors = withOwnDoor(handed, host, asked.token) ?? handed
+      if (kept) await this.keepHanded(kept, doors)
+      return { doors, kehikkoSkills, answered: true }
+    }
+    /*
+     * No answer in time (Jalez/kehikko#691: a host just restarted). Never a start with no door of its own — the agent
+     * would fall back to the person's saved entries, which carry no token, and the conversation would not be known as a
+     * session: the doors it was last handed, each with its token (`lastHanded`). Not asked again here: the session's
+     * next hook asks the host anyway (`askedHost`), and keeps what it hands.
+     */
+    const last = lastHanded(kept ? await keptDoorsRead(kept) : [], host, asked.token)
+    if (last?.length) this.log('claude: the host handed no doors in time; the session starts with the doors it was last handed, each carrying its key')
+    return { doors: last, kehikkoSkills, answered: false }
+  }
+
+  /** Keep the doors a conversation was handed, in its kept folder: what it starts with when the host does not answer in time. Written only when they changed. */
+  private async keepHanded(kept: string, doors: readonly SessionDoor[]): Promise<void> {
+    await writeKeptConfig(doors, kept).catch((error: unknown) => {
+      this.log(`claude: the session's doors could not be kept — ${error instanceof Error ? error.message : String(error)}`)
+    })
+  }
+
+  /** The host's answer for a session's hook (context.ts, guard): asked anyway at its natural events, and what it hands is kept (`keepHanded`). */
+  private async askedHost(asked: DoorsAsked): Promise<HostPlace | null> {
+    const got = await (this.options.place ?? hostPlace)(asked)
+    if (got?.doors?.length && PLACE_TOKEN.test(asked.token)) {
+      const host = this.host()
+      await this.keepHanded(keptDirOf(asked.token, this.options.configBase, host), withOwnDoor(got.doors, host, asked.token) ?? got.doors)
+    }
+    return got
   }
 
   private issue(token: string, started: Started, kept: string | null = null): void {
@@ -3011,7 +3047,7 @@ export class Runs {
       {
         program: this.program,
         startedOf: (one) => this.startedOf(one),
-        host: (asked) => (this.options.place ?? hostPlace)(asked),
+        host: (asked) => this.askedHost(asked),
         doorsOf: (one) => this.doorNamesOf(one),
         handedDoors: (one) => this.doorsHandedTo(one),
         holdsOf: (one) => this.skillsOf(one),
@@ -3054,7 +3090,7 @@ export class Runs {
       {
         program: this.program,
         startedOf: (one) => this.startedOf(one),
-        host: (asked) => (this.options.place ?? hostPlace)(asked),
+        host: (asked) => this.askedHost(asked),
         keptGuards: (one) => this.keptGuards(one),
         keepGuards: (one, guards) => this.keepGuards(one, guards),
       },
