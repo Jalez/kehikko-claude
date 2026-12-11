@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { listing, runOf, type Listing } from '../doors.ts'
-import { CLOSED, Runs, activityRows, deliveryOf, inboxLabel, keptProjects, placeName, recordRows, sameProject, TELL_ENV, TICKET, fenced, headless, opening, quoted, readPlace, sayable, tellLine, type Follower, type RunsOptions, type Notice, type Opening, type Pty, type Run, type Stated, type Viewer } from '../live.ts'
+import { CLOSED, Runs, TYPING_QUIET_MS, activityRows, deliveryOf, inboxLabel, keptProjects, placeName, recordRows, sameProject, TELL_ENV, TICKET, fenced, headless, opening, quoted, readPlace, sayable, tellLine, type Follower, type RunsOptions, type Notice, type Opening, type Pty, type Run, type Stated, type Viewer } from '../live.ts'
 import { olderKey, placeKey } from '../place.ts'
 import { RESEARCH_LINE, SELF as CONTEXT_SELF, unguardedHook, type GuardAnswer } from '../context.ts'
 import { WORK_QUEUE_FRESH_MS } from '../workQueue.ts'
@@ -1838,6 +1838,8 @@ describe('the activity list a page passes to the host', () => {
       expect(decisionRow()).toBeDefined()
       hear('Stop')
       expect(decisionRow()).toBeDefined()
+      /* The note's Enter is typed (#751: the person's keys meanwhile would wait for it). */
+      await new Promise((done) => setTimeout(done, 400))
       /* The person types an answer and sends it: it goes. */
       w.runs.type(run, 'y')
       expect(decisionRow()).toBeDefined()
@@ -4339,6 +4341,113 @@ describe('a message is typed into its session (protocol 2.48.0)', () => {
     w.later(1_000)
     w.runs.type(run, 'half a th')
     expect(w.runs.deliver(A, TEXT)).toBe(false)
+  })
+
+  /* Claude Code's input box as it draws it (measured on 2.1.341, `promptBox.ts`): a rule, `❯` and the text, a rule. */
+  const RULE = '─'.repeat(100)
+  const box = (text: string) => `\x1b[2J\x1b[H\r\n${RULE}\r\n❯ ${text}\r\n${RULE}\r\n  ⏸ manual mode on`
+  const MID = 'I think this looks good. Ar'
+  /** A message of its own id, so the tests after these still count theirs from where they did. */
+  const note = () => ({
+    id: 900,
+    at: '2026-10-31T14:00:00.000Z',
+    from: { module: 'kehikot.codex', name: 'Codex', session: 's', place: { epic: 'methods', parts: [], kehikko: 'writing' } },
+    to: { module: 'kehikot.claude' },
+    thread: null,
+    body: 'leave server/auth.ts alone',
+  })
+
+  test('#751: a note never goes in over a draft in the box that did not come through this terminal, and goes once the box is empty', async () => {
+    const { w, run, tell } = await reporting()
+    tell('Stop')
+    w.later(1_000)
+    /* The person's half sentence is in the session's box — typed before this view attached, or in the same session attached elsewhere. Not one key of it came through here. */
+    w.ptys[0]!.says(box(MID))
+    await settle()
+    expect(run.prompt.chars).toBe(0)
+    const one = () => w.runs.deliverySessions().find((s) => s.key === A)!
+    expect(one().state).toBe('typing')
+    const before = w.ptys[0]!.typed.length
+    expect(w.runs.deliver(A, TEXT)).toBe(false)
+    expect(w.runs.readiness(run)).toContain('typed at Claude’s prompt')
+    /* They send it: the box is empty, and the note goes, alone. */
+    w.ptys[0]!.says(box(''))
+    await settle()
+    expect(one().state).toBe('idle')
+    expect(w.runs.deliver(A, TEXT)).toBe(true)
+    await after(320)
+    expect(w.ptys[0]!.typed.slice(before)).toEqual([PASTE, '\r'])
+  })
+
+  test('#751: the protocol’s loop holds the note while the person types elsewhere, then types it whole once they sent theirs', async () => {
+    const { w, tell } = await reporting()
+    tell('Stop')
+    w.later(2_000)
+    w.ptys[0]!.says(box(MID))
+    await settle()
+    let clock = Date.parse('2026-10-31T15:00:00.000Z')
+    const h = host([{ ...note(), from: { module: 'kehikot.host', name: 'Sub-spaces', session: 's', place: { epic: 'methods', parts: [], kehikko: 'writing' } }, body: 'wake #13: 0 things in your sub-spaces.' }])
+    const loop = messageDelivery({ module: 'kehikot.claude', queues: false, sessions: () => w.runs.deliverySessions(), type: (k, t) => w.runs.deliver(k, t), now: () => clock, read: h.read })
+    const before = w.ptys[0]!.typed.length
+    await loop.tick()
+    clock += 10_000
+    expect(await loop.tick()).toBe(0)
+    expect(w.ptys[0]!.typed.slice(before)).toEqual([])
+    w.ptys[0]!.says(box(''))
+    await settle()
+    clock += 10_000
+    expect(await loop.tick()).toBe(0)
+    /* Back at an empty prompt a moment (the protocol's settle): then typed, as any message. */
+    clock += 2_500
+    expect(await loop.tick()).toBe(1)
+    expect(w.ptys[0]!.typed.slice(before).join('')).toContain('wake #13')
+  })
+
+  test('#751: the person’s keys that come while a note is typed wait for its Enter, and follow it whole', async () => {
+    const { w, run, tell } = await reporting()
+    tell('Stop')
+    w.later(1_000)
+    const before = w.ptys[0]!.typed.length
+    expect(w.runs.deliver(A, TEXT)).toBe(true)
+    /* They start typing in the 250 ms between the paste and its Enter. */
+    for (const key of MID) w.runs.type(run, key)
+    expect(w.ptys[0]!.typed.slice(before)).toEqual([PASTE])
+    await after(300)
+    expect(w.ptys[0]!.typed.slice(before)).toEqual([PASTE, '\r'])
+    await after(150)
+    /* After the note's Enter, in order and whole: their own line, which nothing of Kehikot's is in. */
+    expect(w.ptys[0]!.typed.slice(before)).toEqual([PASTE, '\r', ...MID])
+    expect(run.prompt.chars).toBe(MID.length)
+    expect(w.runs.deliver(A, TEXT)).toBe(false)
+  })
+
+  test('#751: a key a moment ago holds a note back, even with the line empty again; a sent line does not', async () => {
+    const { w, run, tell } = await reporting()
+    tell('Stop')
+    w.later(1_000)
+    w.runs.type(run, 'A')
+    w.runs.type(run, '\x7f')
+    expect(run.prompt.chars).toBe(0)
+    expect(w.runs.deliver(A, TEXT)).toBe(false)
+    w.later(TYPING_QUIET_MS)
+    expect(w.runs.deliver(A, TEXT)).toBe(true)
+  })
+
+  test('#751: a working session is not typed into by this module’s loop — it hears its messages between tool calls', async () => {
+    const { w, tell } = await reporting()
+    tell('UserPromptSubmit')
+    w.later(1_000)
+    const h = host([note()])
+    const asker = (async (method: string, params: { token: string; unread?: boolean }) => (method === 'messages.read' ? h.read(params.token, Boolean(params.unread)) : { ok: false, reason: 'unknown-method' })) as unknown as Parameters<typeof deliveryOf>[3]
+    const before = w.ptys[0]!.typed.length
+    const loop = deliveryOf(w.runs, () => {}, () => w.runs.deliverySessions(), asker)
+    await loop.tick()
+    await after(2_100)
+    expect(await loop.tick()).toBe(0)
+    /* Asked, and found the message waiting: not typed, and not read as delivered. */
+    expect(h.reads).toContain(false)
+    expect(h.reads).not.toContain(true)
+    expect(w.ptys[0]!.typed.slice(before)).toEqual([])
   })
 
   test('the protocol’s delivery over this module’s sessions: the body typed, control characters stripped, several in one paste, once', async () => {
