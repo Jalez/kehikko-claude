@@ -3714,6 +3714,20 @@ describe('a session started here knows its place and its kehikko’s modules, an
     expect(unguarded()).toBe(unguardedHook(null))
   })
 
+  test('a session working on its own between prompts is told between its tool calls, once (#766)', async () => {
+    const dir = project()
+    const { w, token, configBase } = await started(host([NOTES], [], [], undefined, [GUARD_QUEUE]), dir, KEYED, async () => [])
+    await w.runs.context('SessionStart', B, token)
+    expect(said(await w.runs.context('PostToolUse', B, token)) ?? '').not.toContain('Kehikot restarted')
+    keepLater(join(keptDirOf(token, configBase), 'boot'), '1-1')
+    const told = said(await w.runs.context('PostToolUse', B, token))!
+    expect(told).toContain('Kehikot restarted')
+    expect(told).toContain('does not reconnect them by itself')
+    expect(told).toContain('/mcp reconnect all')
+    expect(said(await w.runs.context('PostToolUse', B, token)) ?? '').not.toContain('Kehikot restarted')
+    expect(said(await w.runs.context('UserPromptSubmit', B, token)) ?? '').not.toContain('Kehikot restarted')
+  })
+
   test('with no work queue named, the note after a restart mentions none', async () => {
     const dir = project()
     const { w, token, configBase } = await started(host([NOTES], [], [], undefined, [GUARD_QUEUE]), dir, KEYED, async () => [])
