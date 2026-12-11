@@ -302,8 +302,17 @@ export async function context(asked: { event: string; session: string; token: st
   if (!root.ok) return null
   const projectPath = root.value
 
+  /* A session that outlived a restart of this module (and so of its door, and likely Kehikot's) is told once, at the first event after
+     it that is not a start, that its tools may be gone, how the person brings them back and how to hand heavy work to the work queue
+     from the shell, when one is provided (restarted.ts, workQueue.ts). Marked at a start too: a session started or woken now has its
+     tools. Before anything returns early: a session working on its own between prompts hears it between its tool calls, which before
+     marked it and said nothing, so it was never told (Jalez/kehikko#766). */
+  const restarted = restartedSince(join(dirname(needs.toldFile(token)), 'boot'), needs.boot ?? BOOT)
+  const note = event !== 'SessionStart' && restarted ? restartNote((await needs.workQueue?.().catch(() => null)) ?? null, RECONNECT) : null
+  const noteOnly = note ? { hookSpecificOutput: { hookEventName: event, additionalContext: note } } : null
+
   /* Between tool calls (#558): nothing to file, and the host is asked only when there may be news. */
-  if (event === 'PostToolUse' && needs.between && !needs.between.due(token, projectPath)) return null
+  if (event === 'PostToolUse' && needs.between && !needs.between.due(token, projectPath)) return noteOnly
   /* A prompt was sent: the conversation exists, or is about to. A start of one the record holds already (resumed, woken) is filed at once. */
   if (event === 'UserPromptSubmit') await fileSoon(projectPath, started.place, session, token, needs)
   else if (event !== 'PostToolUse') await autoFile(projectPath, started.place, session, token, needs)
@@ -356,11 +365,8 @@ export async function context(asked: { event: string; session: string; token: st
     event === 'SessionStart' ? 'start' : 'prompt',
     told,
   )
-  /* A session that outlived a restart of this module (and so of its door, and likely Kehikot's) is told once, at its first prompt after it, that its tools may be gone and how to hand heavy work to the work queue from the shell, when one is provided (restarted.ts, workQueue.ts). Marked at a start too: a session started or woken now has its tools. */
-  const restarted = restartedSince(join(dirname(file), 'boot'), needs.boot ?? BOOT)
-  const note = event === 'UserPromptSubmit' && restarted ? restartNote((await needs.workQueue?.().catch(() => null)) ?? null, RECONNECT) : null
   let text = notes.text
-  if (text === null) return note ? { hookSpecificOutput: { hookEventName: event, additionalContext: note } } : null
+  if (text === null) return noteOnly
   /* Sub-space-driven work (Jalez/kehikko#579): a start names the space's sub-spaces by path and where work that belongs to one goes, the same line in every agent module (`kehikot-agent-kit/serve/sub-spaces`). */
   if (notes.kind === 'start' && place) {
     const subSpaces = subSpacesNote((await needs.spacesTree?.(projectPath).catch(() => null)) ?? null, spaceOf(place), hostDoor)
@@ -372,8 +378,12 @@ export async function context(asked: { event: string; session: string; token: st
   return { hookSpecificOutput: { hookEventName: event, additionalContext: note ? `${text}\n\n${note}` : text } }
 }
 
-/** How the person brings back the MCP servers Claude Code gave up on (2.1.284 and later): said in the note after a restart. */
-export const RECONNECT = 'The person can bring the tools back by typing /mcp reconnect all.'
+/**
+ * How the person brings back the MCP servers Claude Code gave up on (2.1.284 and later): said in the note after a restart.
+ * Claude Code does not reconnect them by itself, and nothing Kehikot sends can reach a server it gave up on (a
+ * `tools/list_changed` goes over the connection that is gone), so the person is asked.
+ */
+export const RECONNECT = 'Claude Code does not reconnect them by itself: if they fail (ECONNREFUSED) or are missing, tell the person, who brings them back by typing /mcp reconnect all.'
 
 /* ------------------------------------------------------------------------ *
  * Subagents and guards (protocol 2.61.0)
