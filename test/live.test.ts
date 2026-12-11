@@ -2187,11 +2187,14 @@ describe('the activity list a page passes to the host', () => {
         expect(keptOf(dir)).toBeUndefined()
       })
 
-      test('a run that does not report and is done: its state is what the Inbox shows; with no line at all the person is not told', async () => {
+      test('a run that does not report and is done: its finished line says so (#748); with no line at all the person is not told', async () => {
         const { w, run, row } = await going()
         run.secret = null
         expect(row()).toBeDefined()
-        expect(w.runs.tellFinished(run.token!, 'done', 'checked')!).toContain('not these words')
+        expect(w.runs.tellFinished(run.token!, 'done', 'checked')!).toBe('Noted. The Inbox tells the person the work is finished now.')
+        /* Once it stops working, its line is the finished one, in its words. */
+        run.state = 'finished'
+        expect(w.runs.activity().find((one) => one.id === B)).toMatchObject({ state: 'done', label: 'checked' })
         run.state = null
         expect(w.runs.activity().some((one) => one.id === B)).toBe(false)
         expect(w.runs.tellFinished(run.token!, 'done', 'checked')!).toContain(NOT_TOLD)
@@ -2248,8 +2251,8 @@ describe('the activity list a page passes to the host', () => {
         expect(said).toContain(OUTSIDE)
         expect(said).not.toContain('typed in')
         expect(w.runs.deliverySessions().find((one) => one.key === B)).toMatchObject({ own: false })
-        /* Done: the line it has by its state stands instead. */
-        expect(w.runs.tellAdopted(token, 'done', 'checked')!).toContain('not these words')
+        /* Done: its finished line, once its state stops being work (#748). */
+        expect(w.runs.tellAdopted(token, 'done', 'checked')!).toContain('Noted. The Inbox tells the person the work is finished')
       })
 
       test('run elsewhere, done or research: the Inbox says it now', async () => {
@@ -2304,7 +2307,7 @@ describe('the activity list a page passes to the host', () => {
         expect(said).not.toContain('typed in')
         expect(decisionRow()).toMatchObject({ label: 'Ship it?', session: B })
         run.state = null
-        expect(w.runs.tellFinished(run.token!, 'done', 'checked')!).toContain('not these words')
+        expect(w.runs.tellFinished(run.token!, 'done', 'checked')!).toContain('Noted. The Inbox tells the person the work is finished')
       })
     })
 
@@ -2741,6 +2744,42 @@ describe('the state of a background session a place is attached to', () => {
     /* Asked again with nothing changed: nothing said again. */
     await w.runs.watch()
     expect(feed.got.length).toBe(1)
+  })
+
+  /* Its transcript, where Claude Code keeps it (`recordFile`), in the shapes `test/transcripts.ts` copies; written before the test's clock, so no prompt in it is the person engaging after the line. */
+  const transcript = (dir: string, rows: unknown[]) => {
+    const folder = join(CONFIG, 'projects', dir.replace(/[^a-zA-Z0-9]/g, '-'))
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, `${A}.jsonl`), `${rows.map((one) => JSON.stringify(one)).join('\n')}\n`)
+  }
+  const prompt = { type: 'user', isSidechain: false, message: { role: 'user', content: 'fix the tests' }, timestamp: '1970-01-01T00:00:00.000Z' }
+  const bash = { type: 'assistant', isSidechain: false, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_01', name: 'Bash', input: { command: 'wc -l src/a.ts', description: 'count' } }], stop_reason: 'tool_use' }, timestamp: '1970-01-01T00:00:00.100Z' }
+  const ran = { type: 'user', isSidechain: false, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_01', content: '12 src/a.ts' }] }, timestamp: '1970-01-01T00:00:00.200Z' }
+  const said = { type: 'assistant', isSidechain: false, message: { role: 'assistant', content: [{ type: 'text', text: 'Done.' }], stop_reason: 'end_turn' }, timestamp: '1970-01-01T00:00:00.300Z' }
+  const over = { type: 'system', subtype: 'turn_duration', timestamp: '1970-01-01T00:00:00.310Z' }
+
+  test('blocked, its transcript ending on a tool that has not run: a permission, said in its words (#742)', async () => {
+    const { dir, w, run, viewer } = await attached('working')
+    w.runs.look(run, viewer, false)
+    transcript(dir, [prompt, bash])
+    now(w, 'blocked')
+    await w.runs.watch()
+    expect(run.state).toBe('needs-you')
+    expect(w.runs.activity()).toMatchObject([{ id: A, state: 'attention', detail: 'waiting for your permission to use Bash: wc -l src/a.ts' }])
+  })
+
+  test('blocked, its transcript ending on a turn that ended: finished and idle, a finished line (#746, #748)', async () => {
+    const { dir, w, run, viewer } = await attached('working')
+    w.runs.look(run, viewer, false)
+    transcript(dir, [prompt, bash, ran, said, over])
+    now(w, 'blocked')
+    await w.runs.watch()
+    expect(run.state).toBe('finished')
+    expect(w.runs.activity()).toMatchObject([{ id: A, state: 'done' }])
+    /* Back at work: what it was told is over. */
+    now(w, 'working')
+    await w.runs.watch()
+    expect(w.runs.activity()).toMatchObject([{ id: A, state: 'working' }])
   })
 
   test('blocked is needs-you: an attention row while nobody has it on screen', async () => {

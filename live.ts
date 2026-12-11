@@ -47,6 +47,7 @@ import { ID } from './manifest.ts'
 import { stepRecorder } from './stepRecord.ts'
 import { QuestionWakes, answersQuestion } from 'kehikot-agent-kit/serve/answer-wake'
 import { during } from './stall.ts'
+import { tailVerdict, type Verdict } from './blocked.ts'
 import { boxOnScreen, type BufferedTerminal } from './promptBox.ts'
 
 /**
@@ -378,6 +379,8 @@ const FIRST_LOOK = 24 * 60 * 60_000
 const CUTOFF_EVERY = 20_000
 /** How much of the end of a transcript is read for it. */
 const CUTOFF_TAIL = 1024 * 1024
+/** How much of a blocked job's transcript is read to tell a pending tool from a turn that ended (`blocked.ts`). */
+const BLOCKED_TAIL = 256 * 1024
 /** How long a "resumed after a restart" line stays in the Inbox when nobody opens the conversation. */
 const RESUMED_FOR = 24 * 60 * 60_000
 /**
@@ -1164,7 +1167,14 @@ export function activityRows(runs: Iterable<Run>, project: string | null = null,
   }
   /* What the conversations' records say besides their state: work a restart cut off, one woken after it (`recover`). */
   for (const row of more) {
-    if (said.has(row.id) || (project !== null && row.project !== project)) continue
+    if (project !== null && row.project !== project) continue
+    /* What a conversation said its finished turn was (`tellAdopted`, #748) stands for the plain finished line its state makes. */
+    const plain = said.has(row.id) && row.state === 'done' && row.session === row.id ? rows.findIndex((one) => one.id === row.id && one.state === 'done' && !one.event) : -1
+    if (plain >= 0) {
+      rows[plain] = row
+      continue
+    }
+    if (said.has(row.id)) continue
     said.add(row.id)
     rows.push(row)
   }
@@ -2095,7 +2105,7 @@ export class Runs {
         const listed = running.active.find((one) => one.kind === 'background' && (one.session === run.joined!.session || (handle !== null && one.handle === handle)))
         if (listed && listed.session !== run.joined!.session) await this.movedOn(run, listed, running)
         this.placed(run, listed ?? null, asked)
-        const state = stateOf(listed)
+        const state = await this.blockedState(run.projectPath, run.joined!.session, listed)
         /* Nothing was said in it when its record was last read: something may have been since. */
         if (state === 'needs-you' && run.unsaid && !run.turned && this.now() - (run.unsaidAt ?? 0) >= REREAD_EVERY) await this.settle(run)
         this.become(run, state)
@@ -2166,7 +2176,7 @@ export class Runs {
           const listed = background.get(head)
           if (!listed || mine.has(head) || next.has(head)) continue
           const was = this.unviewed.get(head)
-          const state = stateOf(listed)
+          const state = await this.blockedState(projectPath, head, listed)
           const entered = places.sessions[head] ?? places.sessions[id]
           const name = places.sessions[head]?.label ?? ''
           next.set(head, {
@@ -2192,6 +2202,8 @@ export class Runs {
     for (const [id, one] of next) this.unviewed.set(id, one)
     for (const one of gone) if (!mine.has(one.session)) this.announce({ session: one.session, state: null, since: this.now() })
     for (const one of moved) {
+      /* Back at work: what it said its last turn was is over (`tellAdopted`). */
+      if (one.state === 'working') this.toldAdopted.delete(one.session)
       this.markWorking(one.projectPath, one.session, one.state, false)
       this.announce({ session: one.session, state: one.state, since: one.since })
       if (before.has(one.session)) this.noticeOf(one)
@@ -2699,6 +2711,10 @@ export class Runs {
 
   /** What each session's open permission question asks, by session, as its own plugin said it (`context`); at most 256. */
   private readonly permissionAsks = new Map<string, Waiting>()
+  /** What a blocked background job's transcript says it waits on (`blocked.ts`), by session: the hook's word, where there is one, wins. */
+  private readonly tailAsks = new Map<string, Waiting>()
+  /** The last reading of each blocked job's transcript tail, by session, kept while the file has not grown. */
+  private readonly tails = new Map<string, { key: string; verdict: Verdict }>()
 
   /** The tasks started here (`startTask`), by session: where each was started. */
   private readonly tasks = new Map<string, { projectPath: string; place: NamedPlace; step?: TaskStep }>()
@@ -4128,7 +4144,15 @@ export class Runs {
    */
   private tellUnheard(run: Run, token: string, kind: TurnKind, words: string): string {
     const id = run.settled ?? run.id
-    if (kind !== DECISION_EVENT) return endReply(kind, run.joined || this.activity(run.projectPath).some((row) => row.id === id) ? 'state' : 'nowhere')
+    if (kind !== DECISION_EVENT) {
+      /* Its turn's end is not heard, but it was told (#748): when the job stops working (the next asking, its
+         transcript's end), its line is this finished one, in these words; a new turn takes it back (`become`). */
+      run.turnEnd = turnEnd({ told: { kind, label: words || (kind === RESEARCH_COMPLETE_EVENT ? run.label || 'Research' : '') }, waking: 0 })
+      this.changed()
+      if (!run.joined && !this.activity(run.projectPath).some((row) => row.id === id)) return endReply(kind, 'nowhere')
+      /* Whether a page passes this project's list on to the host now; else it is kept until one does, and the agent is told so. */
+      return endReply(kind, this.shownIn(run.projectPath) ? 'now' : 'kept')
+    }
     const end = turnEnd({ told: { kind, label: words }, waking: 0 })
     run.decision = { ...end, at: this.now() }
     if (run.settled) this.keepDecision(run.projectPath, run.settled, run.decision)
@@ -4216,8 +4240,8 @@ export class Runs {
       while (this.toldAdopted.size > 64) this.toldAdopted.delete(this.toldAdopted.keys().next().value!)
       this.changed()
       const listed = this.activity(projectPath)
-      /* A line the conversation already has by its state stands instead of this one (`activityRows`). */
-      const stands = !listed.includes(row) ? (listed.some((one) => one.id === hit.id) ? 'state' : 'nowhere') : this.shownIn(projectPath) ? 'now' : 'kept'
+      /* Its finished line once it stops (`activityRows`); said to the host now, or kept until a page of the project passes it on. */
+      const stands = listed.includes(row) || listed.some((one) => one.id === hit.id) ? (this.shownIn(projectPath) ? 'now' : 'kept') : 'nowhere'
       return endReply(told.kind, stands)
     }
     return null
@@ -4416,6 +4440,49 @@ export class Runs {
    * Nothing is raised about a session somebody is looking at — they saw it —
    * and a session that has spent its ration (`NOTICES_AT_ONCE`) waits.
    */
+  /**
+   * What a listed background job is doing (`stateOf`), with `blocked` read against its transcript's end
+   * (`blocked.ts`): a turn that ended is finished, a tool waiting to run is a permission (or the question tool)
+   * the person answers, said in its words (`tailAsks`); anything else stays as the program said it. The
+   * transcript's tail is read only while the job is blocked, and again only when it has grown.
+   */
+  private async blockedState(projectPath: string, session: string, listed: Active | null | undefined): Promise<State | null> {
+    const state = stateOf(listed)
+    if (state !== 'needs-you') {
+      this.tailAsks.delete(session)
+      this.tails.delete(session)
+      return state
+    }
+    const verdict = await this.tailOf(projectPath, session)
+    if (verdict.kind === 'pending') {
+      this.tailAsks.delete(session)
+      this.tailAsks.set(session, waitingOf(verdict.asked) ?? {})
+      while (this.tailAsks.size > 256) this.tailAsks.delete(this.tailAsks.keys().next().value!)
+      return state
+    }
+    this.tailAsks.delete(session)
+    return verdict.kind === 'ended' ? 'finished' : state
+  }
+
+  private async tailOf(projectPath: string, session: string): Promise<Verdict> {
+    const file = await recordFile(this.folderFor(projectPath, session) ?? projectPath, session).catch(() => null)
+    if (!file) return { kind: 'unknown' }
+    let key: string
+    try {
+      const at = await stat(file)
+      key = `${file}\u0000${at.size}\u0000${at.mtimeMs}`
+    } catch {
+      return { kind: 'unknown' }
+    }
+    const kept = this.tails.get(session)
+    if (kept?.key === key) return kept.verdict
+    const verdict = tailVerdict(await tailOfFile(file, BLOCKED_TAIL))
+    this.tails.delete(session)
+    this.tails.set(session, { key, verdict })
+    while (this.tails.size > 256) this.tails.delete(this.tails.keys().next().value!)
+    return verdict
+  }
+
   private become(run: Run, state: State | null): void {
     if (run.state === state) return
     /* The kit's one live state (`liveState`): a conversation with no turn yet is at an empty prompt and has asked
@@ -4427,6 +4494,8 @@ export class Runs {
       if (!run.joined) this.log(`claude: ${run.settled ?? run.id} said it is waiting before its first turn — not taken as needing anyone`)
       return
     }
+    /* A background job's turns are not heard: one that goes back to work has left what it was told before (`tellUnheard`). */
+    if (state === 'working' && run.secret === null) run.turnEnd = null
     run.state = state
     run.stateSince = this.entered(run.projectPath, run.settled ?? run.id, state)
     if (live) run.turned = live.turned
@@ -4513,7 +4582,7 @@ export class Runs {
   activity(project: string | null = null): ActivityRow[] {
     /* The sessions, and nothing about conversations that belong to no kehikko: that is said on the
        page of the kehikko that has none, not in the Inbox. A host closes an item absent from the list. */
-    return activityRows(this.runs.values(), project, this.unviewed.values(), [...this.extras.values()].flat().concat([...this.toldAdopted.values()]), this.ownTitles, this.branches, this.permissionAsks)
+    return activityRows(this.runs.values(), project, this.unviewed.values(), [...this.extras.values()].flat().concat([...this.toldAdopted.values()]), this.ownTitles, this.branches, this.tailAsks.size ? new Map([...this.tailAsks, ...this.permissionAsks]) : this.permissionAsks)
       .filter((row) => !this.outlived(row))
       .slice(0, ACTIVITY_ITEMS)
   }
