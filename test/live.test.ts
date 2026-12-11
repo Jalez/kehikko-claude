@@ -4326,6 +4326,59 @@ describe('a message is typed into its session (protocol 2.48.0)', () => {
     expect(one()).toMatchObject({ wake: false, act: false })
   })
 
+  /* #794: with its doors down, a sub-space's conversation was woken about once a minute, ended each turn at once ("blocked"),
+     and its parent was told each finished turn. Woken by a message and stalled: no more wakes until something changes. */
+  test('woken by a message and stalled at once: not woken by messages again until the person is in it, or it reaches its door', async () => {
+    const { dir, w, run, tell } = await reporting()
+    writeSettings(dir, { wakeOnMessages: true, actOnMessages: true, remindTurnEnd: false })
+    const one = () => w.runs.deliverySessions().find((s) => s.key === A)!
+    const viewer = [...run.looking][0]!
+    w.runs.look(run, viewer, false)
+    tell('Stop')
+    w.later(1_000)
+    expect(one().wake).toBe(true)
+    expect(w.runs.deliver(A, TEXT)).toBe(true)
+    await after(320)
+    tell('UserPromptSubmit')
+    w.later(1_000)
+    /* It could do nothing: no tell_finished, nothing set up to wake it. */
+    tell('Stop')
+    expect(one().wake).toBe(false)
+    expect(w.logged.some((line) => line.includes('not woken by messages again'))).toBe(true)
+    /* A turn that ends that way without being woken by a message holds nothing; the hold stays as it is. */
+    w.later(1_000)
+    expect(one().wake).toBe(false)
+    /* The person has it on screen: let go. */
+    w.runs.look(run, viewer, true)
+    expect(one().wake).toBe(true)
+    w.runs.look(run, viewer, false)
+    /* Again, and this time it reaches its door: let go too. */
+    expect(w.runs.deliver(A, TEXT)).toBe(true)
+    await after(320)
+    tell('UserPromptSubmit')
+    w.later(1_000)
+    tell('Stop')
+    expect(one().wake).toBe(false)
+    w.runs.tellFinished(run.token!, 'done', 'back')
+    expect(one().wake).toBe(true)
+  })
+
+  test('woken by a message and finished properly: woken again as before', async () => {
+    const { dir, w, run, tell } = await reporting()
+    writeSettings(dir, { wakeOnMessages: true, actOnMessages: true, remindTurnEnd: false })
+    const one = () => w.runs.deliverySessions().find((s) => s.key === A)!
+    w.runs.look(run, [...run.looking][0]!, false)
+    tell('Stop')
+    w.later(1_000)
+    expect(w.runs.deliver(A, TEXT)).toBe(true)
+    await after(320)
+    tell('UserPromptSubmit')
+    w.later(1_000)
+    w.runs.tellFinished(run.token!, 'done', 'did it')
+    tell('Stop')
+    expect(one().wake).toBe(true)
+  })
+
   test('idle: the messages are one bracketed paste through its own pty, then Enter', async () => {
     const { w, run, tell } = await reporting()
     tell('Stop')

@@ -2477,7 +2477,7 @@ export class Runs {
         token: run.token,
         own: run.token !== null && (run.joined === null || run.owned),
         state: this.deliveryState(run),
-        wake: settings.wakeOnMessages,
+        wake: settings.wakeOnMessages && !this.wakesHeld(run),
         act: settings.actOnMessages,
       })
     }
@@ -2513,6 +2513,16 @@ export class Runs {
     return out
   }
 
+  /** Whether a run's wakes are held (`wakeHeld`), letting the hold go once the person typed into it or has it on screen. */
+  private wakesHeld(run: Run): boolean {
+    const since = this.wakeHeld.get(run.id)
+    if (since === undefined) return false
+    if (run.typedAt <= since && run.looking.size === 0) return true
+    this.wakeHeld.delete(run.id)
+    this.log(`claude: ${run.settled ?? run.id} is woken by messages again — the person is in it`)
+    return false
+  }
+
   /** The run that holds a session now, by its id or the id it was opened as. */
   private runOf(key: string): Run | null {
     for (const run of this.runs.values()) if (run.what === 'session' && !run.ended && (run.settled === key || run.id === key)) return run
@@ -2539,6 +2549,7 @@ export class Runs {
     run.prompt = { chars: 0, sentAt: now + ENTER_AFTER }
     run.stirredAt = now
     this.typeAtPrompt(run, pasted(text))
+    this.wokeFor.set(run.id, now)
     /* A reply the person sent from the Inbox answers it; a module's or another session's note does not. */
     if (text.includes(PERSON_FRAME)) this.answered(run)
     this.log(`claude: a message came for ${run.settled ?? run.id}, ${state === 'idle' ? 'idle at its prompt' : 'working'}; typed into it`)
@@ -2711,6 +2722,15 @@ export class Runs {
 
   /** What each session's open permission question asks, by session, as its own plugin said it (`context`); at most 256. */
   private readonly permissionAsks = new Map<string, Waiting>()
+  /**
+   * Wakes held back (Jalez/kehikko#794). A session woken by a message whose turn then ended without finishing, asking or
+   * setting up a wake (a stall: with its doors down it could do nothing and said it was blocked) is not woken for messages
+   * again until something changes: the person types into it or has it on screen, or it reaches this module's door again
+   * (`tell_finished`). Messages wait meanwhile and are said when it next works, or typed once the hold is let go. Driven
+   * by news, never a timer. By run id: when it was woken (`wokeFor`), and since when its wakes are held (`wakeHeld`).
+   */
+  private readonly wokeFor = new Map<string, number>()
+  private readonly wakeHeld = new Map<string, number>()
   /** What a blocked background job's transcript says it waits on (`blocked.ts`), by session: the hook's word, where there is one, wins. */
   private readonly tailAsks = new Map<string, Waiting>()
   /** The last reading of each blocked job's transcript tail, by session, kept while the file has not grown. */
@@ -4130,6 +4150,8 @@ export class Runs {
     const words = label.replace(/\s+/g, ' ').trim().slice(0, kind === 'needs-decision' ? 1000 : 120)
     if (run.secret === null) return this.tellUnheard(run, token, kind as TurnKind, words)
     run.told = { event: kind, label: words || (kind === RESEARCH_COMPLETE_EVENT ? run.label || 'Research' : ''), at: this.now() }
+    /* It reached its door: whatever held its wakes has changed (#794). */
+    this.wakeHeld.delete(run.id)
     const told = { kind: kind as TurnKind, label: run.told.label }
     if (kind === RESEARCH_COMPLETE_EVENT && run.agents.size) return 'Noted. The person is told “Research complete” when this turn ends, or when the subagent saying this finishes.'
     const way = this.answerWay(token, run.projectPath, run.settled ?? run.id)
@@ -4412,6 +4434,13 @@ export class Runs {
         return 'send-back'
       }
       run.turnEnd = end
+      /* Woken by a message and stalled at once: no more wakes for messages until something changes (`wakeHeld`, #794). */
+      const woke = this.wokeFor.get(run.id)
+      this.wokeFor.delete(run.id)
+      if (woke !== undefined && end.event === STALLED_EVENT && !this.wakeHeld.has(run.id)) {
+        this.wakeHeld.set(run.id, this.now())
+        this.log(`claude: ${run.settled ?? run.id} was woken by a message and stopped without finishing — not woken by messages again until the person is in it or it reaches its door`)
+      }
       if (end.event === DECISION_EVENT) {
         run.decision = { ...end, at: this.now() }
         if (run.settled) this.keepDecision(run.projectPath, run.settled, run.decision)
