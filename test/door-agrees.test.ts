@@ -151,7 +151,8 @@ describe('one conversation cannot act as another', () => {
     expect(refused?.isError).toBe(true)
     expect(asked).toEqual([])
     const said = await called(tokened(), 'send_message', { body: 'hi' })
-    expect(said?.content?.[0]?.text).toBe('Sent (message #9).')
+    /* The first answer for a session may carry the reconnect line after it (toolsMissing.ts). */
+    expect(said?.content?.[0]?.text?.split('\n\n')[0]).toBe('Sent (message #9).')
     expect(asked.at(-1)).toEqual({ method: 'messages.send', params: { token: TOKEN, body: 'hi', key: expect.stringMatching(/^[A-Za-z0-9_-]{22}$/) } })
   })
 

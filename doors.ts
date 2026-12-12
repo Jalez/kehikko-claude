@@ -18,6 +18,7 @@ import { placeSpace } from './spaces.ts'
 import { isSkillPath, serveFrom, skillAt, skillDeclarations } from './skills.ts'
 import { contextWords, costSaid, percentOf, type Context } from './meter.ts'
 import { during } from './stall.ts'
+import { toolsMissingNote } from './toolsMissing.ts'
 
 /** Claude Code, asked about each conversation in the folder it ran in (the kit's `inFolders`). */
 const FOLDERED = inRecordedFolders(PROGRAM)
@@ -716,7 +717,11 @@ async function mcp(rpc: Rpc, token: string | null = null): Promise<Reply> {
       const name = String(rpc.params?.name ?? '')
       /* send_message and read_messages: a thin adapter over the host's messages (protocol 2.41.0). */
       const messaged = await answerMessageTool(name, rpc.params?.arguments ?? {}, { module: ID, token, act, adopt: ADOPT })
-      if (messaged) return text(messaged.text, messaged.isError)
+      if (messaged) {
+        /* Kehikot answered: a session using these may have lost Kehikot's own tools while its door answers (#801). */
+        const note = toolsMissingNote(callToken(token, rpc.params?.arguments ?? {}), messaged.isError !== true)
+        return text(note ? `${messaged.text}\n\n${note}` : messaged.text, messaged.isError)
+      }
       if (name === 'tell_finished') return text(tellFinished(rpc.params?.arguments ?? {}, token))
       return text(await call(name, rpc.params?.arguments ?? {}))
     } catch (e) {
