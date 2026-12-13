@@ -8,7 +8,7 @@ import type { CutOff } from './cutoff.ts'
 import { foldersOf, refusedFolders } from './folders.ts'
 import { ID } from './manifest.ts'
 import type { SpaceStep } from './spaces.ts'
-import { foldPlaces, writtenPlaces } from 'kehikot-agent-kit/record/places'
+import { foldPlaces, letGoOf, writtenPlaces } from 'kehikot-agent-kit/record/places'
 import { currentAt, frozen, listedAt } from 'kehikot-agent-kit/record/reads'
 import { folderOf } from 'kehikot-agent-kit/serve/folder'
 import { restartOf } from 'kehikot-agent-kit/record/restart'
@@ -631,7 +631,7 @@ export function assign(
   projectPath: string | null | undefined,
   place: NamedPlace,
   id: string,
-  options: { own?: boolean; label?: string; lastActive?: number } = {},
+  options: { own?: boolean; label?: string; lastActive?: number; leaving?: string | null } = {},
   now = Date.now(),
 ): Result<Places> {
   return change(projectPath, (places) => {
@@ -639,6 +639,8 @@ export function assign(
     const key = placeKey(place)
     describe(places, id, { label: options.label, lastActive: options.lastActive }, now)
     places.sessions[id]!.home = key
+    /* Re-filed from another place (`bring` with a `from`, Jalez/kehikko#817): that place lets it go. */
+    if (options.leaving && options.leaving !== key) letGoOf(places, id, options.leaving)
     /* Assigning one that was said to be no Kehikot conversation is the person changing their mind. */
     delete places.sessions[id]!.ignored
     delete places.sessions[id]!.detached

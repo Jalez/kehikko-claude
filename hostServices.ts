@@ -284,7 +284,8 @@ export async function bringConversation(asked: ConversationsBringParams, needs: 
     return { outcome: 'brought', place: null, resumed, why: '' }
   }
   const place = placeOfConversation(asked.to)
-  const written = assign(project, place, id)
+  /* The place it leaves lets it go (#817): its Inbox line and its container follow it. */
+  const written = assign(project, place, id, { leaving: homeOf(fresh.value, id) })
   if (!written.ok) return { outcome: 'declined', place: now, resumed: false, why: clip(written.error, LIMITS.REASON) }
   /* Its token, so the doors of a session this module gives them know its place now (as `here.ts`). */
   tokenFor(project, id, freshToken)
