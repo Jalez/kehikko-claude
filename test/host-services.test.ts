@@ -158,6 +158,18 @@ describe('bring', () => {
     expect(JSON.stringify(read(dir))).toBe(before)
   })
 
+  test('re-filed from one place to another, the old place lets it go (#817)', async () => {
+    const dir = project()
+    const id = randomUUID()
+    transcript(dir, id, [user('hello')])
+    expect(assign(dir, REVIEW, id).ok).toBe(true)
+    expect(await bringConversation({ project: dir, session: id, to: AT_WRITING, from: AT_REVIEW }, needs())).toMatchObject({ outcome: 'brought' })
+    const now = read(dir)
+    expect(now.places[placeKey(REVIEW)]?.sessions).toEqual([])
+    expect(now.places[placeKey(REVIEW)]?.own).toBeUndefined()
+    expect(homeOf(now, id)).toBe(placeKey(WRITING))
+  })
+
   test('the undo takes it back to no place only while it is still where the host put it', async () => {
     const dir = project()
     const id = randomUUID()
