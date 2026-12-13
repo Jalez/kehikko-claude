@@ -185,6 +185,14 @@ test('meets the agent-module conformance', async () => {
     /* An idle module asks the host nothing on a clock (protocol 2.103.0): the module's own delivery loop, on its own
        timer, with one own idle session and no message waiting; after its first look, the host is asked no more. */
     idle: async (host) => {
+      /*
+       * The module's own loop (`theRuns` starts it) is paused for the window. It still lists the conversations the earlier
+       * steps started, whose keys this stand-in host never answers, and asks about them on the protocol's retry backoff
+       * (10 s, 20 s, …). Whenever exactly one of them was due, that ask was a `messages.read` and landed in the window:
+       * not this idle session's, and not a clock. On a loaded runner it did, and the check failed.
+       */
+      const real = theRuns().delivery
+      real?.stop?.()
       const id = '66666666-6666-4666-8666-666666666666'
       assign(project, WRITING, id, { own: false })
       const token = tokenFor(project, id, freshToken)!
@@ -192,7 +200,10 @@ test('meets the agent-module conformance', async () => {
       const delivery = deliveryOf(runs, () => {}, () => [{ key: id, token, own: true, state: 'idle', wake: true, act: false }])
       await delivery.look()
       delivery.start()
-      return () => delivery.stop()
+      return () => {
+        delivery.stop()
+        real?.start?.()
+      }
     },
     tasks: {
       start: startThroughTheDoor,

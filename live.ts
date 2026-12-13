@@ -1511,7 +1511,7 @@ export class Runs {
   private readonly followers = new Set<Follower>()
   /** Notices no page was there to take, oldest first. */
   /** The message delivery running for this server, when there is one: the host's knock asks it to look now, at the project it names. */
-  delivery: { tick(project?: string, sessions?: readonly string[]): Promise<number> } | null = null
+  delivery: { tick(project?: string, sessions?: readonly string[]): Promise<number>; start?(): void; stop?(): void } | null = null
   /** The project folder of each session last listed for delivery (`deliverySessions`), by key. */
   readonly deliveryProjects = new Map<string, string>()
   private readonly held: Notice[] = []

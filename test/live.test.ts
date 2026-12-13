@@ -3146,6 +3146,12 @@ describe('an Inbox line nobody can tell apart is never made', () => {
  * The background sessions of every place in the project, with no view of them here (#89)
  * ------------------------------------------------------------------ */
 
+/** Until `done` holds, or `ms` passed: what a test about a clock waits for, instead of a sleep a loaded runner outlasts. */
+const until = async (done: () => boolean, ms = 5_000): Promise<void> => {
+  const end = Date.now() + ms
+  while (!done() && Date.now() < end) await new Promise((wake) => setTimeout(wake, 5))
+}
+
 describe('the background sessions of a project’s places that nobody has a view of', () => {
   const C = '33333333-3333-4333-8333-333333333333'
   const D = '44444444-4444-4444-8444-444444444444'
@@ -3300,11 +3306,13 @@ describe('the background sessions of a project’s places that nobody has a view
     expect(w.runs.watching).toBe(false)
     const feed = follower()
     const stop = w.runs.subscribe(feed.one)
-    await new Promise((done) => setTimeout(done, 40))
+    /* Waited for, not slept for: a loaded runner takes longer than any fixed sleep for the first look to land. */
+    await until(() => w.runs.watching && w.runs.activity().length === 2)
     expect(w.runs.watching).toBe(true)
     expect(w.runs.activity().length).toBe(2)
     stop()
-    await new Promise((done) => setTimeout(done, 30))
+    /* A look already under way finishes; after it, nothing is asked. */
+    await until(() => !w.runs.watching)
     expect(w.runs.watching).toBe(false)
     const after = w.asked.count
     await new Promise((done) => setTimeout(done, 30))
