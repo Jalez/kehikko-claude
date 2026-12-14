@@ -2760,6 +2760,26 @@ export class Runs {
     for (const follower of this.followers) if (!follower.project || follower.project === projectPath) follower.sessions?.(projectPath, followed ? undefined : assigned)
   }
 
+  /**
+   * A conversation a host just filed under another place (`bring`, hostServices.ts): when a run here
+   * holds its terminal, the run takes that place at once — what its hooks are told and what its guards
+   * are, from the next prompt on (`startedOf`), and its kept place when one was kept. Nothing is
+   * restarted. False when no run here holds it.
+   */
+  holding(session: string, place: NamedPlace | null): boolean {
+    const run = this.find(session)
+    if (!run || run.ended) return false
+    if (place) {
+      run.at = place
+      if (run.token) {
+        const kept = keptDirOf(run.token, this.options.configBase, this.host())
+        this.issue(run.token, { projectPath: run.projectPath, projectId: run.projectId, place }, keptPlace(kept) ? kept : null)
+      }
+      this.changed()
+    }
+    return true
+  }
+
   /** The projects this server has been told of (by a page, an open or a report), resolved. */
   knownProjects(): string[] {
     return [...this.projects]

@@ -175,6 +175,8 @@ export interface HostNeeds {
   program: Program
   /** Whether this module holds the conversation's terminal now (a run of its own, not ended). */
   holds(session: string): boolean
+  /** Whether a run here holds this conversation; then it takes `place` at once (`Runs.holding`). */
+  holding(session: string, place: NamedPlace | null): boolean
   /** The record changed under this project: what `here.ts` tells (`Runs.told`). */
   told(projectPath: string, assigned?: { key: string; session: string }): void
   /** Start a new conversation with a first prompt (`Runs.startTask`); `handle`, what `start` answered, is followed to it. */
@@ -255,7 +257,7 @@ export async function findConversations(asked: ConversationsFindParams, needs: P
  * (`disconnect`) for null. A running conversation is not restarted: the record is what its doors
  * read its place from, so one whose terminal this module holds has it at once (`resumed`).
  */
-export async function bringConversation(asked: ConversationsBringParams, needs: Pick<HostNeeds, 'program' | 'holds' | 'told'>): Promise<ConversationsBringResult> {
+export async function bringConversation(asked: ConversationsBringParams, needs: Pick<HostNeeds, 'program' | 'holds' | 'holding' | 'told'>): Promise<ConversationsBringResult> {
   const root = projectRoot(asked.project)
   if (!root.ok) return { outcome: 'declined', place: null, resumed: false, why: clip(root.error, LIMITS.REASON) }
   const project = root.value
@@ -289,6 +291,8 @@ export async function bringConversation(asked: ConversationsBringParams, needs: 
   if (!written.ok) return { outcome: 'declined', place: now, resumed: false, why: clip(written.error, LIMITS.REASON) }
   /* Its token, so the doors of a session this module gives them know its place now (as `here.ts`). */
   tokenFor(project, id, freshToken)
+  /* A running conversation follows at once: its hooks and guards take the new place from its next prompt. */
+  needs.holding(id, place)
   needs.told(project, { key: placeKey(place), session: id })
   return { outcome: 'brought', place: filedUnder(written.value, id), resumed, why: '' }
 }
@@ -387,6 +391,7 @@ export const HOST_DOOR: Before = hostDoor(() => {
       const run = runs.find(session)
       return Boolean(run && !run.ended)
     },
+    holding: (session, place) => runs.holding(session, place),
     told: (projectPath, assigned) => runs.told(projectPath, assigned),
     start: (projectPath, place, brief, title, handle, step, prepare, folder) => runs.startTask(projectPath, place, brief, title, handle, step, prepare, folder),
     stop: (session) => runs.stopTask(session),

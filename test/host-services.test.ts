@@ -58,6 +58,7 @@ function needs(held: string[] = [], told: unknown[] = []): HostNeeds {
   return {
     program: { ...PROGRAM, find: () => ({ file: null, looked: [], usual: [] }) },
     holds: (id) => held.includes(id),
+    holding: () => false,
     told: (projectPath, assigned) => void told.push([projectPath, assigned]),
     start: async () => ({ ok: false, why: 'not here' }),
     stop: () => ({ outcome: 'gone', why: '' }),
@@ -228,7 +229,8 @@ class FakePty implements Pty {
   }
 }
 
-function machine(options: { backgrounds: boolean }) {
+/** `token`: Claude Code takes its configuration, so a run is given a place token (and its doors, none here, and a scratch config folder). */
+function machine(options: { backgrounds: boolean; token?: boolean }) {
   const ptys: FakePty[] = []
   const bg: string[][] = []
   const background = new Map<string, Active>()
@@ -237,7 +239,7 @@ function machine(options: { backgrounds: boolean }) {
   const program: Program = {
     ...PROGRAM,
     find: () => ({ file: '/fake/bin/claude', looked: [], usual: [] }),
-    supports: async () => ({ ok: true, missing: null, tells: false, lists: true, names: false, configures: false, plugins: false, backgrounds: options.backgrounds }),
+    supports: async () => ({ ok: true, missing: null, tells: false, lists: true, names: false, configures: options.token === true, plugins: false, backgrounds: options.backgrounds }),
     active: async () => ({ known: true, active: [...background.values()] }),
     newId: () => minted,
     settled: async (projectPath, id) => (held.get(projectPath)?.some((one) => one.id === id) ? id : null),
@@ -253,6 +255,7 @@ function machine(options: { backgrounds: boolean }) {
   }
   const runs = new Runs({
     program,
+    ...(options.token ? { doors: async () => [], configBase: project() } : {}),
     heldWait: 0,
     every: null,
     watchEvery: null,
@@ -265,6 +268,22 @@ function machine(options: { backgrounds: boolean }) {
   })
   return { runs, ptys, bg, minted, program }
 }
+
+describe('bring, while it runs', () => {
+  test('a running conversation brought elsewhere takes its new place at once: its token says the new place', async () => {
+    const dir = project()
+    const m = machine({ backgrounds: false, token: true })
+    void m.runs.startTask(dir, REVIEW, 'Do the thing.', 'Thing')
+    while (!m.ptys[0]) await new Promise((done) => setTimeout(done, 5))
+    const run = m.runs.find(m.minted)!
+    expect(run.token).toBeTruthy()
+    expect(placeKey(m.runs.startedOf(run.token!)!.place)).toBe(placeKey(REVIEW))
+    const said = await bringConversation({ project: dir, session: m.minted, to: AT_WRITING, from: AT_REVIEW }, { ...needs([m.minted]), holding: (session, place) => m.runs.holding(session, place) })
+    expect(said).toMatchObject({ outcome: 'brought', place: AT_WRITING, resumed: true })
+    expect(placeKey(m.runs.startedOf(run.token!)!.place)).toBe(placeKey(WRITING))
+    for (const one of m.runs.sessions()) m.runs.end(one.id)
+  })
+})
 
 describe('start', () => {
   /**
