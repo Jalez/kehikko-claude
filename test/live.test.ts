@@ -18,7 +18,7 @@ import { flushKept, keepLater, readKept } from '../keptTexts.ts'
 import type { AbsentModule, PlacedGuard, ServiceProvider, WorkQueue } from 'kehikot-module-protocol'
 import { freshToken, keptDirOf, writeKeptPlace, type DoorsAsked, type HostPlace, type ModuleOn, type SessionDoor } from '../doorConfig.ts'
 import { readKeptGuards } from '../restarted.ts'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync, utimesSync } from 'node:fs'
 import { skillText } from '../skills.ts'
 import { CONFIG } from './setup.ts'
 import { execFileSync } from 'node:child_process'
@@ -3587,6 +3587,20 @@ describe('a session started here knows its place and its kehikko’s modules, an
     expect(statSync(join(plugin, 'kehikot', 'token')).mode & 0o777).toBe(0o600)
     expect(readFileSync(join(plugin, 'kehikot', 'origin'), 'utf8')).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
     expect(args.join(' ')).not.toContain(token)
+  })
+
+  test('its hooks keep its plugin new, so the system’s nightly clean of three-day-old files leaves its scripts (#174)', async () => {
+    const dir = project()
+    const { w, token } = await started(host([NOTES]), dir)
+    const args = w.ptys[0]!.args
+    const plugin = args[args.indexOf('--plugin-dir') + 1]!
+    const old = (Date.now() - 4 * 24 * 60 * 60_000) / 1000
+    for (const one of ['guard.sh', 'context.sh', join('hooks', 'hooks.json')]) utimesSync(join(plugin, one), old, old)
+    await w.runs.context('UserPromptSubmit', B, token)
+    /* Made new without holding the hook up: looked at until it is, for up to two seconds. */
+    const stale = () => ['guard.sh', 'context.sh', join('hooks', 'hooks.json')].filter((one) => Date.now() - statSync(join(plugin, one)).mtimeMs >= 60_000)
+    for (let i = 0; i < 200 && stale().length; i++) await new Promise((r) => setTimeout(r, 10))
+    expect(stale()).toEqual([])
   })
 
   const GUARD_QUEUE: PlacedGuard = {
