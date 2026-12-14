@@ -3182,6 +3182,10 @@ export class Runs {
     if (!run) {
       const elsewhere = this.unviewed.get(conversation)
       if (elsewhere) return { running: true, ...(elsewhere.state === null ? {} : { working: elsewhere.state !== 'finished' }), ...warned }
+      /* The watch's list is kept only while a page follows along: the program itself says whether it runs, or ended. */
+      const now = await this.runningNow(conversation, projectPath)
+      if (now) return { running: true, ...now, ...warned }
+      if (now === false) return { running: false, ...warned }
       const read = projectPath ? readPlaces(projectPath) : null
       const entry = read?.ok && Object.hasOwn(read.value.sessions, conversation) ? read.value.sessions[conversation] : undefined
       const outside = !this.issued.has(token) && (placedKeys.has(token) || Boolean(entry?.seen))
@@ -3193,6 +3197,25 @@ export class Runs {
     const folder = run.cwd && existsSync(run.cwd) ? run.cwd : run.projectPath
     const work = await workFactsOf(folder, { project: run.projectPath }).catch(() => null)
     return { running: true, ...working, ...(work ? { work: [work] } : {}), ...warned }
+  }
+
+  /**
+   * Whether a conversation no run here holds is running in the program now, as the program says it: its process in
+   * the background or in a terminal of its own, followed to where the conversation is now (`headsOf`). Asked of the
+   * program, not read from the watch's list (`unviewed`), which is kept only while a view or a page asks for it: after
+   * a restart of this module, a conversation it started in the background goes on with nobody viewing it, and Kehikot
+   * asks of it all the same (Jalez/kehikko#835). `false`: the program runs no process of it, so it ended. Null: the
+   * program cannot say (not found, too old to list, or the asking failed).
+   */
+  private async runningNow(conversation: string, projectPath: string | null): Promise<{ working?: boolean } | false | null> {
+    const running = await this.running()
+    if (!running.known) return null
+    const read = projectPath ? readPlaces(projectPath) : null
+    const head = read?.ok && projectPath ? ((await this.headsOf(projectPath, read.value, running, () => false)).heads.get(conversation) ?? conversation) : conversation
+    const { background, open } = this.others(running, head)
+    const found = background ?? open
+    if (!found) return false
+    return found.state ? { working: found.state !== 'finished' } : {}
   }
 
   /**
