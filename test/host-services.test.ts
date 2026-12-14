@@ -8,11 +8,11 @@ import { HOST_CALLER, SERVICE_CALLER_HEADER, SERVICE_PASS_HEADER, agentTasksSche
 import { beforeInfo, vouchHost } from 'kehikot-module-protocol/serve'
 
 import { BRING_PATH, FIND_PATH, START_PATH, bringConversation, findConversations, hostDoor, readChangeUrl, readRef, startTask, type HostNeeds } from '../hostServices.ts'
-import { NOWHERE, Runs, headless, type Pty } from '../live.ts'
+import { NOWHERE, Runs, headless, type Pty, type Viewer } from '../live.ts'
 import { MANIFEST } from '../manifest.ts'
 import { placeKey } from '../place.ts'
 import { PROGRAM, branchesIn, recordDirs, type Active, type Backgrounded, type Program, type Recorded } from '../program.ts'
-import { assign, homeOf, ignore, isDetached, readPlaces, type NamedPlace } from '../record.ts'
+import { assign, homeOf, ignore, isDetached, ownOf, readPlaces, type NamedPlace } from '../record.ts'
 
 /**
  * The services this module provides to the host (protocol 2.88.0, hostServices.ts): which
@@ -58,6 +58,7 @@ function needs(held: string[] = [], told: unknown[] = []): HostNeeds {
   return {
     program: { ...PROGRAM, find: () => ({ file: null, looked: [], usual: [] }) },
     holds: (id) => held.includes(id),
+    holding: () => false,
     told: (projectPath, assigned) => void told.push([projectPath, assigned]),
     start: async () => ({ ok: false, why: 'not here' }),
     stop: () => ({ outcome: 'gone', why: '' }),
@@ -158,6 +159,18 @@ describe('bring', () => {
     expect(JSON.stringify(read(dir))).toBe(before)
   })
 
+  test('re-filed from one place to another, the old place lets it go (#817)', async () => {
+    const dir = project()
+    const id = randomUUID()
+    transcript(dir, id, [user('hello')])
+    expect(assign(dir, REVIEW, id).ok).toBe(true)
+    expect(await bringConversation({ project: dir, session: id, to: AT_WRITING, from: AT_REVIEW }, needs())).toMatchObject({ outcome: 'brought' })
+    const now = read(dir)
+    expect(now.places[placeKey(REVIEW)]?.sessions).toEqual([])
+    expect(now.places[placeKey(REVIEW)]?.own).toBeUndefined()
+    expect(homeOf(now, id)).toBe(placeKey(WRITING))
+  })
+
   test('the undo takes it back to no place only while it is still where the host put it', async () => {
     const dir = project()
     const id = randomUUID()
@@ -216,7 +229,11 @@ class FakePty implements Pty {
   }
 }
 
-function machine(options: { backgrounds: boolean }) {
+/**
+ * `token`: Claude Code takes its configuration, so a run is given a place token (and its doors, none here, and a scratch config folder).
+ * `knows`: a conversation Claude Code already has on this computer (one an earlier process started).
+ */
+function machine(options: { backgrounds: boolean; token?: boolean; knows?: string }) {
   const ptys: FakePty[] = []
   const bg: string[][] = []
   const background = new Map<string, Active>()
@@ -225,11 +242,11 @@ function machine(options: { backgrounds: boolean }) {
   const program: Program = {
     ...PROGRAM,
     find: () => ({ file: '/fake/bin/claude', looked: [], usual: [] }),
-    supports: async () => ({ ok: true, missing: null, tells: false, lists: true, names: false, configures: false, plugins: false, backgrounds: options.backgrounds }),
+    supports: async () => ({ ok: true, missing: null, tells: false, lists: true, names: false, configures: options.token === true, plugins: false, backgrounds: options.backgrounds }),
     active: async () => ({ known: true, active: [...background.values()] }),
     newId: () => minted,
-    settled: async (projectPath, id) => (held.get(projectPath)?.some((one) => one.id === id) ? id : null),
-    topOf: async (projectPath, id) => (held.get(projectPath)?.some((one) => one.id === id) ? { id } : null),
+    settled: async (projectPath, id) => (id === options.knows || held.get(projectPath)?.some((one) => one.id === id) ? id : null),
+    topOf: async (projectPath, id) => (id === options.knows || held.get(projectPath)?.some((one) => one.id === id) ? { id } : null),
     sessions: async (projectPath) => held.get(projectPath) ?? [],
     environment: () => ({ PATH: '/bin' }),
     background: async (_file, args, cwd): Promise<Backgrounded> => {
@@ -241,6 +258,7 @@ function machine(options: { backgrounds: boolean }) {
   }
   const runs = new Runs({
     program,
+    ...(options.token ? { doors: async () => [], configBase: project() } : {}),
     heldWait: 0,
     every: null,
     watchEvery: null,
@@ -253,6 +271,22 @@ function machine(options: { backgrounds: boolean }) {
   })
   return { runs, ptys, bg, minted, program }
 }
+
+describe('bring, while it runs', () => {
+  test('a running conversation brought elsewhere takes its new place at once: its token says the new place', async () => {
+    const dir = project()
+    const m = machine({ backgrounds: false, token: true })
+    void m.runs.startTask(dir, REVIEW, 'Do the thing.', 'Thing')
+    while (!m.ptys[0]) await new Promise((done) => setTimeout(done, 5))
+    const run = m.runs.find(m.minted)!
+    expect(run.token).toBeTruthy()
+    expect(placeKey(m.runs.startedOf(run.token!)!.place)).toBe(placeKey(REVIEW))
+    const said = await bringConversation({ project: dir, session: m.minted, to: AT_WRITING, from: AT_REVIEW }, { ...needs([m.minted]), holding: (session, place) => m.runs.holding(session, place) })
+    expect(said).toMatchObject({ outcome: 'brought', place: AT_WRITING, resumed: true })
+    expect(placeKey(m.runs.startedOf(run.token!)!.place)).toBe(placeKey(WRITING))
+    for (const one of m.runs.sessions()) m.runs.end(one.id)
+  })
+})
 
 describe('start', () => {
   /**
@@ -299,6 +333,74 @@ describe('start', () => {
     await report
     expect(homeOf(read(dir), m.minted)).toBe(placeKey(NOWHERE))
     for (const run of m.runs.sessions()) m.runs.end(run.id)
+  })
+
+  /* Jalez/kehikko#827: a task the host starts with NO place is listed at the root, and is never the root's own nor its home. */
+  const ROOT_KEY = placeKey(NOWHERE)
+  const viewer: Viewer = { output() {}, say() {}, close() {} }
+  /** The host's `start` with no place, through the door's own wiring (hostServices.ts `HOST_DOOR`): every argument passed on. */
+  async function placeless(m: ReturnType<typeof machine>, dir: string) {
+    let reported: () => void = () => {}
+    const report = new Promise<void>((done) => (reported = done))
+    const fetch = (async () => (reported(), Response.json({ ok: true, data: { outcome: 'told', why: '' } }))) as unknown as typeof globalThis.fetch
+    const said = await startTask(
+      { project: dir, brief: 'Look into the list.', place: null, title: 'Look' },
+      {
+        program: m.program,
+        start: (p, place, brief, title, handle, step, prepare, folder, placeless) => m.runs.startTask(p, place, brief, title, handle, step, prepare, folder, placeless),
+        report: { env: { KEHIKOT_HOST: 'http://127.0.0.1:4170' }, fetch, log: () => {} },
+      },
+    )
+    expect(said.outcome).toBe('started')
+    await report
+  }
+
+  test('a task started with no place is listed at the root, with no home, and opening it there does not make it the root’s own', async () => {
+    const dir = project()
+    const m = machine({ backgrounds: true })
+    await placeless(m, dir)
+    let after = read(dir)
+    expect(after.places[ROOT_KEY]?.sessions).toContain(m.minted)
+    expect(after.places[ROOT_KEY]?.own).toBeUndefined()
+    expect(ownOf(after, ROOT_KEY)).toBeNull()
+    expect(after.sessions[m.minted]?.home).toBeUndefined()
+    expect(homeOf(after, m.minted)).toBeNull()
+    expect(after.sessions[m.minted]?.task).toBe(true)
+    const { listing } = await import('../doors.ts')
+    const said = (await listing(dir, ROOT_KEY, m.runs, m.program)) as Awaited<ReturnType<typeof listing>> & { sessions: { id: string }[]; own?: string | null }
+    expect(said.sessions.map((one) => one.id)).toContain(m.minted)
+    expect(said.own ?? null).toBeNull()
+    /* The page opens it at the root: listed there, still not its own, still no home. */
+    expect('code' in (await m.runs.open({ what: 'session', projectPath: dir, place: NOWHERE, session: m.minted, cols: 100, rows: 30 }, viewer))).toBe(false)
+    after = read(dir)
+    expect(after.places[ROOT_KEY]?.own).toBeUndefined()
+    expect(ownOf(after, ROOT_KEY)).toBeNull()
+    expect(after.sessions[m.minted]?.home).toBeUndefined()
+    expect(homeOf(after, m.minted)).toBeNull()
+    for (const run of m.runs.sessions()) m.runs.end(run.id)
+  })
+
+  test('after a restart a task started with no place is still found by its id, listed at the root, and not its own', async () => {
+    const dir = project()
+    const m = machine({ backgrounds: true })
+    await placeless(m, dir)
+    for (const run of m.runs.sessions()) m.runs.end(run.id)
+    /* A restart: a fresh `Runs` over the same project record, Claude Code still having the conversation. */
+    const again = machine({ backgrounds: false, knows: m.minted })
+    const { keptAt, listing } = await import('../doors.ts')
+    /* Found as `/api/task` finds it: the runs first, then the record of the project the host's greeting names. */
+    expect(again.runs.taskAt(m.minted) ?? keptAt(dir, m.minted)).toMatchObject({ projectPath: dir, place: { epic: null, parts: [] } })
+    const said = (await listing(dir, ROOT_KEY, again.runs, again.program)) as Awaited<ReturnType<typeof listing>> & { sessions: { id: string }[]; own?: string | null }
+    expect(said.sessions.map((one) => one.id)).toContain(m.minted)
+    expect(said.own ?? null).toBeNull()
+    expect('code' in (await again.runs.open({ what: 'session', projectPath: dir, place: NOWHERE, session: m.minted, cols: 100, rows: 30 }, viewer))).toBe(false)
+    const after = read(dir)
+    expect(after.places[ROOT_KEY]?.sessions).toContain(m.minted)
+    expect(after.places[ROOT_KEY]?.own).toBeUndefined()
+    expect(ownOf(after, ROOT_KEY)).toBeNull()
+    expect(after.sessions[m.minted]?.home).toBeUndefined()
+    expect(homeOf(after, m.minted)).toBeNull()
+    for (const run of again.runs.sessions()) again.runs.end(run.id)
   })
 
   test('a copy that cannot run in the background starts it in a terminal of this module, under the id it minted, the brief its first prompt', async () => {

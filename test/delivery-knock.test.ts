@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { messageDelivery, type DeliverySession } from 'kehikot-module-protocol/serve'
 import { messageReadResult } from 'kehikot-module-protocol'
 
@@ -58,6 +60,21 @@ describe('a knock looks at the project it names', () => {
     await deliveries.tick('/p/gamma')
     expect(reads).toEqual(['t-g1'])
     expect(deliveries.projects().sort()).toEqual(['/p/alpha', '/p/beta', '/p/gamma'])
+  })
+
+  test('a knock that names its sessions asks about those alone (protocol 2.162.0)', async () => {
+    const { deliveries, reads } = scene()
+    await deliveries.tick()
+    reads.length = 0
+    /* Thirty messages to one session: before, 30 × 4 asks, each a check of this server's pass by the host. */
+    for (let n = 0; n < 30; n += 1) await deliveries.tick('/p/alpha', ['a2'])
+    expect(reads).toEqual(Array.from({ length: 30 }, () => 't-a2'))
+    await deliveries.tick('/p/alpha', [])
+    expect(reads).toHaveLength(30)
+  })
+
+  test('the deliver route hands the knock’s sessions to the delivery', () => {
+    expect(readFileSync(join(import.meta.dir, '..', 'doors.ts'), 'utf8')).toContain('delivery?.tick(project, knock.sessions)')
   })
 
   test('a knock without a project (an older host) looks at every project, as before', async () => {

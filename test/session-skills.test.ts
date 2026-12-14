@@ -174,7 +174,7 @@ describe('the skills a session is given', () => {
     const plugin = (await sessionPlugin([], { ...options({ claudeDir }), token, registration: join(dir(), 'none.json') }))!
     expect(plugin).toBeTruthy()
     expect(existsSync(join(plugin, 'skills'))).toBe(false)
-    expect(Object.keys(JSON.parse(readFileSync(join(plugin, 'hooks', 'hooks.json'), 'utf8')).hooks)).toEqual(['SessionStart', 'UserPromptSubmit', 'SubagentStart', 'PostToolUse', 'PreToolUse'])
+    expect(Object.keys(JSON.parse(readFileSync(join(plugin, 'hooks', 'hooks.json'), 'utf8')).hooks)).toEqual(['SessionStart', 'UserPromptSubmit', 'SubagentStart', 'PostToolUse', 'PreToolUse', 'PermissionRequest'])
     expect(statSync(join(plugin, 'context.sh')).mode & 0o777).toBe(0o700)
     expect(readFileSync(join(plugin, 'kehikot', 'token'), 'utf8')).toBe(token)
     expect(existsSync(join(plugin, '.claude-plugin', 'plugin.json'))).toBe(true)
@@ -187,9 +187,10 @@ describe('the skills a session is given', () => {
     const start = async (more: Record<string, unknown> = {}) => (await sessionPlugin([], { ...options({ claudeDir }), token, registration: join(dir(), 'none.json'), into, ...more }))!
     expect(await start()).toBe(into)
     const files = ['context.sh', 'guard.sh', 'statusline.sh', join('hooks', 'hooks.json'), join('kehikot', 'token'), join('.claude-plugin', 'plugin.json')]
+    /* Not its times: those are made new at every start, without writing a byte (`keepFresh`, #174). */
     const seen = (path: string) => {
-      const { ino, mtimeMs, mode } = statSync(join(into, path))
-      return { path, ino, mtimeMs, mode }
+      const { ino, mode } = statSync(join(into, path))
+      return { path, ino, mode, text: readFileSync(join(into, path), 'utf8') }
     }
     const before = files.map(seen)
     writeFileSync(join(into, 'kehikot', 'left-over'), 'from an older start')

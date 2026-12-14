@@ -38,6 +38,12 @@ export function readKept(file: string): string | null {
   return read.ok ? read.value : null
 }
 
+/** What a kept file holds, read without holding the thread the first time; null when there is none. From memory once read. */
+export async function readKeptAsync(file: string): Promise<string | null> {
+  const read = await texts.read(file)
+  return read.ok ? read.value : null
+}
+
 /** Write a kept file now (another program reads it as soon as this answers). Throws when it could not be. */
 export function writeKept(file: string, text: string): Promise<void> {
   return texts.setNow(file, text)

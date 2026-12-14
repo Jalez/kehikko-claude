@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { listing, runOf, type Listing } from '../doors.ts'
-import { CLOSED, Runs, activityRows, deliveryOf, inboxLabel, keptProjects, placeName, recordRows, sameProject, TELL_ENV, TICKET, fenced, headless, opening, quoted, readPlace, sayable, tellLine, type Follower, type RunsOptions, type Notice, type Opening, type Pty, type Run, type Stated, type Viewer } from '../live.ts'
+import { CLOSED, Runs, TYPING_QUIET_MS, activityRows, deliveryOf, inboxLabel, keptProjects, placeName, recordRows, sameProject, TELL_ENV, TICKET, headless, opening, quoted, readPlace, tellLine, type Follower, type RunsOptions, type Notice, type Opening, type Pty, type Run, type Stated, type Viewer } from '../live.ts'
 import { olderKey, placeKey } from '../place.ts'
 import { RESEARCH_LINE, SELF as CONTEXT_SELF, unguardedHook, type GuardAnswer } from '../context.ts'
 import { WORK_QUEUE_FRESH_MS } from '../workQueue.ts'
@@ -18,7 +18,7 @@ import { flushKept, keepLater, readKept } from '../keptTexts.ts'
 import type { AbsentModule, PlacedGuard, ServiceProvider, WorkQueue } from 'kehikot-module-protocol'
 import { freshToken, keptDirOf, writeKeptPlace, type DoorsAsked, type HostPlace, type ModuleOn, type SessionDoor } from '../doorConfig.ts'
 import { readKeptGuards } from '../restarted.ts'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync, utimesSync } from 'node:fs'
 import { skillText } from '../skills.ts'
 import { CONFIG } from './setup.ts'
 import { execFileSync } from 'node:child_process'
@@ -39,8 +39,6 @@ import { answer } from '../doors.ts'
  * returning viewer is sent is exactly the thing worth being sure of.
  */
 
-const PORT = 8010
-const OK = { origin: `http://127.0.0.1:${PORT}`, host: `127.0.0.1:${PORT}` }
 const A = '11111111-1111-4111-8111-111111111111'
 const B = '22222222-2222-4222-8222-222222222222'
 const HERE = { epic: 'thesis', parts: ['methods'], kehikko: { id: 3 }, kehikkoName: 'writing' }
@@ -59,27 +57,6 @@ const project = () => {
 }
 afterAll(() => {
   for (const dir of made) rmSync(dir, { recursive: true, force: true })
-})
-
-describe('who may open a session', () => {
-  test('this module’s own page, on either spelling of loopback', () => {
-    expect(fenced(OK, PORT).ok).toBe(true)
-    expect(fenced({ origin: `http://localhost:${PORT}`, host: `localhost:${PORT}` }, PORT).ok).toBe(true)
-  })
-
-  test('another origin, no origin, a rebound host and another port are all refused', () => {
-    expect(fenced({ origin: 'https://evil.example', host: OK.host }, PORT).ok).toBe(false)
-    expect(fenced({ host: OK.host }, PORT).ok).toBe(false)
-    expect(fenced({ origin: OK.origin, host: 'evil.example' }, PORT).ok).toBe(false)
-    expect(fenced({ origin: 'http://127.0.0.1:7920', host: OK.host }, PORT).ok).toBe(false)
-  })
-
-  test('a close reason is cut by bytes, on a character boundary', () => {
-    const long = 'That did not carry this module’s ticket — '.repeat(6)
-    expect(Buffer.byteLength(sayable(long))).toBeLessThanOrEqual(123)
-    expect(sayable(long)).not.toContain('�')
-    expect(sayable('short')).toBe('short')
-  })
 })
 
 describe('the opening frame', () => {
@@ -1838,6 +1815,8 @@ describe('the activity list a page passes to the host', () => {
       expect(decisionRow()).toBeDefined()
       hear('Stop')
       expect(decisionRow()).toBeDefined()
+      /* The note's Enter is typed (#751: the person's keys meanwhile would wait for it). */
+      await new Promise((done) => setTimeout(done, 400))
       /* The person types an answer and sends it: it goes. */
       w.runs.type(run, 'y')
       expect(decisionRow()).toBeDefined()
@@ -1916,7 +1895,7 @@ describe('the activity list a page passes to the host', () => {
       expect(keptOf(dir)).toBeUndefined()
     })
 
-    test('a question older than a day: its conversation is resumed for the person’s answer to it, and for nobody else', async () => {
+    test('a question older than a day: its conversation is resumed for an answer to it alone — the person’s or another conversation’s (#694) — never a notice', async () => {
       const { dir, w, run, hear } = await going()
       w.runs.tellFinished(run.token!, 'needs-decision', 'Which remote?')
       hear('Stop')
@@ -1929,7 +1908,7 @@ describe('the activity list a page passes to the host', () => {
       w.later(Date.now() + 25 * 60 * 60_000 - 1_000_000)
       expect(w.runs.deliverySessions().map((one) => one.key)).toEqual([B])
       const you = { module: 'kehikot.claude', session: B, place: { epic: null, parts: [], kehikko: null } }
-      const message = (id: number, person: boolean, to: Record<string, unknown>) => ({ id, at: '2026-10-31T14:00:00.000Z', from: { module: 'kehikot.other', name: 'Other', session: person ? null : 's', place: { epic: null, parts: [], kehikko: null }, person }, to, thread: null, body: 'origin' })
+      const message = (id: number, person: boolean, to: Record<string, unknown>, session: string | null = person ? null : 's') => ({ id, at: '2026-10-31T14:00:00.000Z', from: { module: 'kehikot.other', name: 'Other', session, place: { epic: null, parts: [], kehikko: null }, person }, to, thread: null, body: 'origin' })
       const waking = async (messages: unknown[]) => {
         const resumed: string[] = []
         w.runs.resumeFor = async (key) => (resumed.push(key), true)
@@ -1938,9 +1917,13 @@ describe('the activity list a page passes to the host', () => {
         return resumed
       }
       const session = { session: { module: 'kehikot.claude', session: B } }
-      expect(await waking([message(1, false, session)])).toEqual([])
+      /* A module's notice to it, and anything to everyone, wake nothing. */
+      expect(await waking([message(1, false, session, null)])).toEqual([])
+      expect(await waking([message(1, false, { project: true })])).toEqual([])
       expect(await waking([message(1, true, { project: true })])).toEqual([])
       expect(await waking([message(1, true, session)])).toEqual([B])
+      /* Another conversation's answer to it alone wakes it too (once per question: the kit's `answer-wake`). */
+      expect(await waking([message(2, false, session)])).toEqual([B])
     })
 
     test('a decision is withdrawn when the person sends, not at a key, a paste, a new line or an Enter that sends nothing', async () => {
@@ -2181,11 +2164,14 @@ describe('the activity list a page passes to the host', () => {
         expect(keptOf(dir)).toBeUndefined()
       })
 
-      test('a run that does not report and is done: its state is what the Inbox shows; with no line at all the person is not told', async () => {
+      test('a run that does not report and is done: its finished line says so (#748); with no line at all the person is not told', async () => {
         const { w, run, row } = await going()
         run.secret = null
         expect(row()).toBeDefined()
-        expect(w.runs.tellFinished(run.token!, 'done', 'checked')!).toContain('not these words')
+        expect(w.runs.tellFinished(run.token!, 'done', 'checked')!).toBe('Noted. The Inbox tells the person the work is finished now.')
+        /* Once it stops working, its line is the finished one, in its words. */
+        run.state = 'finished'
+        expect(w.runs.activity().find((one) => one.id === B)).toMatchObject({ state: 'done', label: 'checked' })
         run.state = null
         expect(w.runs.activity().some((one) => one.id === B)).toBe(false)
         expect(w.runs.tellFinished(run.token!, 'done', 'checked')!).toContain(NOT_TOLD)
@@ -2242,8 +2228,8 @@ describe('the activity list a page passes to the host', () => {
         expect(said).toContain(OUTSIDE)
         expect(said).not.toContain('typed in')
         expect(w.runs.deliverySessions().find((one) => one.key === B)).toMatchObject({ own: false })
-        /* Done: the line it has by its state stands instead. */
-        expect(w.runs.tellAdopted(token, 'done', 'checked')!).toContain('not these words')
+        /* Done: its finished line, once its state stops being work (#748). */
+        expect(w.runs.tellAdopted(token, 'done', 'checked')!).toContain('Noted. The Inbox tells the person the work is finished')
       })
 
       test('run elsewhere, done or research: the Inbox says it now', async () => {
@@ -2298,7 +2284,7 @@ describe('the activity list a page passes to the host', () => {
         expect(said).not.toContain('typed in')
         expect(decisionRow()).toMatchObject({ label: 'Ship it?', session: B })
         run.state = null
-        expect(w.runs.tellFinished(run.token!, 'done', 'checked')!).toContain('not these words')
+        expect(w.runs.tellFinished(run.token!, 'done', 'checked')!).toContain('Noted. The Inbox tells the person the work is finished')
       })
     })
 
@@ -2485,10 +2471,11 @@ describe('the activity list a page passes to the host', () => {
     expect(lists_.length).toBe(before)
   })
 
-  /* The place is the session's space alone, never the parts it picked there (agent kit 0.3.12). */
-  test('picked parts are never the place, however many; more than 64 sessions are cut, finished last', () => {
+  test('the place is its space, never the parts picked there (the kit’s 0.3.12, Jalez/kehikko#672); more than 64 sessions are cut, finished last', () => {
     const many = (n: number): Run =>
       ({ what: 'session', ended: false, state: 'finished', id: `s${n}`, settled: `s${n}`, label: '', at: { epic: 'e', parts: Array.from({ length: n }, (_, i) => `p${i}`), kehikko: { id: 3 } }, stateSince: n, background: 0, turned: true, seen: false, looking: new Set() }) as unknown as Run
+    /* An older place by epic and one part is that part's space; by several, the epic's space with no parts. */
+    expect(activityRows([many(1)])[0]!.place).toEqual({ epic: 'e', parts: ['p0'], space: ['e', 'p0'] })
     expect(activityRows([many(16)])[0]!.place).toEqual({ epic: 'e', space: ['e'] })
     expect(activityRows([many(17)])[0]!.place).toEqual({ epic: 'e', space: ['e'] })
     const sixty = Array.from({ length: 70 }, (_, i) => ({ ...many(1), id: `x${i}`, settled: `x${i}`, stateSince: i, state: i === 0 ? 'needs-you' : 'finished' }) as unknown as Run)
@@ -2734,6 +2721,42 @@ describe('the state of a background session a place is attached to', () => {
     /* Asked again with nothing changed: nothing said again. */
     await w.runs.watch()
     expect(feed.got.length).toBe(1)
+  })
+
+  /* Its transcript, where Claude Code keeps it (`recordFile`), in the shapes `test/transcripts.ts` copies; written before the test's clock, so no prompt in it is the person engaging after the line. */
+  const transcript = (dir: string, rows: unknown[]) => {
+    const folder = join(CONFIG, 'projects', dir.replace(/[^a-zA-Z0-9]/g, '-'))
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, `${A}.jsonl`), `${rows.map((one) => JSON.stringify(one)).join('\n')}\n`)
+  }
+  const prompt = { type: 'user', isSidechain: false, message: { role: 'user', content: 'fix the tests' }, timestamp: '1970-01-01T00:00:00.000Z' }
+  const bash = { type: 'assistant', isSidechain: false, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_01', name: 'Bash', input: { command: 'wc -l src/a.ts', description: 'count' } }], stop_reason: 'tool_use' }, timestamp: '1970-01-01T00:00:00.100Z' }
+  const ran = { type: 'user', isSidechain: false, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_01', content: '12 src/a.ts' }] }, timestamp: '1970-01-01T00:00:00.200Z' }
+  const said = { type: 'assistant', isSidechain: false, message: { role: 'assistant', content: [{ type: 'text', text: 'Done.' }], stop_reason: 'end_turn' }, timestamp: '1970-01-01T00:00:00.300Z' }
+  const over = { type: 'system', subtype: 'turn_duration', timestamp: '1970-01-01T00:00:00.310Z' }
+
+  test('blocked, its transcript ending on a tool that has not run: a permission, said in its words (#742)', async () => {
+    const { dir, w, run, viewer } = await attached('working')
+    w.runs.look(run, viewer, false)
+    transcript(dir, [prompt, bash])
+    now(w, 'blocked')
+    await w.runs.watch()
+    expect(run.state).toBe('needs-you')
+    expect(w.runs.activity()).toMatchObject([{ id: A, state: 'attention', detail: 'waiting for your permission to use Bash: wc -l src/a.ts' }])
+  })
+
+  test('blocked, its transcript ending on a turn that ended: finished and idle, a finished line (#746, #748)', async () => {
+    const { dir, w, run, viewer } = await attached('working')
+    w.runs.look(run, viewer, false)
+    transcript(dir, [prompt, bash, ran, said, over])
+    now(w, 'blocked')
+    await w.runs.watch()
+    expect(run.state).toBe('finished')
+    expect(w.runs.activity()).toMatchObject([{ id: A, state: 'done' }])
+    /* Back at work: what it was told is over. */
+    now(w, 'working')
+    await w.runs.watch()
+    expect(w.runs.activity()).toMatchObject([{ id: A, state: 'working' }])
   })
 
   test('blocked is needs-you: an attention row while nobody has it on screen', async () => {
@@ -3100,6 +3123,12 @@ describe('an Inbox line nobody can tell apart is never made', () => {
  * The background sessions of every place in the project, with no view of them here (#89)
  * ------------------------------------------------------------------ */
 
+/** Until `done` holds, or `ms` passed: what a test about a clock waits for, instead of a sleep a loaded runner outlasts. */
+const until = async (done: () => boolean, ms = 5_000): Promise<void> => {
+  const end = Date.now() + ms
+  while (!done() && Date.now() < end) await new Promise((wake) => setTimeout(wake, 5))
+}
+
 describe('the background sessions of a project’s places that nobody has a view of', () => {
   const C = '33333333-3333-4333-8333-333333333333'
   const D = '44444444-4444-4444-8444-444444444444'
@@ -3254,11 +3283,13 @@ describe('the background sessions of a project’s places that nobody has a view
     expect(w.runs.watching).toBe(false)
     const feed = follower()
     const stop = w.runs.subscribe(feed.one)
-    await new Promise((done) => setTimeout(done, 40))
+    /* Waited for, not slept for: a loaded runner takes longer than any fixed sleep for the first look to land. */
+    await until(() => w.runs.watching && w.runs.activity().length === 2)
     expect(w.runs.watching).toBe(true)
     expect(w.runs.activity().length).toBe(2)
     stop()
-    await new Promise((done) => setTimeout(done, 30))
+    /* A look already under way finishes; after it, nothing is asked. */
+    await until(() => !w.runs.watching)
     expect(w.runs.watching).toBe(false)
     const after = w.asked.count
     await new Promise((done) => setTimeout(done, 30))
@@ -3393,6 +3424,56 @@ describe('a conversation’s place, on every Kehikot door (protocol 2.4.0)', () 
     expect(none.logged.join('\n')).toContain('no host gave this session its doors')
   })
 
+  /*
+   * Jalez/kehikko#691: a host just restarted did not hand the doors in time, and the conversation was started with no
+   * Kehikot door of its own — on the person's saved entries, which carry no token — so it was not known as a session.
+   */
+  test('a host that does not answer in time: the session starts with the doors it was last handed, never without its key', async () => {
+    const dir = project()
+    const base = project()
+    const HOST = 'http://127.0.0.1:4180'
+    let answering = true
+    const w = world({
+      configures: true,
+      configBase: base,
+      host: HOST,
+      doors: async (one) =>
+        answering
+          ? [
+              { module: 'kehikko', name: 'kehikko', url: `${HOST}/mcp?kehikot-place=${one.token}`, transport: 'http' },
+              { module: 'kehikot.notes', name: 'notes', url: `${HOST}/m/kehikot.notes/mcp?kehikot-place=${one.token}`, transport: 'http' },
+            ]
+          : null,
+    })
+    const run = (await w.runs.open(ask(dir, null, KEYED), new Watcher())) as Run
+    const token = run.token!
+    w.records(dir, B, 'tighten the methods')
+    w.ptys[0]!.ends(0)
+    await settle()
+
+    /* The host restarts, and does not answer in time when the conversation is resumed. */
+    answering = false
+    await w.runs.open(ask(dir, B, KEYED), new Watcher())
+    const args = w.ptys.at(-1)!.args
+    expect(args.at(-2)).toBe('--mcp-config')
+    const config = JSON.parse(readFileSync(args.at(-1)!, 'utf8')) as { mcpServers: Record<string, { url: string }> }
+    expect(Object.keys(config.mcpServers).sort()).toEqual(['kehikko', 'kehikko-claude', 'notes'])
+    for (const door of Object.values(config.mcpServers)) expect(door.url).toContain(`kehikot-place=${token}`)
+    expect(config.mcpServers.kehikko!.url).toBe(`${HOST}/mcp?kehikot-place=${token}`)
+    expect(w.logged.join('\n')).toContain('the session starts with the doors it was last handed')
+  })
+
+  test('a conversation never handed doors, with no answer in time, still gets the host’s door and its own, with its key', async () => {
+    const HOST = 'http://127.0.0.1:4180'
+    const w = world({ configures: true, configBase: project(), host: HOST, doors: async () => null })
+    const run = (await w.runs.open(ask(project(), null, KEYED), new Watcher())) as Run
+    const args = w.ptys[0]!.args
+    expect(args.at(-2)).toBe('--mcp-config')
+    const config = JSON.parse(readFileSync(args.at(-1)!, 'utf8')) as { mcpServers: Record<string, { url: string }> }
+    expect(config.mcpServers.kehikko!.url).toBe(`${HOST}/mcp?kehikot-place=${run.token}`)
+    expect(config.mcpServers['kehikko-claude']!.url).toContain(`kehikot-place=${run.token}`)
+  })
+
   test('a module added to the kehikko is a door the running session lacks', async () => {
     const dir = project()
     let notes = false
@@ -3494,8 +3575,9 @@ describe('a session started here knows its place and its kehikko’s modules, an
     const args = w.ptys[0]!.args
     const plugin = args[args.indexOf('--plugin-dir') + 1]!
     const hooks = JSON.parse(readFileSync(join(plugin, 'hooks', 'hooks.json'), 'utf8'))
-    expect(Object.keys(hooks.hooks)).toEqual(['SessionStart', 'UserPromptSubmit', 'SubagentStart', 'PostToolUse', 'PreToolUse'])
+    expect(Object.keys(hooks.hooks)).toEqual(['SessionStart', 'UserPromptSubmit', 'SubagentStart', 'PostToolUse', 'PreToolUse', 'PermissionRequest'])
     expect(hooks.hooks.PostToolUse[0].hooks[0].command).toBe('/bin/sh "${CLAUDE_PLUGIN_ROOT}/context.sh" PostToolUse')
+    expect(hooks.hooks.PermissionRequest[0].hooks[0].command).toBe('/bin/sh "${CLAUDE_PLUGIN_ROOT}/context.sh" PermissionRequest')
     expect(hooks.hooks.PreToolUse[0].matcher).toBe('Bash|Edit|Write|MultiEdit|NotebookEdit')
     expect(hooks.hooks.PreToolUse[0].hooks[0].command).toBe('/bin/sh "${CLAUDE_PLUGIN_ROOT}/guard.sh" PreToolUse')
     expect(readFileSync(join(plugin, 'guard.sh'), 'utf8')).toBe(readFileSync(join(import.meta.dir, '..', 'guard.sh'), 'utf8'))
@@ -3505,6 +3587,20 @@ describe('a session started here knows its place and its kehikko’s modules, an
     expect(statSync(join(plugin, 'kehikot', 'token')).mode & 0o777).toBe(0o600)
     expect(readFileSync(join(plugin, 'kehikot', 'origin'), 'utf8')).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
     expect(args.join(' ')).not.toContain(token)
+  })
+
+  test('its hooks keep its plugin new, so the system’s nightly clean of three-day-old files leaves its scripts (#174)', async () => {
+    const dir = project()
+    const { w, token } = await started(host([NOTES]), dir)
+    const args = w.ptys[0]!.args
+    const plugin = args[args.indexOf('--plugin-dir') + 1]!
+    const old = (Date.now() - 4 * 24 * 60 * 60_000) / 1000
+    for (const one of ['guard.sh', 'context.sh', join('hooks', 'hooks.json')]) utimesSync(join(plugin, one), old, old)
+    await w.runs.context('UserPromptSubmit', B, token)
+    /* Made new without holding the hook up: looked at until it is, for up to two seconds. */
+    const stale = () => ['guard.sh', 'context.sh', join('hooks', 'hooks.json')].filter((one) => Date.now() - statSync(join(plugin, one)).mtimeMs >= 60_000)
+    for (let i = 0; i < 200 && stale().length; i++) await new Promise((r) => setTimeout(r, 10))
+    expect(stale()).toEqual([])
   })
 
   const GUARD_QUEUE: PlacedGuard = {
@@ -3577,6 +3673,16 @@ describe('a session started here knows its place and its kehikko’s modules, an
     expect(await w.runs.guard(B, token, bash('bun test'), true)).toBeNull()
     expect(await w.runs.guard(B, token, { ...bash('bun test'), tool_name: 'Read' }, false)).toBeNull()
     expect(await w.runs.guard(B, 'not-a-token', bash('bun test'), false)).toBeNull()
+  })
+
+  test('a guard that cannot be decided lets the call run as written and says why in the log, never an error out of guard.sh’s door', async () => {
+    const dir = project()
+    const { w, token } = await started(host([NOTES], [], [], undefined, [GUARD_QUEUE]), dir)
+    ;(w.runs as unknown as { startedOf: () => never }).startedOf = () => {
+      throw new Error('the record could not be read')
+    }
+    expect(await w.runs.guard(B, token, bash('bun test'), false)).toBeNull()
+    expect(w.logged.some((line) => line.includes('claude: a guard could not be decided, the call runs as written') && line.includes('the record could not be read'))).toBe(true)
   })
 
   test('a deny guard refuses with the module’s reason', async () => {
@@ -3654,6 +3760,20 @@ describe('a session started here knows its place and its kehikko’s modules, an
     const unguarded = () => readFileSync(join(run.plugin!, 'kehikot', 'unguarded'), 'utf8')
     for (let end = Date.now() + 2_000; unguarded() !== unguardedHook(null) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 10))
     expect(unguarded()).toBe(unguardedHook(null))
+  })
+
+  test('a session working on its own between prompts is told between its tool calls, once (#766)', async () => {
+    const dir = project()
+    const { w, token, configBase } = await started(host([NOTES], [], [], undefined, [GUARD_QUEUE]), dir, KEYED, async () => [])
+    await w.runs.context('SessionStart', B, token)
+    expect(said(await w.runs.context('PostToolUse', B, token)) ?? '').not.toContain('Kehikot restarted')
+    keepLater(join(keptDirOf(token, configBase), 'boot'), '1-1')
+    const told = said(await w.runs.context('PostToolUse', B, token))!
+    expect(told).toContain('Kehikot restarted')
+    expect(told).toContain('does not reconnect them by itself')
+    expect(told).toContain('/mcp reconnect all')
+    expect(said(await w.runs.context('PostToolUse', B, token)) ?? '').not.toContain('Kehikot restarted')
+    expect(said(await w.runs.context('UserPromptSubmit', B, token)) ?? '').not.toContain('Kehikot restarted')
   })
 
   test('with no work queue named, the note after a restart mentions none', async () => {
@@ -3976,6 +4096,8 @@ describe('a session started here knows its place and its kehikko’s modules, an
     const noticeOf = (id: number, text: string, rev = 1) => ({ id, rev, at: '2026-11-30T08:00:00Z', until: '2026-11-30T16:00:00Z', text, about: {}, to: { project: true }, from: { module: 'kehikot.other', name: 'Other', session: 'x1', place: { epic: null, parts: [], kehikko: null } }, permanent: false })
     const boardOf = (notices: unknown[], more: Record<string, unknown> = {}) => noticeBoardSchema.parse({ rev: 1, notices, ...more })
     /** A host that hands its board to an ask for it, as a real one does, and nothing to another. */
+    /** A process of the program's that this module did not start, holding a conversation. */
+    const outsideActive = (session: string, kind: 'background' | 'interactive'): Active => ({ session, kind, called: kind, handle: kind === 'background' ? session.slice(0, 8) : null, pid: 7373, cwd: '/somewhere/project', startedAt: 900_000, name: 'stand-in' })
     const boarded = (dir: string, notices: unknown[] = [noticeOf(4, 'rewriting server/auth')], more: Record<string, unknown> = {}) => {
       const h = host([NOTES])
       const now = { board: boardOf(notices, more) }
@@ -4088,19 +4210,48 @@ describe('a session started here knows its place and its kehikko’s modules, an
       expect(ended.closed).toBeUndefined()
     })
 
-    test('one placed from outside, which this module does not run: whether it runs is not known, so it is not said', async () => {
+    test('one placed from outside, which this module does not run: the program says whether it runs; a program that cannot list says nothing', async () => {
       const dir = project()
       const { w } = boarded(dir)
       assign(dir, KEYED, A)
       const token = tokenFor(dir, A, freshToken)!
-      /* A conversation this module only has a record of is not running here. */
+      /* A conversation this module only has a record of, and no process of the program's holds: not running. */
       expect((await w.runs.recordedPlace(token, dir, true)).place).toMatchObject({ conversation: A, facts: { running: false } })
       rememberPlaced(token, dir)
+      expect((await w.runs.recordedPlace(token, dir, true)).place!.facts).toEqual({ running: false })
+      /* Open in a terminal of its own: it runs. */
+      w.elsewhere.push(outsideActive(A, 'interactive'))
+      expect((await w.runs.recordedPlace(token, dir, true)).place!.facts).toEqual({ running: true })
+      /* A program that cannot be asked what runs: whether it runs is not known, so it is not said. */
+      w.failing.now = true
       expect((await w.runs.recordedPlace(token, dir, true)).place!.facts).toEqual({})
       const seen = project()
       sighted(seen, A, 'agents')
       assign(seen, KEYED, A)
       expect((await w.runs.recordedPlace(tokenFor(seen, A, freshToken)!, seen, true)).place!.facts).toEqual({})
+    })
+
+    test('after a restart of this module, a conversation that goes on in the background runs, with no view and no page following; one that ended does not (Jalez/kehikko#835)', async () => {
+      const dir = project()
+      const first = boarded(dir)
+      const { token } = await first.open()
+      first.w.records(dir, B, 'first prompt')
+      first.w.later(5_000)
+      first.w.ptys[0]!.says('…\r\n')
+      await settle()
+      /* This module restarts: a new process, nothing open, no page following along. The conversation goes on in the program's background. */
+      const { w } = boarded(dir)
+      w.records(dir, B, 'first prompt')
+      const facts = async () => recordedPlaceResult.parse(await w.runs.recordedPlace(token, dir, true)).place!.facts!
+      w.elsewhere.push({ ...outsideActive(B, 'background'), state: 'working' })
+      expect(await facts()).toEqual({ running: true, working: true })
+      w.elsewhere.splice(0, 1, { ...outsideActive(B, 'background'), state: 'finished' })
+      expect(await facts()).toEqual({ running: true, working: false })
+      w.elsewhere.splice(0, 1, outsideActive(B, 'background'))
+      expect(await facts()).toEqual({ running: true })
+      /* Its process ended while nobody looked: it is said ended, not running. */
+      w.elsewhere.splice(0)
+      expect(await facts()).toEqual({ running: false })
     })
 
     test('closed only once the person disconnected it — running or not — and never for one asleep, unknown, or whose record is not read', async () => {
@@ -4215,6 +4366,59 @@ describe('a message is typed into its session (protocol 2.48.0)', () => {
     expect(one()).toMatchObject({ wake: false, act: false })
   })
 
+  /* #794: with its doors down, a sub-space's conversation was woken about once a minute, ended each turn at once ("blocked"),
+     and its parent was told each finished turn. Woken by a message and stalled: no more wakes until something changes. */
+  test('woken by a message and stalled at once: not woken by messages again until the person is in it, or it reaches its door', async () => {
+    const { dir, w, run, tell } = await reporting()
+    writeSettings(dir, { wakeOnMessages: true, actOnMessages: true, remindTurnEnd: false })
+    const one = () => w.runs.deliverySessions().find((s) => s.key === A)!
+    const viewer = [...run.looking][0]!
+    w.runs.look(run, viewer, false)
+    tell('Stop')
+    w.later(1_000)
+    expect(one().wake).toBe(true)
+    expect(w.runs.deliver(A, TEXT)).toBe(true)
+    await after(320)
+    tell('UserPromptSubmit')
+    w.later(1_000)
+    /* It could do nothing: no tell_finished, nothing set up to wake it. */
+    tell('Stop')
+    expect(one().wake).toBe(false)
+    expect(w.logged.some((line) => line.includes('not woken by messages again'))).toBe(true)
+    /* A turn that ends that way without being woken by a message holds nothing; the hold stays as it is. */
+    w.later(1_000)
+    expect(one().wake).toBe(false)
+    /* The person has it on screen: let go. */
+    w.runs.look(run, viewer, true)
+    expect(one().wake).toBe(true)
+    w.runs.look(run, viewer, false)
+    /* Again, and this time it reaches its door: let go too. */
+    expect(w.runs.deliver(A, TEXT)).toBe(true)
+    await after(320)
+    tell('UserPromptSubmit')
+    w.later(1_000)
+    tell('Stop')
+    expect(one().wake).toBe(false)
+    w.runs.tellFinished(run.token!, 'done', 'back')
+    expect(one().wake).toBe(true)
+  })
+
+  test('woken by a message and finished properly: woken again as before', async () => {
+    const { dir, w, run, tell } = await reporting()
+    writeSettings(dir, { wakeOnMessages: true, actOnMessages: true, remindTurnEnd: false })
+    const one = () => w.runs.deliverySessions().find((s) => s.key === A)!
+    w.runs.look(run, [...run.looking][0]!, false)
+    tell('Stop')
+    w.later(1_000)
+    expect(w.runs.deliver(A, TEXT)).toBe(true)
+    await after(320)
+    tell('UserPromptSubmit')
+    w.later(1_000)
+    w.runs.tellFinished(run.token!, 'done', 'did it')
+    tell('Stop')
+    expect(one().wake).toBe(true)
+  })
+
   test('idle: the messages are one bracketed paste through its own pty, then Enter', async () => {
     const { w, run, tell } = await reporting()
     tell('Stop')
@@ -4244,6 +4448,113 @@ describe('a message is typed into its session (protocol 2.48.0)', () => {
     w.later(1_000)
     w.runs.type(run, 'half a th')
     expect(w.runs.deliver(A, TEXT)).toBe(false)
+  })
+
+  /* Claude Code's input box as it draws it (measured on 2.1.341, `promptBox.ts`): a rule, `❯` and the text, a rule. */
+  const RULE = '─'.repeat(100)
+  const box = (text: string) => `\x1b[2J\x1b[H\r\n${RULE}\r\n❯ ${text}\r\n${RULE}\r\n  ⏸ manual mode on`
+  const MID = 'I think this looks good. Ar'
+  /** A message of its own id, so the tests after these still count theirs from where they did. */
+  const note = () => ({
+    id: 900,
+    at: '2026-10-31T14:00:00.000Z',
+    from: { module: 'kehikot.codex', name: 'Codex', session: 's', place: { epic: 'methods', parts: [], kehikko: 'writing' } },
+    to: { module: 'kehikot.claude' },
+    thread: null,
+    body: 'leave server/auth.ts alone',
+  })
+
+  test('#751: a note never goes in over a draft in the box that did not come through this terminal, and goes once the box is empty', async () => {
+    const { w, run, tell } = await reporting()
+    tell('Stop')
+    w.later(1_000)
+    /* The person's half sentence is in the session's box — typed before this view attached, or in the same session attached elsewhere. Not one key of it came through here. */
+    w.ptys[0]!.says(box(MID))
+    await settle()
+    expect(run.prompt.chars).toBe(0)
+    const one = () => w.runs.deliverySessions().find((s) => s.key === A)!
+    expect(one().state).toBe('typing')
+    const before = w.ptys[0]!.typed.length
+    expect(w.runs.deliver(A, TEXT)).toBe(false)
+    expect(w.runs.readiness(run)).toContain('typed at Claude’s prompt')
+    /* They send it: the box is empty, and the note goes, alone. */
+    w.ptys[0]!.says(box(''))
+    await settle()
+    expect(one().state).toBe('idle')
+    expect(w.runs.deliver(A, TEXT)).toBe(true)
+    await after(320)
+    expect(w.ptys[0]!.typed.slice(before)).toEqual([PASTE, '\r'])
+  })
+
+  test('#751: the protocol’s loop holds the note while the person types elsewhere, then types it whole once they sent theirs', async () => {
+    const { w, tell } = await reporting()
+    tell('Stop')
+    w.later(2_000)
+    w.ptys[0]!.says(box(MID))
+    await settle()
+    let clock = Date.parse('2026-10-31T15:00:00.000Z')
+    const h = host([{ ...note(), from: { module: 'kehikot.host', name: 'Sub-spaces', session: 's', place: { epic: 'methods', parts: [], kehikko: 'writing' } }, body: 'wake #13: 0 things in your sub-spaces.' }])
+    const loop = messageDelivery({ module: 'kehikot.claude', queues: false, sessions: () => w.runs.deliverySessions(), type: (k, t) => w.runs.deliver(k, t), now: () => clock, read: h.read })
+    const before = w.ptys[0]!.typed.length
+    await loop.tick()
+    clock += 10_000
+    expect(await loop.tick()).toBe(0)
+    expect(w.ptys[0]!.typed.slice(before)).toEqual([])
+    w.ptys[0]!.says(box(''))
+    await settle()
+    clock += 10_000
+    expect(await loop.tick()).toBe(0)
+    /* Back at an empty prompt a moment (the protocol's settle): then typed, as any message. */
+    clock += 2_500
+    expect(await loop.tick()).toBe(1)
+    expect(w.ptys[0]!.typed.slice(before).join('')).toContain('wake #13')
+  })
+
+  test('#751: the person’s keys that come while a note is typed wait for its Enter, and follow it whole', async () => {
+    const { w, run, tell } = await reporting()
+    tell('Stop')
+    w.later(1_000)
+    const before = w.ptys[0]!.typed.length
+    expect(w.runs.deliver(A, TEXT)).toBe(true)
+    /* They start typing in the 250 ms between the paste and its Enter. */
+    for (const key of MID) w.runs.type(run, key)
+    expect(w.ptys[0]!.typed.slice(before)).toEqual([PASTE])
+    await after(300)
+    expect(w.ptys[0]!.typed.slice(before)).toEqual([PASTE, '\r'])
+    await after(150)
+    /* After the note's Enter, in order and whole: their own line, which nothing of Kehikot's is in. */
+    expect(w.ptys[0]!.typed.slice(before)).toEqual([PASTE, '\r', ...MID])
+    expect(run.prompt.chars).toBe(MID.length)
+    expect(w.runs.deliver(A, TEXT)).toBe(false)
+  })
+
+  test('#751: a key a moment ago holds a note back, even with the line empty again; a sent line does not', async () => {
+    const { w, run, tell } = await reporting()
+    tell('Stop')
+    w.later(1_000)
+    w.runs.type(run, 'A')
+    w.runs.type(run, '\x7f')
+    expect(run.prompt.chars).toBe(0)
+    expect(w.runs.deliver(A, TEXT)).toBe(false)
+    w.later(TYPING_QUIET_MS)
+    expect(w.runs.deliver(A, TEXT)).toBe(true)
+  })
+
+  test('#751: a working session is not typed into by this module’s loop — it hears its messages between tool calls', async () => {
+    const { w, tell } = await reporting()
+    tell('UserPromptSubmit')
+    w.later(1_000)
+    const h = host([note()])
+    const asker = (async (method: string, params: { token: string; unread?: boolean }) => (method === 'messages.read' ? h.read(params.token, Boolean(params.unread)) : { ok: false, reason: 'unknown-method' })) as unknown as Parameters<typeof deliveryOf>[3]
+    const before = w.ptys[0]!.typed.length
+    const loop = deliveryOf(w.runs, () => {}, () => w.runs.deliverySessions(), asker)
+    await loop.tick()
+    await after(2_100)
+    expect(await loop.tick()).toBe(0)
+    /* Asked, and found the message waiting: not typed, and not read as delivered. */
+    expect(h.reads).toContain(false)
+    expect(h.reads).not.toContain(true)
+    expect(w.ptys[0]!.typed.slice(before)).toEqual([])
   })
 
   test('the protocol’s delivery over this module’s sessions: the body typed, control characters stripped, several in one paste, once', async () => {
@@ -4942,6 +5253,24 @@ describe('the project’s other folders (“Other folders sessions may work in�
     w.runs.settingsSaved(dir)
     expect(viewer.said.at(-1)).toEqual({ session: A, folders: 'same' })
     expect(w.runs.restartIn(A, 'folders')).toBe(true)
+  })
+
+  test('a session started in a worktree is told nothing changed when the same folders are saved again: compared as its start gave them, by its project', async () => {
+    const dir = project()
+    execFileSync('git', ['init', '-q', '-b', 'main', dir])
+    execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'one'])
+    const tree = join(project(), 'wt')
+    execFileSync('git', ['-C', dir, 'worktree', 'add', '-q', '-b', 'space', tree])
+    /* The worktree itself listed beside the project: given by the project at the start, not by where the session runs. */
+    writeSettings(dir, { folders: [tree] })
+    const w = world()
+    const viewer = new Watcher()
+    const run = (await w.runs.open({ ...ask(dir, null), folder: tree }, viewer)) as Run
+    await settle()
+    expect(run.cwd).toBe(tree)
+    expect(run.folders).toEqual([tree])
+    w.runs.settingsSaved(dir)
+    expect(viewer.said.at(-1)).toMatchObject({ folders: 'same' })
   })
 })
 

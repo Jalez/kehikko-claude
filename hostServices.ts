@@ -175,10 +175,12 @@ export interface HostNeeds {
   program: Program
   /** Whether this module holds the conversation's terminal now (a run of its own, not ended). */
   holds(session: string): boolean
+  /** Whether a run here holds this conversation; then it takes `place` at once (`Runs.holding`). */
+  holding(session: string, place: NamedPlace | null): boolean
   /** The record changed under this project: what `here.ts` tells (`Runs.told`). */
   told(projectPath: string, assigned?: { key: string; session: string }): void
   /** Start a new conversation with a first prompt (`Runs.startTask`); `handle`, what `start` answered, is followed to it. */
-  start(projectPath: string, place: NamedPlace, brief: string, title: string, handle?: string, step?: TaskStep, prepare?: boolean, folder?: string | null): Promise<{ ok: true; session: string } | { ok: false; why: string }>
+  start(projectPath: string, place: NamedPlace, brief: string, title: string, handle?: string, step?: TaskStep, prepare?: boolean, folder?: string | null, placeless?: boolean): Promise<{ ok: true; session: string } | { ok: false; why: string }>
   /** Stop a task started here (`Runs.stopTask`): by the handle `start` answered, or the conversation's id. */
   stop(session: string): AgentTaskStopResult
   /** Where `tasks.report` goes, for a test (the host this module was started by, otherwise). */
@@ -255,7 +257,7 @@ export async function findConversations(asked: ConversationsFindParams, needs: P
  * (`disconnect`) for null. A running conversation is not restarted: the record is what its doors
  * read its place from, so one whose terminal this module holds has it at once (`resumed`).
  */
-export async function bringConversation(asked: ConversationsBringParams, needs: Pick<HostNeeds, 'program' | 'holds' | 'told'>): Promise<ConversationsBringResult> {
+export async function bringConversation(asked: ConversationsBringParams, needs: Pick<HostNeeds, 'program' | 'holds' | 'holding' | 'told'>): Promise<ConversationsBringResult> {
   const root = projectRoot(asked.project)
   if (!root.ok) return { outcome: 'declined', place: null, resumed: false, why: clip(root.error, LIMITS.REASON) }
   const project = root.value
@@ -284,10 +286,13 @@ export async function bringConversation(asked: ConversationsBringParams, needs: 
     return { outcome: 'brought', place: null, resumed, why: '' }
   }
   const place = placeOfConversation(asked.to)
-  const written = assign(project, place, id)
+  /* The place it leaves lets it go (#817): its Inbox line and its container follow it. */
+  const written = assign(project, place, id, { leaving: homeOf(fresh.value, id) })
   if (!written.ok) return { outcome: 'declined', place: now, resumed: false, why: clip(written.error, LIMITS.REASON) }
   /* Its token, so the doors of a session this module gives them know its place now (as `here.ts`). */
   tokenFor(project, id, freshToken)
+  /* A running conversation follows at once: its hooks and guards take the new place from its next prompt. */
+  needs.holding(id, place)
   needs.told(project, { key: placeKey(place), session: id })
   return { outcome: 'brought', place: filedUnder(written.value, id), resumed, why: '' }
 }
@@ -309,7 +314,7 @@ export async function startTask(asked: AgentTaskStartParams, needs: Pick<HostNee
   return acceptTask(
     handle,
     async () => {
-      const started = await needs.start(root.value, place, asked.brief, asked.title, handle, asked.step, asked.prepare === true, where.folder)
+      const started = await needs.start(root.value, place, asked.brief, asked.title, handle, asked.step, asked.prepare === true, where.folder, asked.place === null)
       return started.ok ? { ok: true, conversation: started.session } : { ok: false, why: clip(started.why, LIMITS.REASON) }
     },
     { module: ID, ...needs.report, log: needs.report?.log ?? ((line) => console.log(`claude: ${line}`)) },
@@ -386,8 +391,9 @@ export const HOST_DOOR: Before = hostDoor(() => {
       const run = runs.find(session)
       return Boolean(run && !run.ended)
     },
+    holding: (session, place) => runs.holding(session, place),
     told: (projectPath, assigned) => runs.told(projectPath, assigned),
-    start: (projectPath, place, brief, title, handle, step, prepare, folder) => runs.startTask(projectPath, place, brief, title, handle, step, prepare, folder),
+    start: (projectPath, place, brief, title, handle, step, prepare, folder, placeless) => runs.startTask(projectPath, place, brief, title, handle, step, prepare, folder, placeless),
     stop: (session) => runs.stopTask(session),
     vouch: (headers) => vouchHost(headers),
   }

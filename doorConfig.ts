@@ -5,9 +5,9 @@ import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { launchHeaders, launchSecret, askedHosts, loopbackOrigin, doorConfigProblems, doorUrl, keptFolderName, legacyKeptFolderName, stableDoors, startingHost, tokenOnDoor } from 'kehikot-module-protocol/serve'
+import { askedHosts, loopbackOrigin, doorConfigProblems, doorUrl, HOST_DOOR_MODULE, keptFolderName, launchHeaders, launchKeyOf, legacyKeptFolderName, stableDoors, startingHost, tokenOnDoor } from 'kehikot-module-protocol/serve'
 
-import { forgetKept, readKept, writeKept } from './keptTexts.ts'
+import { forgetKept, readKept, readKeptAsync, writeKept } from './keptTexts.ts'
 import { ID } from './manifest.ts'
 import { PLACE_TOKEN } from './record.ts'
 
@@ -174,6 +174,17 @@ export interface HostPlace {
 }
 
 /**
+ * The launch key this module's sessions carry (docs/launch-secret.md in the host): the one Kehikot started
+ * it with, else the one the host it answers to keeps for its port (protocol 2.178.0, `launchKeyOf`). The
+ * host hands modules the key only once it holds callers to it; until then it is read from the host's file,
+ * so the doors and sessions written now carry it on the day the host starts asking. Null from a host that
+ * keeps none: then nothing is carried and nothing changes.
+ */
+export function launchKey(env: Record<string, string | undefined> = process.env): string | null {
+  return launchKeyOf(askedHosts(env)[0], env)
+}
+
+/**
  * Ask the host for a session's doors and the modules on its kehikko (`POST /host/place`). Null
  * when no host answers or it refuses. Asked again with the same token, it is the kehikko as it is
  * now: what `context.ts` tells a running session changed.
@@ -187,7 +198,7 @@ export async function hostPlace(asked: DoorsAsked, options: { env?: Record<strin
       const response = await (options.fetch ?? fetch)(`${origin}/host/place`, {
         method: 'POST',
         /* A program's write to the host: it carries the launch key (protocol 2.148.0), none from an older host. */
-        headers: { 'content-type': 'application/json', ...launchHeaders(launchSecret(options.env ?? process.env)) },
+        headers: { 'content-type': 'application/json', ...launchHeaders(launchKey(options.env ?? process.env)) },
         body: JSON.stringify({ module: ID, token: asked.token, project: asked.projectPath, projectId: asked.projectId, kehikko: asked.kehikko, messages: asked.messages !== false, ...(asked.notices ? { notices: true } : {}) }),
         signal: control.signal,
       })
@@ -285,7 +296,7 @@ function isDoor(raw: unknown): raw is SessionDoor {
  * 0700 folder of this user's (`writeConfig`, `writeKeptConfig`), the same protection as the host's own
  * key file. Without a key (an older host) the doors are as they were.
  */
-export function mcpConfig(doors: readonly SessionDoor[], secret: string | null = launchSecret()): string {
+export function mcpConfig(doors: readonly SessionDoor[], secret: string | null = launchKey()): string {
   const headers = launchHeaders(secret)
   return JSON.stringify({
     mcpServers: Object.fromEntries(
@@ -411,15 +422,25 @@ export function keptToken(dir: string): string | null {
 /** Write a background conversation's doors file in its kept folder, replacing what was there. */
 export async function writeKeptConfig(doors: readonly SessionDoor[], dir: string): Promise<string> {
   const file = join(dir, 'mcp.json')
-  /* Written now, not later: the conversation is started with this path as soon as this answers. */
-  await writeKept(file, mcpConfig(doors))
+  const text = mcpConfig(doors)
+  /* Written now, not later: the conversation is started with this path as soon as this answers. Not written when it holds this already. */
+  if ((await readKeptAsync(file)) !== text) await writeKept(file, text)
   return file
 }
 
-/** The doors a background conversation was last given, as its kept doors file says; empty when there is none. */
+/** The doors a conversation was last handed, as its kept doors file says; empty when there is none. */
 export function keptDoors(dir: string): SessionDoor[] {
+  return doorsIn(readKept(join(dir, 'mcp.json')))
+}
+
+/** `keptDoors`, read without holding the thread: for a start, which a person or a restart waits on. */
+export async function keptDoorsRead(dir: string): Promise<SessionDoor[]> {
+  return doorsIn(await readKeptAsync(join(dir, 'mcp.json')))
+}
+
+function doorsIn(text: string | null): SessionDoor[] {
   try {
-    const said = JSON.parse(readKept(join(dir, 'mcp.json')) ?? '') as { mcpServers?: Record<string, { type?: unknown; url?: unknown }> }
+    const said = JSON.parse(text ?? '') as { mcpServers?: Record<string, { type?: unknown; url?: unknown }> }
     return Object.entries(said.mcpServers ?? {}).flatMap(([name, one]) =>
       typeof one?.url === 'string' ? [{ module: '', name, url: one.url, transport: one.type === 'sse' ? ('sse' as const) : ('http' as const) }] : [],
     )
@@ -428,10 +449,47 @@ export function keptDoors(dir: string): SessionDoor[] {
   }
 }
 
+/**
+ * The doors a conversation starts with when the host did not hand any in time (Jalez/kehikko#691): the last ones it was
+ * handed (its kept doors file), on the starting host's stable address, with this module's own and the host's own —
+ * every one carrying its token. Never none: a conversation started with no Kehikot door of its own falls back to the
+ * person's saved entries, which carry no token, and is not known as a session. The addresses are stable (protocol
+ * 2.95.0), so they answer as soon as the host does; the next natural ask of the host (a hook, a start) keeps what it
+ * hands from then on (`keepHanded`). No starting host (run by hand): the kept doors as they are, or null.
+ */
+export function lastHanded(kept: readonly SessionDoor[], host: string | null, token: string): SessionDoor[] | null {
+  /* A kept file names no module: the host's own door is the one under its name. */
+  const named = kept.map((door) => (door.module || door.name !== HOST_DOOR_MODULE ? door : { ...door, module: HOST_DOOR_MODULE }))
+  if (!host || !loopbackOrigin(host) || !PLACE_TOKEN.test(token)) return named.length ? named : null
+  const stable = onStartingHost(named, host, token)
+  const hosts = stable.some((door) => door.module === HOST_DOOR_MODULE || door.name === HOST_DOOR_MODULE)
+    ? stable
+    : [{ module: HOST_DOOR_MODULE, name: HOST_DOOR_MODULE, url: doorUrl(host, HOST_DOOR_MODULE, token), transport: 'http' as const }, ...stable]
+  return withOwnDoor(hosts, host, token)
+}
+
 /** How long a kept folder nothing has written to is left: two weeks. */
 export const KEPT_FOR = 14 * 24 * 60 * 60_000
 
-/** Remove the kept folders nothing has written to for `olderThan`. Never throws. */
+/** How old a kept folder that holds no file at all must be before it goes: one being made has none for a moment. */
+export const EMPTY_FOR = 60 * 60_000
+
+/** Whether there is a file anywhere under `dir`. */
+function holdsFile(dir: string): boolean {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) return true
+    if (holdsFile(join(dir, entry.name))) return true
+  }
+  return false
+}
+
+/**
+ * Remove the kept folders nothing has written to for `olderThan`, and those that hold no file at all any more —
+ * emptied by the system's nightly clean of the temporary folder (`keepFresh` in skills.ts), whose every taking
+ * made the folder look written to, so none of them was ever old enough (Jalez/kehikko-claude#174). A folder in
+ * use is kept new by its session's hooks and by this process (`keepFresh`), so it is never one of these. A
+ * conversation woken later is written a whole folder again. Never throws.
+ */
 export function sweepKept(base = tmpdir(), olderThan = KEPT_FOR, now = Date.now()): number {
   const root = configDirOf(base)
   let names: string[] = []
@@ -444,7 +502,8 @@ export function sweepKept(base = tmpdir(), olderThan = KEPT_FOR, now = Date.now(
   for (const name of names) {
     if (!/^session-[0-9a-f]{24}$/.test(name)) continue
     try {
-      if (now - statSync(join(root, name)).mtimeMs < olderThan) continue
+      const age = now - statSync(join(root, name)).mtimeMs
+      if (age < olderThan && (age < EMPTY_FOR || holdsFile(join(root, name)))) continue
       rmSync(join(root, name), { recursive: true, force: true })
       forgetKept(join(root, name))
       for (const [asked, dir] of keptDirs) if (dir === join(root, name)) keptDirs.delete(asked)

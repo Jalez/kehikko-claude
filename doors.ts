@@ -18,6 +18,7 @@ import { placeSpace } from './spaces.ts'
 import { isSkillPath, serveFrom, skillAt, skillDeclarations } from './skills.ts'
 import { contextWords, costSaid, percentOf, type Context } from './meter.ts'
 import { during } from './stall.ts'
+import { toolsMissingNote } from './toolsMissing.ts'
 
 /** Claude Code, asked about each conversation in the folder it ran in (the kit's `inFolders`). */
 const FOLDERED = inRecordedFolders(PROGRAM)
@@ -716,7 +717,11 @@ async function mcp(rpc: Rpc, token: string | null = null): Promise<Reply> {
       const name = String(rpc.params?.name ?? '')
       /* send_message and read_messages: a thin adapter over the host's messages (protocol 2.41.0). */
       const messaged = await answerMessageTool(name, rpc.params?.arguments ?? {}, { module: ID, token, act, adopt: ADOPT })
-      if (messaged) return text(messaged.text, messaged.isError)
+      if (messaged) {
+        /* Kehikot answered: a session using these may have lost Kehikot's own tools while its door answers (#801). */
+        const note = toolsMissingNote(callToken(token, rpc.params?.arguments ?? {}), messaged.isError !== true)
+        return text(note ? `${messaged.text}\n\n${note}` : messaged.text, messaged.isError)
+      }
       if (name === 'tell_finished') return text(tellFinished(rpc.params?.arguments ?? {}, token))
       return text(await call(name, rpc.params?.arguments ?? {}))
     } catch (e) {
@@ -817,11 +822,12 @@ async function answerAt(
      module delivers to the conversations it runs there that have messages waiting (`messageDelivery`).
      The knock grants nothing: what a session may read is the host's to say when this module asks. */
   if (path === DELIVER_PATH)
-    return deliveryReply(method, body, async (project) => {
+    return deliveryReply(method, body, async (project, knock) => {
       /* A session in a turn asks at its next tool call (#558); one at its prompt is typed to, as before. */
       const root = projectRoot(project)
       theRuns().between.knocked(root.ok ? root.value : project)
-      return (await theRuns().delivery?.tick(project)) ?? 0
+      /* Only the sessions the knock names are asked about (protocol 2.162.0); none named, every one. */
+      return (await theRuns().delivery?.tick(project, knock.sessions)) ?? 0
     })
 
   /* Claude Code's SessionStart hook, through `started.sh`: a session started somewhere, in a
@@ -860,7 +866,9 @@ async function answerAt(
      what Claude Code reads from a hook, or nothing (204). */
   if (path === '/api/context') {
     if (method !== 'POST') return bad('this door takes POST', 405)
-    const said = await theRuns().context(query.get('event') ?? '', (query.get('session') ?? '').slice(0, 64), ticket)
+    const event = query.get('event') ?? ''
+    /* At PermissionRequest the hook's payload is the body: a few words of the tool and its command are kept (`waitingOf`). */
+    const said = await theRuns().context(event, (query.get('session') ?? '').slice(0, 64), ticket, event === 'PermissionRequest' ? body : undefined)
     return said ? { status: 200, body: null, raw: { bytes: JSON.stringify(said), type: 'application/json' } } : { status: 204, body: null }
   }
 
