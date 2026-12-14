@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { WELL_KNOWN, moduleSkillsSchema, skillPath, skillTextIssue, skillsThatLoad, type KehikkoSkill, type ModuleSkill, type ProvidingManifest } from 'kehikot-module-protocol'
@@ -308,7 +308,8 @@ export async function sessionPlugin(doors: readonly SessionDoor[], options: Gath
   let dir: string
   if (options.into) {
     dir = options.into
-    if ((await readFile(join(dir, STAMP_FILE), 'utf8').catch(() => null)) === stamp) {
+    if ((await readFile(join(dir, STAMP_FILE), 'utf8').catch(() => null)) === stamp && (await files.whole(dir))) {
+      await keepFresh(dir)
       heldBy.set(dir, list)
       return dir
     }
@@ -321,8 +322,38 @@ export async function sessionPlugin(doors: readonly SessionDoor[], options: Gath
   if (options.into) await files.sweep(dir, [join('kehikot', 'statusline'), join('kehikot', 'compose')])
   /* The stamp last: a folder whose stamp says this holds all of it. */
   await putFile(join(dir, STAMP_FILE), stamp, 0o600)
+  /* A file left as it was keeps the time it was first written: made new, or the night's clean takes it (`keepFresh`). */
+  if (options.into) await keepFresh(dir)
   heldBy.set(dir, list)
   return dir
+}
+
+/**
+ * Make every file and folder under `dir`, and it, look written now — times only, no byte is written.
+ *
+ * A session's folders are in this user's temporary folder, and macOS cleans that folder every night at 03:35
+ * (`com.apple.bsd.dirhelper`, `CLEAN_FILES_OLDER_THAN_DAYS` 3): every file nobody wrote for three days goes,
+ * whatever still runs it. A plugin folder is written once and then only read, and reading it does not count, so
+ * a session that ran three days lost its hook scripts: every hook exited 127 and its guard did not run
+ * (Jalez/kehikko-claude#174). Called at a start or wake, at a session's hooks and for every session this process
+ * holds open (`Runs.keepLive`). Never throws.
+ */
+export async function keepFresh(dir: string, now = new Date()): Promise<void> {
+  const walk = async (at: string): Promise<void> => {
+    let entries
+    try {
+      entries = await readdir(at, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      const path = join(at, entry.name)
+      if (entry.isDirectory()) await walk(path)
+      await utimes(path, now, now).catch(() => {})
+    }
+  }
+  await walk(dir)
+  await utimes(dir, now, now).catch(() => {})
 }
 
 /** What a session's plugin folder holds, as one hash (`PluginFiles.stamp`): beside `.claude-plugin`, never read by Claude Code. */
@@ -391,6 +422,12 @@ class PluginFiles {
       await putFile(file, text, mode)
       this.written.add(path)
     }
+  }
+
+  /** Whether every file put is in `dir`: a folder whose stamp says it is whole may have lost files since (#174). */
+  async whole(dir: string): Promise<boolean> {
+    for (const path of this.files.keys()) if (!(await stat(join(dir, path)).then(() => true, () => false))) return false
+    return true
   }
 
   /** A file written another way this start, kept by `sweep`. */

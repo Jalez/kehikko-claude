@@ -18,7 +18,7 @@ import { flushKept, keepLater, readKept } from '../keptTexts.ts'
 import type { AbsentModule, PlacedGuard, ServiceProvider, WorkQueue } from 'kehikot-module-protocol'
 import { freshToken, keptDirOf, writeKeptPlace, type DoorsAsked, type HostPlace, type ModuleOn, type SessionDoor } from '../doorConfig.ts'
 import { readKeptGuards } from '../restarted.ts'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync, utimesSync } from 'node:fs'
 import { skillText } from '../skills.ts'
 import { CONFIG } from './setup.ts'
 import { execFileSync } from 'node:child_process'
@@ -3589,6 +3589,20 @@ describe('a session started here knows its place and its kehikko’s modules, an
     expect(args.join(' ')).not.toContain(token)
   })
 
+  test('its hooks keep its plugin new, so the system’s nightly clean of three-day-old files leaves its scripts (#174)', async () => {
+    const dir = project()
+    const { w, token } = await started(host([NOTES]), dir)
+    const args = w.ptys[0]!.args
+    const plugin = args[args.indexOf('--plugin-dir') + 1]!
+    const old = (Date.now() - 4 * 24 * 60 * 60_000) / 1000
+    for (const one of ['guard.sh', 'context.sh', join('hooks', 'hooks.json')]) utimesSync(join(plugin, one), old, old)
+    await w.runs.context('UserPromptSubmit', B, token)
+    /* Made new without holding the hook up: looked at until it is, for up to two seconds. */
+    const stale = () => ['guard.sh', 'context.sh', join('hooks', 'hooks.json')].filter((one) => Date.now() - statSync(join(plugin, one)).mtimeMs >= 60_000)
+    for (let i = 0; i < 200 && stale().length; i++) await new Promise((r) => setTimeout(r, 10))
+    expect(stale()).toEqual([])
+  })
+
   const GUARD_QUEUE: PlacedGuard = {
     module: 'kehikot.queue',
     name: 'Test runs',
@@ -4082,6 +4096,8 @@ describe('a session started here knows its place and its kehikko’s modules, an
     const noticeOf = (id: number, text: string, rev = 1) => ({ id, rev, at: '2026-11-30T08:00:00Z', until: '2026-11-30T16:00:00Z', text, about: {}, to: { project: true }, from: { module: 'kehikot.other', name: 'Other', session: 'x1', place: { epic: null, parts: [], kehikko: null } }, permanent: false })
     const boardOf = (notices: unknown[], more: Record<string, unknown> = {}) => noticeBoardSchema.parse({ rev: 1, notices, ...more })
     /** A host that hands its board to an ask for it, as a real one does, and nothing to another. */
+    /** A process of the program's that this module did not start, holding a conversation. */
+    const outsideActive = (session: string, kind: 'background' | 'interactive'): Active => ({ session, kind, called: kind, handle: kind === 'background' ? session.slice(0, 8) : null, pid: 7373, cwd: '/somewhere/project', startedAt: 900_000, name: 'stand-in' })
     const boarded = (dir: string, notices: unknown[] = [noticeOf(4, 'rewriting server/auth')], more: Record<string, unknown> = {}) => {
       const h = host([NOTES])
       const now = { board: boardOf(notices, more) }
@@ -4194,19 +4210,48 @@ describe('a session started here knows its place and its kehikko’s modules, an
       expect(ended.closed).toBeUndefined()
     })
 
-    test('one placed from outside, which this module does not run: whether it runs is not known, so it is not said', async () => {
+    test('one placed from outside, which this module does not run: the program says whether it runs; a program that cannot list says nothing', async () => {
       const dir = project()
       const { w } = boarded(dir)
       assign(dir, KEYED, A)
       const token = tokenFor(dir, A, freshToken)!
-      /* A conversation this module only has a record of is not running here. */
+      /* A conversation this module only has a record of, and no process of the program's holds: not running. */
       expect((await w.runs.recordedPlace(token, dir, true)).place).toMatchObject({ conversation: A, facts: { running: false } })
       rememberPlaced(token, dir)
+      expect((await w.runs.recordedPlace(token, dir, true)).place!.facts).toEqual({ running: false })
+      /* Open in a terminal of its own: it runs. */
+      w.elsewhere.push(outsideActive(A, 'interactive'))
+      expect((await w.runs.recordedPlace(token, dir, true)).place!.facts).toEqual({ running: true })
+      /* A program that cannot be asked what runs: whether it runs is not known, so it is not said. */
+      w.failing.now = true
       expect((await w.runs.recordedPlace(token, dir, true)).place!.facts).toEqual({})
       const seen = project()
       sighted(seen, A, 'agents')
       assign(seen, KEYED, A)
       expect((await w.runs.recordedPlace(tokenFor(seen, A, freshToken)!, seen, true)).place!.facts).toEqual({})
+    })
+
+    test('after a restart of this module, a conversation that goes on in the background runs, with no view and no page following; one that ended does not (Jalez/kehikko#835)', async () => {
+      const dir = project()
+      const first = boarded(dir)
+      const { token } = await first.open()
+      first.w.records(dir, B, 'first prompt')
+      first.w.later(5_000)
+      first.w.ptys[0]!.says('…\r\n')
+      await settle()
+      /* This module restarts: a new process, nothing open, no page following along. The conversation goes on in the program's background. */
+      const { w } = boarded(dir)
+      w.records(dir, B, 'first prompt')
+      const facts = async () => recordedPlaceResult.parse(await w.runs.recordedPlace(token, dir, true)).place!.facts!
+      w.elsewhere.push({ ...outsideActive(B, 'background'), state: 'working' })
+      expect(await facts()).toEqual({ running: true, working: true })
+      w.elsewhere.splice(0, 1, { ...outsideActive(B, 'background'), state: 'finished' })
+      expect(await facts()).toEqual({ running: true, working: false })
+      w.elsewhere.splice(0, 1, outsideActive(B, 'background'))
+      expect(await facts()).toEqual({ running: true })
+      /* Its process ended while nobody looked: it is said ended, not running. */
+      w.elsewhere.splice(0)
+      expect(await facts()).toEqual({ running: false })
     })
 
     test('closed only once the person disconnected it — running or not — and never for one asleep, unknown, or whose record is not read', async () => {

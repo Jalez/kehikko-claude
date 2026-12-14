@@ -187,9 +187,10 @@ describe('the skills a session is given', () => {
     const start = async (more: Record<string, unknown> = {}) => (await sessionPlugin([], { ...options({ claudeDir }), token, registration: join(dir(), 'none.json'), into, ...more }))!
     expect(await start()).toBe(into)
     const files = ['context.sh', 'guard.sh', 'statusline.sh', join('hooks', 'hooks.json'), join('kehikot', 'token'), join('.claude-plugin', 'plugin.json')]
+    /* Not its times: those are made new at every start, without writing a byte (`keepFresh`, #174). */
     const seen = (path: string) => {
-      const { ino, mtimeMs, mode } = statSync(join(into, path))
-      return { path, ino, mtimeMs, mode }
+      const { ino, mode } = statSync(join(into, path))
+      return { path, ino, mode, text: readFileSync(join(into, path), 'utf8') }
     }
     const before = files.map(seen)
     writeFileSync(join(into, 'kehikot', 'left-over'), 'from an older start')
