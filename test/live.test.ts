@@ -3661,6 +3661,16 @@ describe('a session started here knows its place and its kehikko’s modules, an
     expect(await w.runs.guard(B, 'not-a-token', bash('bun test'), false)).toBeNull()
   })
 
+  test('a guard that cannot be decided lets the call run as written and says why in the log, never an error out of guard.sh’s door', async () => {
+    const dir = project()
+    const { w, token } = await started(host([NOTES], [], [], undefined, [GUARD_QUEUE]), dir)
+    ;(w.runs as unknown as { startedOf: () => never }).startedOf = () => {
+      throw new Error('the record could not be read')
+    }
+    expect(await w.runs.guard(B, token, bash('bun test'), false)).toBeNull()
+    expect(w.logged.some((line) => line.includes('claude: a guard could not be decided, the call runs as written') && line.includes('the record could not be read'))).toBe(true)
+  })
+
   test('a deny guard refuses with the module’s reason', async () => {
     const dir = project()
     const { w, token } = await started(host([NOTES], [], [], undefined, [GUARD_QUEUE, GUARD_DEV]), dir)
