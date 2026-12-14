@@ -58,13 +58,17 @@ fi
   ok=1
   case $token in '' | *[!A-Za-z0-9_-]*) ok=0 ;; esac
   [ ${#token} -le 64 ] || ok=0
+  # Kehikot's launch key (protocol 2.148.0), which the module's doors ask of every write: from this
+  # session's environment, checked for its spelling, sent on curl's config pipe, never argv.
+  launch=${KEHIKOT_LAUNCH_SECRET-}
+  case $launch in *[!A-Za-z0-9_-]*) launch= ;; esac
   [ -x "$curl" ] && [ -x "$sed" ] || ok=0
   session=$(printf '%s' "$json" | /usr/bin/tr -d '\n\r' | "$sed" -n 's/.*"session_id" *: *"\([0-9a-f-]\{36\}\)".*/\1/p')
   case $session in '' | *[!0-9a-f-]*) ok=0 ;; esac
   post() {
     case $1 in http://127.0.0.1:[0-9]*) ;; *) return 1 ;; esac
     # The token on one pipe (curl's config, fd 3), the JSON on another (stdin): neither on a command line.
-    printf 'header = "x-module-ticket: %s"\n' "$token" | {
+    { printf 'header = "x-module-ticket: %s"\n' "$token"; [ -z "$launch" ] || printf 'header = "authorization: Bearer %s"\n' "$launch"; } | {
       printf '%s' "$json" |
         "$curl" -q --config /dev/fd/3 --silent --fail --max-time 2 --connect-timeout 1 --noproxy '*' \
           --header 'content-type: application/json' --data-binary @- \

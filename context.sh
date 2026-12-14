@@ -45,6 +45,10 @@ token=$(/bin/cat "$here/token" 2>/dev/null)
 origin=$(/bin/cat "$here/origin" 2>/dev/null)
 case $token in '' | *[!A-Za-z0-9_-]*) exit 0 ;; esac
 [ ${#token} -le 64 ] || exit 0
+# Kehikot's launch key (protocol 2.148.0), which the module's doors ask of every write: in this session's
+# environment when Kehikot started it, checked for its spelling, and sent on curl's config pipe, never argv.
+launch=${KEHIKOT_LAUNCH_SECRET-}
+case $launch in *[!A-Za-z0-9_-]*) launch= ;; esac
 
 curl=/usr/bin/curl
 sed=/usr/bin/sed
@@ -61,19 +65,24 @@ if [ "$event" = PostToolUse ]; then
   case $input in *'"agent_id":'*) exit 0 ;; esac
 fi
 
+config() {
+  printf 'header = "x-module-ticket: %s"\n' "$token"
+  [ -z "$launch" ] || printf 'header = "authorization: Bearer %s"\n' "$launch"
+}
+
 ask() {
   case $1 in http://127.0.0.1:[0-9]*) ;; *) return 1 ;; esac
   # The payload on descriptor 3, a pipe, never a file or an argument; the token on standard input as always.
   if [ "$event" = PermissionRequest ]; then
     printf '%s' "$input" | /usr/bin/head -c 61440 | {
-      printf 'header = "x-module-ticket: %s"\n' "$token" |
+      config |
         "$curl" -q --config - --silent --fail --max-time 4 --connect-timeout 1 --noproxy '*' --output /dev/null \
           --header 'content-type: application/json' --data-binary @/dev/fd/3 \
           --request POST "$1/api/context?event=$event&session=$session" 2>/dev/null
     } 3<&0
     return
   fi
-  printf 'header = "x-module-ticket: %s"\n' "$token" |
+  config |
     "$curl" -q --config - --silent --fail --max-time 4 --connect-timeout 1 --noproxy '*' \
       --request POST "$1/api/context?event=$event&session=$session" 2>/dev/null
 }

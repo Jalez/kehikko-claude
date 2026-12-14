@@ -7,7 +7,7 @@ import type { Duplex } from 'node:stream'
 
 import { PREPARE_SAYS, PROJECT_ID, projectFile, readProjectFile } from 'kehikot-module-protocol'
 import type { RunSockets } from 'kehikot-module-protocol/run'
-import { workFactsOf, WAKE_EVERY_MS, askHost, isStableDoor, messageDelivery, mintTicket, pasted, sameTicket, startingHost, watchKnownProjects, type DeliverySession, type KnownProjects, type KnownProjectsOptions } from 'kehikot-module-protocol/serve'
+import { workFactsOf, WAKE_EVERY_MS, askHost, HOST_DOOR_MODULE, isStableDoor, messageDelivery, mintTicket, pasted, sameTicket, startingHost, watchKnownProjects, type DeliverySession, type KnownProjects, type KnownProjectsOptions } from 'kehikot-module-protocol/serve'
 import type { DeliveryState, MessageReadResult, KehikkoSkill, RecordedPlaceResult, SessionFacts } from 'kehikot-module-protocol'
 import { DECISION_EVENT, wakeMessages, REFUSED_EVENT, RESUME_WINDOW_MS, cutOffByRestart, keepsCutOffMark, restartOf, resumeLine, RESEARCH_COMPLETE_EVENT, STALLED_EVENT, TURN_EVENTS, TURN_KINDS, refusalEnd, refusalOf, refusalWords, toldReply, turnEnd, turnQuestion, type Refusal as Refused, type TurnEnd, type TurnKind } from 'kehikot-module-protocol'
 
@@ -34,6 +34,7 @@ import { PROGRAM, headOf, home, recordFile, tailOf, type Active, type ActiveStat
 import { PLACE_TOKEN, assign, attach, born, currentAt, listedAt, readsOnly, startedForSpace, byToken, follow, homeOf,isDetached, isPlaceless, placeAt, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedFolder, recordedIds, sighted, stayDetached, passToken, tokenFor, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
 import { decisionReply, endReply, type AnswerWay, type Standing } from 'kehikot-agent-kit/serve/told'
 import { readKeptGuards, writeKeptGuards } from './restarted.ts'
+import { deadSince, doorLogDir, doorLogStamp, readDoorLog, shouldRevive } from './deadDoor.ts'
 import { repair as repairHook } from './hook.ts'
 import { heldSkills, keepFresh, removePlugin, sessionPlugin, statusScriptIn, sweepKits, writeComposer, writeOwnStatusLine, writeUnguarded } from './skills.ts'
 import { WorkQueueLookup, askedProviders, keptAt, type FindProviders } from './workQueue.ts'
@@ -348,6 +349,8 @@ const TRACK_EVERY = 10_000
  * own status line posts is said at once, between.
  */
 const METER_EVERY = 2_500
+/** How often each session's Kehikot door is checked for having gone dead (`reviveDoors`, #801): a stat of one folder. */
+const REVIVE_EVERY = 5_000
 
 /** What Compact and Clear type at the prompt: Claude Code's own commands, exactly as a person types them. */
 export const COMMANDS = { compact: '/compact', clear: '/clear' } as const
@@ -1243,6 +1246,10 @@ export interface RunsOptions {
   watchEvery?: number | null
   /** How often the context of the sessions on screen is looked at again (`METER_EVERY`); null for never, when a test calls `meters` itself. */
   meterEvery?: number | null
+  /** How often a session's Kehikot door is checked for having gone dead (`reviveDoors`, #801); null for never. Off with `every: null` unless given. */
+  reviveEvery?: number | null
+  /** Claude Code's log folder of the host's door for sessions started in `cwd` (`doorLogDir`); a test gives its own. */
+  doorLogs?: (cwd: string) => string
   now?: () => number
   log?: (line: string) => void
   /** Asks the host for a session's doors (`hostDoors`); a test stands one in. */
@@ -1385,6 +1392,8 @@ export class Runs {
     this.watchEvery = options.watchEvery === undefined ? WATCH_EVERY : options.watchEvery
     const meterEvery = options.meterEvery === undefined ? METER_EVERY : options.meterEvery
     if (meterEvery !== null) setInterval(() => this.meters(), meterEvery).unref?.()
+    const reviveEvery = options.reviveEvery === undefined ? (options.every === null ? null : REVIVE_EVERY) : options.reviveEvery
+    if (reviveEvery !== null) setInterval(() => this.reviveDoors(), reviveEvery).unref?.()
     this.workQueue = new WorkQueueLookup(options.services ?? (async () => []), options.services ? keptAt(join(configDirOf(options.configBase), 'work-queue.json')) : null, this.now)
     /* What a running session's guard hook says when Kehikot is away follows the work queue now named. */
     this.workQueue.onChange((queue) => {
@@ -2347,6 +2356,45 @@ export class Runs {
     if (text.includes(PERSON_FRAME)) this.answered(run)
     this.log(`claude: a message came for ${run.settled ?? run.id}, ${state === 'idle' ? 'idle at its prompt' : 'working'}; typed into it`)
     return true
+  }
+
+  /** What a session's door log last said, by conversation: read again only when the log changed (`doorLogStamp`). */
+  private readonly doorLogsRead = new Map<string, { stamp: number; dead: number | null }>()
+  /** The reconnects typed, by conversation: for which failure, and when (`shouldRevive`). */
+  private readonly revived = new Map<string, { failure: number; at: number }>()
+
+  /**
+   * A session whose Kehikot door went dead gets Claude Code's own `/mcp reconnect` typed at its prompt (#801,
+   * `deadDoor.ts`): Claude Code stopped listing the door's tools and never asks again, and that line is the only way
+   * back. Only while it is idle there with nothing typed and nobody typing (`deliveryState`), never into a turn or a
+   * question; at most once per failure and once in `REVIVE_QUIET_MS`; logged. Called on a clock (`REVIVE_EVERY`).
+   */
+  reviveDoors(): void {
+    const logsOf = this.options.doorLogs ?? ((cwd: string) => doorLogDir(cwd, HOST_DOOR_MODULE))
+    for (const run of this.runs.values()) {
+      if (run.what !== 'session' || run.ended || run.rested || !run.settled) continue
+      const session = run.settled
+      /* Claude Code files its logs under the folder the session's own process started in: a view of a background one (`joined`) is not that process. */
+      const dirs = [...new Set([run.cwd, this.folderFor(run.projectPath, session), run.projectPath].filter((one): one is string => Boolean(one)))].map(logsOf)
+      const stamp = Math.max(0, ...dirs.map(doorLogStamp))
+      if (!stamp) continue
+      let read = this.doorLogsRead.get(session)
+      if (!read || read.stamp !== stamp) {
+        read = { stamp, dead: deadSince(dirs.flatMap(readDoorLog), session) }
+        this.doorLogsRead.set(session, read)
+        while (this.doorLogsRead.size > 512) this.doorLogsRead.delete(this.doorLogsRead.keys().next().value!)
+      }
+      const now = this.now()
+      if (!shouldRevive(read.dead, this.revived.get(session), now)) continue
+      if (this.deliveryState(run) !== 'idle') continue
+      this.revived.set(session, { failure: read.dead!, at: now })
+      while (this.revived.size > 512) this.revived.delete(this.revived.keys().next().value!)
+      run.prompt = { chars: 0, sentAt: now + ENTER_AFTER }
+      run.stirredAt = now
+      const line = `/mcp reconnect ${HOST_DOOR_MODULE}`
+      this.typeAtPrompt(run, line)
+      this.log(`claude: ${session} lost Kehikot's tools at ${new Date(read.dead!).toISOString()} (Claude Code stopped listing its door); typed ${line} at its prompt`)
+    }
   }
 
   /**

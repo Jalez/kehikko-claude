@@ -5,7 +5,7 @@ import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { askedHosts, loopbackOrigin, doorConfigProblems, doorUrl, HOST_DOOR_MODULE, keptFolderName, legacyKeptFolderName, stableDoors, startingHost, tokenOnDoor } from 'kehikot-module-protocol/serve'
+import { askedHosts, loopbackOrigin, doorConfigProblems, doorUrl, HOST_DOOR_MODULE, keptFolderName, launchHeaders, launchKeyOf, legacyKeptFolderName, stableDoors, startingHost, tokenOnDoor } from 'kehikot-module-protocol/serve'
 
 import { forgetKept, readKept, readKeptAsync, writeKept } from './keptTexts.ts'
 import { ID } from './manifest.ts'
@@ -174,6 +174,17 @@ export interface HostPlace {
 }
 
 /**
+ * The launch key this module's sessions carry (docs/launch-secret.md in the host): the one Kehikot started
+ * it with, else the one the host it answers to keeps for its port (protocol 2.178.0, `launchKeyOf`). The
+ * host hands modules the key only once it holds callers to it; until then it is read from the host's file,
+ * so the doors and sessions written now carry it on the day the host starts asking. Null from a host that
+ * keeps none: then nothing is carried and nothing changes.
+ */
+export function launchKey(env: Record<string, string | undefined> = process.env): string | null {
+  return launchKeyOf(askedHosts(env)[0], env)
+}
+
+/**
  * Ask the host for a session's doors and the modules on its kehikko (`POST /host/place`). Null
  * when no host answers or it refuses. Asked again with the same token, it is the kehikko as it is
  * now: what `context.ts` tells a running session changed.
@@ -186,7 +197,8 @@ export async function hostPlace(asked: DoorsAsked, options: { env?: Record<strin
     try {
       const response = await (options.fetch ?? fetch)(`${origin}/host/place`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        /* A program's write to the host: it carries the launch key (protocol 2.148.0), none from an older host. */
+        headers: { 'content-type': 'application/json', ...launchHeaders(launchKey(options.env ?? process.env)) },
         body: JSON.stringify({ module: ID, token: asked.token, project: asked.projectPath, projectId: asked.projectId, kehikko: asked.kehikko, messages: asked.messages !== false, ...(asked.notices ? { notices: true } : {}) }),
         signal: control.signal,
       })
@@ -276,10 +288,20 @@ function isDoor(raw: unknown): raw is SessionDoor {
   }
 }
 
-/** The JSON Claude Code reads with `--mcp-config`: one server per door. */
-export function mcpConfig(doors: readonly SessionDoor[]): string {
+/**
+ * The JSON Claude Code reads with `--mcp-config`: one server per door, each carrying the launch key
+ * (protocol 2.148.0) as its `Authorization` header when this module was started with one. Written as
+ * it is, not as `${KEHIKOT_LAUNCH_SECRET}`: Claude Code documents expanding variables in `.mcp.json`
+ * only, not in a `--mcp-config` file (code.claude.com/docs/en/mcp). The file holding it is 0600 in a
+ * 0700 folder of this user's (`writeConfig`, `writeKeptConfig`), the same protection as the host's own
+ * key file. Without a key (an older host) the doors are as they were.
+ */
+export function mcpConfig(doors: readonly SessionDoor[], secret: string | null = launchKey()): string {
+  const headers = launchHeaders(secret)
   return JSON.stringify({
-    mcpServers: Object.fromEntries(doors.map((door) => [door.name, { type: door.transport === 'sse' ? 'sse' : 'http', url: door.url }])),
+    mcpServers: Object.fromEntries(
+      doors.map((door) => [door.name, { type: door.transport === 'sse' ? 'sse' : 'http', url: door.url, ...(secret ? { headers: { Authorization: headers.authorization } } : {}) }]),
+    ),
   })
 }
 
