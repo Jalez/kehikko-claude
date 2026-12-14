@@ -116,6 +116,9 @@ export const PREFERRED_PORT = 8010
  * - **`uses: ['steps:record']`** (protocol 2.124.0): a conversation started for a step adds each turn to
  *   the step's record with `record.add` (stepRecord.ts): what the person said and what the agent did, one
  *   summary line each. A host before 2.124.0 does not answer it; nothing is said and nothing fails.
+ * - **`uses: ['content:report']`** (protocol 2.179.0): `content.changed` with `topic: 'facts'` and a session's token,
+ *   when that session's place or facts move (`FactsPush`, the agent kit's `serve/facts-push`), so the host reads it
+ *   once instead of asking every session each minute. A host before 2.179.0 drops both and asks on its clock.
  * - **`uses: ['events:emit']`, `emits: [NOTICES]`.** The one thing it asks a
  *   host: to carry a line saying that a session a person is not looking at
  *   has finished, or has stopped to wait for them. Reading the context is not
@@ -201,7 +204,7 @@ export const MANIFEST: Manifest = manifestSchema.parse({
   reveal: 'over',
   declares: {
     protocol: `>=${PROTOCOL} <${PROTOCOL + 1}`,
-    uses: ['events:emit', 'activity:report', 'agents:message', 'view:expand', 'state:keep', 'services:read', 'steps:record', 'spaces:read'],
+    uses: ['events:emit', 'activity:report', 'agents:message', 'view:expand', 'state:keep', 'services:read', 'steps:record', 'spaces:read', 'content:report'],
     /* This module runs Claude Code sessions and loads the kehikko-bound skills of the modules on a
        session's kehikko into them (protocol 2.21.0). A host routes those skills to a module that
        says so; one built with 2.21.0 that says nothing is not treated as a skill loader. */
