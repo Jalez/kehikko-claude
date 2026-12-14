@@ -187,7 +187,7 @@ class Watcher implements Viewer {
 /** Long enough for the emulator's write queue and the promises behind an open to have run. */
 const settle = () => new Promise((done) => setTimeout(done, 25))
 
-function world(options: { found?: string | null; able?: boolean; tells?: boolean; lists?: boolean; names?: boolean; configures?: boolean; plugins?: boolean; doors?: (asked: DoorsAsked) => Promise<SessionDoor[] | null>; place?: (asked: DoorsAsked) => Promise<HostPlace | null>; fetch?: typeof fetch; configBase?: string; runtime?: string; asking?: 'fails'; port?: number | null; line?: string; grace?: number; quiet?: number; stale?: number; heldWait?: number; watchEvery?: number | null; subagentOf?: RunsOptions['subagentOf']; services?: RunsOptions['services']; host?: string | null; answers?: (origin: string) => Promise<boolean> } = {}) {
+function world(options: { found?: string | null; able?: boolean; tells?: boolean; lists?: boolean; names?: boolean; configures?: boolean; plugins?: boolean; doors?: (asked: DoorsAsked) => Promise<SessionDoor[] | null>; place?: (asked: DoorsAsked) => Promise<HostPlace | null>; fetch?: typeof fetch; configBase?: string; runtime?: string; asking?: 'fails'; port?: number | null; line?: string; grace?: number; quiet?: number; stale?: number; heldWait?: number; watchEvery?: number | null; subagentOf?: RunsOptions['subagentOf']; services?: RunsOptions['services']; host?: string | null; answers?: (origin: string) => Promise<boolean>; doorLogs?: string } = {}) {
   const logged: string[] = []
   const ptys: FakePty[] = []
   /* What the stand-in program holds a record for, by folder. */
@@ -240,6 +240,8 @@ function world(options: { found?: string | null; able?: boolean; tells?: boolean
     ...(options.runtime ? { runtime: options.runtime } : {}),
     ...(options.subagentOf ? { subagentOf: options.subagentOf } : {}),
     ...(options.services ? { services: options.services } : {}),
+    /* Claude Code's log of the host's door, one folder for every session here; none by default, so nothing is ever seen dead. */
+    doorLogs: () => options.doorLogs ?? join(tmpdir(), 'kehikot-claude-no-door-logs'),
     screen: headless,
     spawn: (file, args, opts) => {
       const pty = new FakePty(file, args, opts)
@@ -5355,5 +5357,101 @@ describe('Disconnect sticks: nothing a run does puts a disconnected conversation
     assign(dir, HERE, C2)
     expect(listed(dir)).toEqual([C2])
     expect(record(dir).sessions[C2]?.detached).toBeUndefined()
+  })
+})
+
+describe('a session whose Kehikot door went dead gets /mcp reconnect typed at its prompt (#801)', () => {
+  const after = (ms: number) => new Promise((done) => setTimeout(done, ms))
+  /** Claude Code's own lines, as it writes them in `mcp-logs-kehikko/<start>.jsonl`. */
+  const line = (said: 'connected' | 'failed', at: number, session = A) =>
+    JSON.stringify({ ...(said === 'connected' ? { debug: 'Successfully connected (transport: http) in 40ms' } : { error: 'Failed to fetch tools: SdkError dialing http://127.0.0.1:4170 (CONNECTION_CLOSED)' }), timestamp: new Date(at).toISOString(), sessionId: session, cwd: '/x' })
+  async function losing() {
+    const dir = project()
+    const logs = mkdtempSync(join(tmpdir(), 'kehikot-claude-door-logs-'))
+    const log = join(logs, '2026-12-14T08-58-12-784Z.jsonl')
+    const w = world({ tells: true, port: 4999, doorLogs: logs })
+    w.records(dir, A, 'tighten the methods')
+    const run = await w.runs.open(ask(dir, A), new Watcher())
+    if (!isRun(run)) throw new Error('not opened')
+    await settle()
+    const tell = (event: string) => w.runs.heard(run.id, run.secret, event)
+    const write = (...lines: string[]) => writeFileSync(log, lines.join('\n') + '\n', { flag: 'a' })
+    /* Its stamp is the file's time: moved on, so every write is seen as new. */
+    let touched = Date.now() / 1000
+    const touch = () => utimesSync(log, (touched += 5), touched)
+    return { w, run, tell, write: (...lines: string[]) => (write(...lines), touch()) }
+  }
+  const reconnects = (w: ReturnType<typeof world>) => w.ptys[0]!.typed.filter((one) => one === '/mcp reconnect kehikko').length
+
+  test('idle at its prompt with nothing typed: typed once, then Enter, and logged; not again for the same failure', async () => {
+    const { w, tell, write } = await losing()
+    tell('Stop')
+    w.later(2_000)
+    write(line('connected', Date.parse('2026-12-14T08:58:50.865Z')), line('failed', Date.parse('2026-12-14T08:58:51.705Z')))
+    w.runs.reviveDoors()
+    expect(w.ptys[0]!.typed).toEqual(['/mcp reconnect kehikko'])
+    await after(320)
+    expect(w.ptys[0]!.typed).toEqual(['/mcp reconnect kehikko', '\r'])
+    expect(w.logged.some((one) => one.includes('lost Kehikot') && one.includes('/mcp reconnect kehikko'))).toBe(true)
+    w.later(60_000)
+    tell('UserPromptSubmit')
+    w.later(1_000)
+    tell('Stop')
+    w.later(2_000)
+    w.runs.reviveDoors()
+    expect(reconnects(w)).toBe(1)
+  })
+
+  test('the door back (connected after the failure), or another session’s failure: nothing typed', async () => {
+    const { w, tell, write } = await losing()
+    tell('Stop')
+    w.later(2_000)
+    write(line('failed', 1_000), line('connected', 2_000), line('failed', 3_000, '99999999-9999-4999-8999-999999999999'))
+    w.runs.reviveDoors()
+    expect(w.ptys[0]!.typed).toEqual([])
+  })
+
+  test('mid-turn, at a question, or with the person’s text at the prompt: it waits, and types once it is idle and empty', async () => {
+    const { w, run, tell, write } = await losing()
+    write(line('failed', 5_000))
+    tell('UserPromptSubmit')
+    w.runs.reviveDoors()
+    w.later(1_000)
+    tell('PermissionRequest')
+    w.runs.reviveDoors()
+    w.later(1_000)
+    tell('Stop')
+    w.later(2_000)
+    w.runs.type(run, 'half a th')
+    w.runs.reviveDoors()
+    expect(w.ptys[0]!.typed).toEqual(['half a th'])
+    w.runs.type(run, '\x7f'.repeat(9))
+    w.later(5_000)
+    w.runs.reviveDoors()
+    expect(w.ptys[0]!.typed.at(-1)).toBe('/mcp reconnect kehikko')
+  })
+
+  test('a reconnect that fails again: typed once more for the new failure only after the quiet time, never in a loop', async () => {
+    const { w, tell, write } = await losing()
+    tell('Stop')
+    w.later(2_000)
+    write(line('failed', 5_000))
+    w.runs.reviveDoors()
+    await after(320)
+    write(line('connected', 6_000), line('failed', 7_000))
+    w.later(60_000)
+    tell('UserPromptSubmit')
+    w.later(1_000)
+    tell('Stop')
+    w.later(2_000)
+    w.runs.reviveDoors()
+    expect(reconnects(w)).toBe(1)
+    w.later(10 * 60_000)
+    tell('UserPromptSubmit')
+    w.later(1_000)
+    tell('Stop')
+    w.later(2_000)
+    w.runs.reviveDoors()
+    expect(reconnects(w)).toBe(2)
   })
 })
