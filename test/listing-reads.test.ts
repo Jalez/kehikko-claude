@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import type { Listing } from '../doors.ts'
 import { Runs, headless } from '../live.ts'
 import { PROGRAM, type Running } from '../program.ts'
-import { sameListing } from '../src/view/again.ts'
+import { sameListing } from 'kehikot-agent-kit/page/sessions-core'
 
 /*
  * What is running is asked of the program itself (`claude agents --json`, a process). A listing, the watch, an
