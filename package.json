@@ -1,6 +1,6 @@
 {
   "name": "kehikko-claude",
-  "version": "1.66.2",
+  "version": "1.66.3",
   "private": true,
   "type": "module",
   "description": "Claude, a module a Kehikot host frames: a terminal holding the Claude Code session that belongs to the place you are looking at.",
@@ -47,5 +47,10 @@
     "tailwindcss": "^4.3.3",
     "typescript": "^5.7.0",
     "vite": "^7.2.4"
+  },
+  "kehikot": {
+    "bundle": {
+      "runs": "process"
+    }
   }
 }
