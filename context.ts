@@ -2,9 +2,10 @@ import { spaceOf } from 'kehikot-agent-kit/page/place'
 import { subSpacesNote } from 'kehikot-agent-kit/serve/sub-spaces'
 import type { SpaceNode } from 'kehikot-module-protocol'
 import type { BetweenTools } from 'kehikot-agent-kit/serve/between-tools'
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+
+import { keepLater, readKept } from './keptTexts.ts'
 
 import { checkToolCall, checkoutOf } from 'kehikot-module-protocol/serve'
 import { NOTICE_LIMITS, type BoardTold, CLI_TOOLS, doorCarriesPlace, guardSays, toolReading, researchLine, sessionNotes, subagentNotes, type NotesPlace, type NotesTold, type PlacedGuard, type WorkQueue } from 'kehikot-module-protocol'
@@ -15,7 +16,7 @@ import { placeKey } from './place.ts'
 import type { Program } from './program.ts'
 import { BOOT, restartedSince } from './restarted.ts'
 import { restartNote, unguardedSaid } from './workQueue.ts'
-import { PLACE_TOKEN, born, byToken, homeOf, placeAt, projectRoot, readPlaces, readSettings, type NamedPlace, type Places } from './record.ts'
+import { PLACE_TOKEN, born, byToken, homeOf, isPlaceless, placeAt, projectRoot, readPlaces, readSettings, type NamedPlace, type Places } from './record.ts'
 
 /**
  * What a session this module started is told of where it is, without anybody typing anything:
@@ -65,6 +66,8 @@ export interface Started {
   projectPath: string
   projectId: string | null
   place: NamedPlace
+  /** A task started with no place (Jalez/kehikko#827): filed as listed there, with no home and not as its own. */
+  placeless?: true
 }
 
 export interface ContextNeeds {
@@ -157,7 +160,8 @@ export const RESEARCH_LINE = researchLine(SELF)
 
 export function readTold(file: string): Told | null {
   try {
-    const said = JSON.parse(readFileSync(file, 'utf8')) as { key?: unknown; version?: unknown; modules?: unknown; absent?: unknown; names?: unknown; said?: unknown; kehikkoSkills?: unknown; lines?: unknown; act?: unknown; versions?: unknown; host?: unknown; board?: unknown }
+    /* From memory once read (keptTexts.ts): asked at every prompt and between tool calls. */
+    const said = JSON.parse(readKept(file) ?? '') as { key?: unknown; version?: unknown; modules?: unknown; absent?: unknown; names?: unknown; said?: unknown; kehikkoSkills?: unknown; lines?: unknown; act?: unknown; versions?: unknown; host?: unknown; board?: unknown }
     const ids = (list: unknown): string[] | null => (Array.isArray(list) ? list.filter((one): one is string => typeof one === 'string') : null)
     const names = said.names && typeof said.names === 'object' && !Array.isArray(said.names) ? Object.fromEntries(Object.entries(said.names).filter((pair): pair is [string, string] => typeof pair[1] === 'string')) : undefined
     return {
@@ -216,16 +220,12 @@ export function toldWords(file: string): Said | null {
   return readTold(file)?.said ?? null
 }
 
+/**
+ * Known at once, and written after a quiet without holding the thread (keptTexts.ts): a burst of tool calls is one
+ * write, and the same again is none. Not written: the next prompt says it again, which is the most that costs.
+ */
 function writeTold(file: string, told: Told): void {
-  try {
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-    chmodSync(dirname(file), 0o700)
-    const temporary = `${file}.${process.pid}.tmp`
-    writeFileSync(temporary, JSON.stringify(told), { mode: 0o600 })
-    renameSync(temporary, file)
-  } catch {
-    /* Not kept: the next prompt says it again, which is the most that costs. */
-  }
+  keepLater(file, JSON.stringify(told))
 }
 
 /** A place filed under a key, with the names the record and the place it was started at know it by. */
@@ -247,16 +247,16 @@ function named(key: string, places: Places, started: NamedPlace): NamedPlace | n
  * File a conversation this module started under the place it was started at, when the record
  * files it nowhere and nobody said otherwise (see "The filing"). True when it was filed now.
  */
-export async function autoFile(projectPath: string, place: NamedPlace, session: string, token: string, needs: ContextNeeds): Promise<boolean> {
+export async function autoFile(projectPath: string, place: NamedPlace, session: string, token: string, needs: ContextNeeds, placeless = false): Promise<boolean> {
   const read = readPlaces(projectPath)
   if (!read.ok) return false
   const entry = Object.hasOwn(read.value.sessions, session) ? read.value.sessions[session] : undefined
-  if (homeOf(read.value, session) || entry?.ignored || entry?.detached) return false
+  if (homeOf(read.value, session) || entry?.ignored || entry?.detached || isPlaceless(read.value, session)) return false
   if (!(await needs.program.settled(projectPath, session, 0))) return false
   /* One token, one conversation: a conversation cleared into a new one in the same process is filed without it. */
   const free = !byToken(read.value, token)
   const before = ownOfKey(read.value, placeKey(place))
-  const written = born(projectPath, place, session, free ? token : null)
+  const written = born(projectPath, place, session, free ? token : null, placeless ? { placeless: true } : {})
   if (!written.ok) {
     needs.log(`claude: ${session} could not be filed under the place it was started at — ${written.error}`)
     return false
@@ -281,12 +281,12 @@ function notesPlace(projectPath: string, place: NamedPlace): NotesPlace {
 const ownOfKey = (places: Places, key: string): string | null => (Object.hasOwn(places.places, key) ? (places.places[key]?.own ?? places.places[key]?.current ?? null) : null)
 
 /** File it now, or a moment later while Claude Code writes its record of the prompt just sent. */
-async function fileSoon(projectPath: string, place: NamedPlace, session: string, token: string, needs: ContextNeeds, left = FILE_TRIES): Promise<void> {
-  if (await autoFile(projectPath, place, session, token, needs)) return
+async function fileSoon(projectPath: string, place: NamedPlace, session: string, token: string, needs: ContextNeeds, left = FILE_TRIES, placeless = false): Promise<void> {
+  if (await autoFile(projectPath, place, session, token, needs, placeless)) return
   const read = readPlaces(projectPath)
   const entry = read.ok && Object.hasOwn(read.value.sessions, session) ? read.value.sessions[session] : undefined
   if (left <= 1 || !needs.later || (read.ok && homeOf(read.value, session)) || entry?.ignored || entry?.detached) return
-  needs.later(() => void fileSoon(projectPath, place, session, token, needs, left - 1).catch(() => {}), FILE_EVERY)
+  needs.later(() => void fileSoon(projectPath, place, session, token, needs, left - 1, placeless).catch(() => {}), FILE_EVERY)
 }
 
 /**
@@ -304,11 +304,20 @@ export async function context(asked: { event: string; session: string; token: st
   if (!root.ok) return null
   const projectPath = root.value
 
+  /* A session that outlived a restart of this module (and so of its door, and likely Kehikot's) is told once, at the first event after
+     it that is not a start, that its tools may be gone, how the person brings them back and how to hand heavy work to the work queue
+     from the shell, when one is provided (restarted.ts, workQueue.ts). Marked at a start too: a session started or woken now has its
+     tools. Before anything returns early: a session working on its own between prompts hears it between its tool calls, which before
+     marked it and said nothing, so it was never told (Jalez/kehikko#766). */
+  const restarted = restartedSince(join(dirname(needs.toldFile(token)), 'boot'), needs.boot ?? BOOT)
+  const note = event !== 'SessionStart' && restarted ? restartNote((await needs.workQueue?.().catch(() => null)) ?? null, RECONNECT) : null
+  const noteOnly = note ? { hookSpecificOutput: { hookEventName: event, additionalContext: note } } : null
+
   /* Between tool calls (#558): nothing to file, and the host is asked only when there may be news. */
-  if (event === 'PostToolUse' && needs.between && !needs.between.due(token, projectPath)) return null
+  if (event === 'PostToolUse' && needs.between && !needs.between.due(token, projectPath)) return noteOnly
   /* A prompt was sent: the conversation exists, or is about to. A start of one the record holds already (resumed, woken) is filed at once. */
-  if (event === 'UserPromptSubmit') await fileSoon(projectPath, started.place, session, token, needs)
-  else if (event !== 'PostToolUse') await autoFile(projectPath, started.place, session, token, needs)
+  if (event === 'UserPromptSubmit') await fileSoon(projectPath, started.place, session, token, needs, FILE_TRIES, started.placeless === true)
+  else if (event !== 'PostToolUse') await autoFile(projectPath, started.place, session, token, needs, started.placeless === true)
 
   /* Where it belongs now: the record's say, else where it was started (it is filed there at its first prompt). */
   const read = readPlaces(projectPath)
@@ -358,11 +367,8 @@ export async function context(asked: { event: string; session: string; token: st
     event === 'SessionStart' ? 'start' : 'prompt',
     told,
   )
-  /* A session that outlived a restart of this module (and so of its door, and likely Kehikot's) is told once, at its first prompt after it, that its tools may be gone and how to hand heavy work to the work queue from the shell, when one is provided (restarted.ts, workQueue.ts). Marked at a start too: a session started or woken now has its tools. */
-  const restarted = restartedSince(join(dirname(file), 'boot'), needs.boot ?? BOOT)
-  const note = event === 'UserPromptSubmit' && restarted ? restartNote((await needs.workQueue?.().catch(() => null)) ?? null, RECONNECT) : null
   let text = notes.text
-  if (text === null) return note ? { hookSpecificOutput: { hookEventName: event, additionalContext: note } } : null
+  if (text === null) return noteOnly
   /* Sub-space-driven work (Jalez/kehikko#579): a start names the space's sub-spaces by path and where work that belongs to one goes, the same line in every agent module (`kehikot-agent-kit/serve/sub-spaces`). */
   if (notes.kind === 'start' && place) {
     const subSpaces = subSpacesNote((await needs.spacesTree?.(projectPath).catch(() => null)) ?? null, spaceOf(place), hostDoor)
@@ -374,8 +380,12 @@ export async function context(asked: { event: string; session: string; token: st
   return { hookSpecificOutput: { hookEventName: event, additionalContext: note ? `${text}\n\n${note}` : text } }
 }
 
-/** How the person brings back the MCP servers Claude Code gave up on (2.1.284 and later): said in the note after a restart. */
-export const RECONNECT = 'The person can bring the tools back by typing /mcp reconnect all.'
+/**
+ * How the person brings back the MCP servers Claude Code gave up on (2.1.284 and later): said in the note after a restart.
+ * Claude Code does not reconnect them by itself, and nothing Kehikot sends can reach a server it gave up on (a
+ * `tools/list_changed` goes over the connection that is gone), so the person is asked.
+ */
+export const RECONNECT = 'Claude Code does not reconnect them by itself: if they fail (ECONNREFUSED) or are missing, tell the person, who brings them back by typing /mcp reconnect all.'
 
 /* ------------------------------------------------------------------------ *
  * Subagents and guards (protocol 2.61.0)

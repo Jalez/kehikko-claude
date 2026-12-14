@@ -240,6 +240,7 @@ describe('stopping a task (agent.tasks stop)', () => {
   const needsOf = (runs: Runs): HostNeeds => ({
     program: PROGRAM,
     holds: () => false,
+    holding: () => false,
     told: () => {},
     start: async () => ({ ok: false, why: 'no' }),
     stop: (session) => runs.stopTask(session),

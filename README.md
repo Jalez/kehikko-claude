@@ -625,8 +625,18 @@ indented. A typed message is counted delivered: the notes and `read_messages({ u
 not say it again, and `read_messages` keeps it as history.
 
 - **At its prompt**: typed a couple of seconds after the session settled.
-- **Working**: typed at once — Claude Code takes a line typed during a turn as its next prompt.
+- **Working**: not typed (Jalez/kehikko#751). It hears its messages between its tool calls (the
+  `PostToolUse` hook, #558), with nothing typed into a box the person may be writing in; what is left
+  is typed once it is back at its prompt.
 - **Waiting for an answer on screen, or with something typed and unsent**: never typed into; it waits.
+  "Something typed" is what the person's keys put at the prompt through this terminal, a key in the
+  last 4 seconds that did not send a line, and any text in Claude Code's input box on screen, whoever
+  put it there (`promptBox.ts`): a background session's box is the session's, so a draft from before
+  this view attached, or from the same session attached elsewhere, never came through these keys. It
+  is retried at the delivery loop's next look; nothing new polls.
+- **The person types while a message goes in**: their keys wait for its Enter (250 ms) and follow it
+  a moment later, in order, as a line of their own, so nothing of theirs is sent inside the message
+  and nothing of it is split.
 - **Put away** (quiet 30 minutes) **or not open since a restart**, a conversation of this module's
   with a place, used in the last day (asking you something, however long ago: then by your own answer
   to it and nothing else): resumed in the background with the messages as its first
@@ -991,7 +1001,7 @@ itself honours) — the list of a project's sessions, their first prompt, and wh
 | `GET /api/place?projectPath&key&projectId` | what a place holds: its sessions, the project's others, what is running, whether the program is installed. **Ticketed**, since it says what somebody worked on |
 | `POST /api/rekey` | kept for older pages; moves nothing since places are filed by their space (protocol 2.133.0). Ticketed |
 | `POST /api/end` | end a running session, because a person chose that one (one in the background is stopped, its conversation kept). Ticketed |
-| `GET`/`POST /api/settings?projectPath` | the project's **Resume conversations cut off by a restart** (`resumeCutOff`) and **Status line in sessions** (`statusLine`), each on unless turned off, and **Model for new sessions** (`model`: empty for what Claude Code's own settings say, else passed as `--model`), read and changed (one key at a time) by a person. Ticketed; no MCP tool reads or changes it |
+| `GET`/`POST /api/settings?projectPath` | the project's **Resume conversations cut off by a restart** (`resumeCutOff`) and **Status line in sessions** (`statusLine`), each on unless turned off, and **Model for new sessions** (`model`: empty for what Claude Code's own settings say, else passed as `--model`), and **Permission mode for runs that spaces start** (`spaceRunMode`: `auto` unless changed, `acceptEdits`, or `yours` for no flag; passed as `--permission-mode` only to a conversation started for a space through `agent.tasks`, at every start and wake, never to one a person opens, and never over a conversation that only reads; a mode the installed Claude Code does not list in its help is not passed), read and changed (one key at a time) by a person. Ticketed; no MCP tool reads or changes it |
 | `GET`/`POST /api/kehikot/settings` | the same setting for the host (protocol 2.15.0, `settings.get` / `settings.set`), for a project the host holds, in the same file and format. `resumeCutOff` is `personOnly`: a change is taken only with the page's ticket or a pass the host vouches for (asked of `KEHIKOT_ORIGINS` only); an agent is refused |
 | `POST /api/restart` | end a running session whose project's folder was renamed under it, so its views resume it in the new folder, because a person pressed that. Refused while it is working. Ticketed |
 | `POST /api/assign` | "Make this the kehikko’s own": the record says the conversation on screen is its place's own. Ticketed |

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, mock, test } from 'bun:test'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { footerItemsSchema as footersSchema, headerItemsSchema } from 'kehikot-module-protocol'
 import { resetServerStanding } from 'kehikot-module-protocol/client'
-import { useEffect, useRef } from 'react'
+import { Profiler, useEffect, useRef } from 'react'
 
 import type { Listing, Row } from '../doors.ts'
 import { contextOf, emptyGauge } from '../meter.ts'
@@ -38,7 +38,7 @@ interface Mounted {
 const mounted: Mounted[] = []
 const unmounted: Target[] = []
 const which = (kehikko: Extract<Target, { what: 'session' }>['place']['kehikko']) => (kehikko === null ? '-' : 'key' in kehikko ? `key:${kehikko.key}` : kehikko.id)
-const naming = (target: Target) => (target.what === 'install' ? 'install' : `${target.place.parts.join('+') || 'whole'}@${which(target.place.kehikko)}:${target.session ?? 'new'}`)
+const naming = (target: Target) => (target.what === 'install' ? 'install' : target.what === 'watch' ? `watch:${target.session}` : `${target.place.parts.join('+') || 'whole'}@${which(target.place.kehikko)}:${target.session ?? 'new'}`)
 
 /** What Compact or Clear the view on screen was asked to type, in order. */
 const typed: string[] = []
@@ -273,6 +273,54 @@ describe('the kehikko by its key', () => {
     expect(all(container)).toEqual([])
     expect(s.asked).toEqual([])
     expect(container.textContent).toContain('places.json is not readable JSON.')
+  })
+
+  test('Try again says it is trying, asks afresh rather than waiting on the asking that failed, and shows what comes back', async () => {
+    const s = server({ [keyed().key]: [row('a')] })
+    let asks = 0
+    let letGo!: () => void
+    s.api.rekey = async () => {
+      asks += 1
+      /* The first asking is refused, in the host's words; the second waits until it is let go. */
+      if (asks === 1) throw new Error('The host refused: Kehikot is not answering.')
+      await new Promise<void>((done) => (letGo = done))
+    }
+    const { container, getByText } = render(<Sessions theme="dark" at={keyed()} api={s.api} />)
+    await flush()
+    expect(container.textContent).toContain('The host refused: Kehikot is not answering.')
+    expect(container.textContent).not.toContain('Trying…')
+
+    fireEvent.click(getByText('Try again'))
+    await flush()
+    /* Seen at once, with what was refused still beside it, and asked again: not the failed promise reused. */
+    expect(container.textContent).toContain('Trying…')
+    expect(container.textContent).toContain('The host refused: Kehikot is not answering.')
+    expect(asks).toBe(2)
+    expect(s.asked).toEqual([])
+
+    await act(async () => letGo())
+    await flush()
+    expect(container.textContent).not.toContain('Trying…')
+    expect(container.textContent).not.toContain('The host refused')
+    expect(shown(container)).toEqual(['whole@key:4072c9e5:a'])
+  })
+
+  test('Try again on a list refused after its bringing across went through does not ask for that again', async () => {
+    const s = server({ [keyed().key]: [row('a')] })
+    let reads = 0
+    const place = s.api.place
+    s.api.place = async (...args) => {
+      reads += 1
+      if (reads === 1) throw new Error('could not be read')
+      return place(...args)
+    }
+    const { container, getByText } = render(<Sessions theme="dark" at={keyed()} api={s.api} />)
+    await flush()
+    expect(container.textContent).toContain('could not be read')
+    fireEvent.click(getByText('Try again'))
+    await flush()
+    expect(s.order.filter((one) => one.startsWith('rekey ')).length).toBe(1)
+    expect(shown(container)).toEqual(['whole@key:4072c9e5:a'])
   })
 })
 
@@ -656,6 +704,37 @@ describe('what the session on screen is doing', () => {
     expect(title()).toBe('tighten the methods')
     expect(height(container)).toBe(rows)
   })
+  test('news of the project’s other conversations draws nothing here, however many there are', async () => {
+    /* A project with hundreds of spaces: nearly everything the feed says is about conversations of other places. */
+    const s = told({ [KEY()]: [row('a', { label: 'one', running: true })] })
+    s.state.own = 'a'
+    s.state.others = Array.from({ length: 400 }, (_, n) => row(`o${n}`, { label: `other ${n}`, running: true }))
+    let commits = 0
+    render(
+      <Profiler id="sessions" onRender={() => void (commits += 1)}>
+        <Sessions theme="dark" at={at()} api={s.api} hosted={s.hosted} />
+      </Profiler>,
+    )
+    await flush()
+    const before = commits
+    for (let n = 0; n < 50; n++) {
+      act(() => s.feeds[0]!.heard.state({ session: `o${n}`, state: n % 2 ? 'working' : 'needs-you', since: Date.now() }))
+      act(() => (s.feeds[0]!.heard as { context?(said: { session: string; context: null }): void }).context?.({ session: `o${n}`, context: null }))
+    }
+    expect(commits - before).toBe(0)
+    /* The same activity list said again draws nothing; this place's own news still does. */
+    const items = [{ id: 'x', label: 'x', state: 'working' }] as unknown as ActivityRow[]
+    act(() => s.feeds[0]!.heard.activity?.(items))
+    /* React may render once more to find an equal state equal (its bail-out); from then on, nothing. */
+    act(() => s.feeds[0]!.heard.activity?.(structuredClone(items)))
+    const after = commits
+    for (let n = 0; n < 20; n++) act(() => s.feeds[0]!.heard.activity?.(structuredClone(items)))
+    expect(commits).toBe(after)
+    act(() => s.feeds[0]!.heard.state({ session: 'a', state: 'working', since: Date.now() }))
+    expect(commits).toBeGreaterThan(after)
+    expect(lastHeader(s)[0]!.options![0]!.detail).toBe('working')
+  })
+
   test('the chooser shows what the feed has said since it was read, for conversations this page has no view of', async () => {
     const s = told({ [KEY()]: [row('a', { label: 'one', running: true }), row('b', { label: 'two', running: true, state: 'working', since: 1 })] })
     s.state.own = 'a'
@@ -1226,6 +1305,16 @@ describe('the bar, when no conversation is connected to this kehikko', () => {
     await flush()
     expect(shown(container)).toEqual(['whole@3:t'])
   })
+
+  test('news that the list changed reads it at once, with no wait', async () => {
+    const s = told({ [KEY()]: [row('a', { label: 'mine' })] })
+    render(<Real theme="dark" at={at()} api={s.api} hosted={s.hosted} settleMs={0} />)
+    await flush()
+    const reads = s.asked.filter((one) => one === KEY()).length
+    act(() => s.feeds[0]!.heard.sessions?.({ project: P }))
+    await flush()
+    expect(s.asked.filter((one) => one === KEY()).length - reads).toBe(1)
+  })
 })
 
 describe('the conversation chooser', () => {
@@ -1582,39 +1671,31 @@ describe('what this page has on screen, said to the server', () => {
 describe('the feed, as the page opens it', () => {
   test('tells `attached` each time the stream opens, and asks nothing else', async () => {
     const { api: real } = await import('../src/api.ts')
-    const opened: FakeSource[] = []
-    class FakeSource {
-      readyState = 0
-      onopen: (() => void) | null = null
-      onmessage: ((message: { data: string }) => void) | null = null
-      onerror: (() => void) | null = null
-      constructor(readonly url: string) {
-        opened.push(this)
-      }
-      addEventListener() {}
-      close() {
-        this.readyState = 2
-      }
-    }
-    const was = globalThis.EventSource
+    /* The stream is read with `fetch`, carrying the page's ticket (protocol 2.152.0). The first answer says to come
+       back at once and ends, as a server going away does; the stream opens again by itself, and the second stays. */
     const fetched: string[] = []
     const wasFetch = globalThis.fetch
-    globalThis.EventSource = FakeSource as unknown as typeof EventSource
-    globalThis.fetch = (async (url: string) => (fetched.push(String(url)), new Response('{}'))) as typeof fetch
+    globalThis.fetch = (async (url: string) => {
+      const first = fetched.push(String(url)) === 1
+      const body = new ReadableStream<Uint8Array>({
+        start(stream) {
+          stream.enqueue(new TextEncoder().encode('retry: 1\n\n'))
+          if (first) stream.close()
+        },
+      })
+      return new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+    }) as typeof fetch
     try {
       let attached = 0
       const stop = real.feed!(true, { state() {}, notice() {}, attached: () => void attached++ }, P, 'page-abcdefgh')
-      expect(opened.length).toBe(1)
-      expect(opened[0]!.url).toContain('page=page-abcdefgh')
-      opened[0]!.onopen?.()
-      expect(attached).toBe(1)
-      /* The browser reconnecting by itself opens it again: said again. */
-      opened[0]!.onopen?.()
+      for (let wait = 0; attached < 2 && wait < 200; wait += 1) await new Promise((done) => setTimeout(done, 5))
       expect(attached).toBe(2)
       stop()
-      expect(fetched).toEqual([])
+      /* Nothing but the feed itself, each time with the page's id. */
+      expect(fetched).toHaveLength(2)
+      for (const url of fetched) expect(url).toContain('page=page-abcdefgh')
+      expect(fetched.every((url) => url.includes('api/feed'))).toBe(true)
     } finally {
-      globalThis.EventSource = was
       globalThis.fetch = wasFetch
     }
   })

@@ -143,7 +143,7 @@ describe('the record', () => {
 })
 
 describe('not a Kehikot conversation', () => {
-  test('ignored is a record: never listed again, not by a later report, and it survives a re-read', () => {
+  test('ignored is a record: never listed again, not by a later report, and it survives a re-read', async () => {
     const p = dir()
     sighted(p, A, 'agents', 1_000, 'kehikko modules issue triage')
     sighted(p, B, 'hook')
@@ -156,7 +156,7 @@ describe('not a Kehikot conversation', () => {
     sighted(p, A, 'agents')
     expect(unassigned(read(p))).toEqual([B])
     /* What is on disk is what a restarted server reads. */
-    flushRecord()
+    await flushRecord()
     const onDisk = JSON.parse(readFileSync(join(p, '.kehikot', 'claude', 'places.json'), 'utf8'))
     expect(onDisk.sessions[A].ignored).toEqual({ at: new Date(2_000).toISOString() })
   })
@@ -218,13 +218,13 @@ describe('the doors', () => {
 })
 
 describe('the SessionStart hook', () => {
-  test('enable adds one entry beside what is there, once, and writes nothing else', () => {
+  test('enable adds one entry beside what is there, once, and writes nothing else', async () => {
     const file = settingsFile()
     writeFileSync(file, JSON.stringify({ model: 'opus', hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo theirs' }] }], Stop: [] } }))
-    expect(enabled()).toBe(false)
+    expect(await enabled()).toBe(false)
     const done = enable()
     expect(done).toMatchObject({ ok: true, already: false })
-    flushRecord()
+    await flushRecord()
     const after = JSON.parse(readFileSync(file, 'utf8'))
     expect(after.model).toBe('opus')
     expect(after.hooks.Stop).toEqual([])
@@ -232,18 +232,18 @@ describe('the SessionStart hook', () => {
       { hooks: [{ type: 'command', command: 'echo theirs' }] },
       { hooks: [{ type: 'command', command: hookCommand(), timeout: 5 }] },
     ])
-    expect(enabled()).toBe(true)
+    expect(await enabled()).toBe(true)
     expect(enable()).toMatchObject({ ok: true, already: true })
-    flushRecord()
+    await flushRecord()
     expect(JSON.parse(readFileSync(file, 'utf8')).hooks.SessionStart).toHaveLength(2)
     rmSync(file)
   })
 
-  test('a settings file that is not JSON is left alone', () => {
+  test('a settings file that is not JSON is left alone', async () => {
     const file = settingsFile()
     writeFileSync(file, '{ not json')
     expect(enable()).toMatchObject({ ok: false })
-    flushRecord()
+    await flushRecord()
     expect(readFileSync(file, 'utf8')).toBe('{ not json')
     rmSync(file)
   })

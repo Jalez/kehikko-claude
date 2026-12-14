@@ -11,7 +11,7 @@ import { Runs, TELL_ENV, headless, theRuns, type Notice, type Pty, type Run, typ
 import { ID } from '../manifest.ts'
 import { placeKey } from '../place.ts'
 import { PROGRAM, recordDirs, type Active } from '../program.ts'
-import { attach, detach as detachFrom, readPlaces, writeSettings } from '../record.ts'
+import { attach, detach as detachFrom, flushRecord, readPlaces, writeSettings } from '../record.ts'
 
 const project = realpathSync(mkdtempSync(join(tmpdir(), 'kehikko-claude-doors-')))
 /* A `Stop` here ends the turn: the reminder that sends a stall back once (on by default) is tested in live.test.ts. */
@@ -184,6 +184,7 @@ describe('what a place holds', () => {
       /* The first read of a project begins this module's look at what a restart cut off there (`recover`): let finish first. */
       await listing(dir, space, runs)
       await runs.recovered(dir)
+      await flushRecord()
       const before = readFileSync(file, 'utf8')
 
       const body = { projectPath: dir, kehikko: { key: '4072c9e5', name: 'writing', id: 28 } }
@@ -191,6 +192,7 @@ describe('what a place holds', () => {
       expect((await answer('POST', '/api/rekey', none, { projectPath: dir, kehikko: { key: 'Not A Key', name: 'writing' } }, TICKET))?.status).toBe(400)
       expect((await answer('POST', '/api/rekey', none, { projectPath: dir }, TICKET))?.status).toBe(400)
       expect((await answer('POST', '/api/rekey', none, body, TICKET))?.body).toEqual({ ok: true, moved: 0 })
+      await flushRecord()
       expect(readFileSync(file, 'utf8')).toBe(before)
       /* The place under another kehikko is the same space's, with the same conversation. */
       expect(((await listing(dir, space, runs)) as Listing).sessions.map((one) => one.id)).toEqual([A])

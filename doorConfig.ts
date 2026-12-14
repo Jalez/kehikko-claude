@@ -1,11 +1,13 @@
 import { NOTES_MESSAGES_MOST, agentMessageSchema, agentChangesSchema, hostChangesSchema, type HostChanges, kehikkoSkillsSchema, placedGuardsSchema, type PlacedGuard, type AgentMessage, type KehikkoSkill, oneLine, type AbsentModule, type SessionModule, noticeBoardSchema, type NoticeBoard } from 'kehikot-module-protocol'
 import { randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { askedHosts, loopbackOrigin, doorConfigProblems, doorUrl, keptFolderName, legacyKeptFolderName, stableDoors, startingHost, tokenOnDoor } from 'kehikot-module-protocol/serve'
+import { askedHosts, loopbackOrigin, doorConfigProblems, doorUrl, HOST_DOOR_MODULE, keptFolderName, legacyKeptFolderName, stableDoors, startingHost, tokenOnDoor } from 'kehikot-module-protocol/serve'
 
+import { forgetKept, readKept, readKeptAsync, writeKept } from './keptTexts.ts'
 import { ID } from './manifest.ts'
 import { PLACE_TOKEN } from './record.ts'
 
@@ -287,12 +289,12 @@ export function configDirOf(base = tmpdir()): string {
 }
 
 /** Write a session's config, 0600, and say where. */
-export function writeConfig(doors: readonly SessionDoor[], base = tmpdir()): string {
+export async function writeConfig(doors: readonly SessionDoor[], base = tmpdir()): Promise<string> {
   const dir = configDirOf(base)
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  chmodSync(dir, 0o700)
+  await mkdir(dir, { recursive: true, mode: 0o700 })
+  await chmod(dir, 0o700)
   const file = join(dir, `${randomBytes(9).toString('base64url')}.json`)
-  writeFileSync(file, mcpConfig(doors), { mode: 0o600, flag: 'wx' })
+  await writeFile(file, mcpConfig(doors), { mode: 0o600, flag: 'wx' })
   return file
 }
 
@@ -308,10 +310,21 @@ export function writeConfig(doors: readonly SessionDoor[], base = tmpdir()): str
 export function keptDirOf(token: string, base = tmpdir(), host: string | null = startingHost()): string {
   const fresh = join(configDirOf(base), keptFolderName(token, host))
   if (!host) return fresh
+  /* Which folder a token's is, once found, stays its folder: asked at every hook of the session, it is not looked for again. */
+  const asked = `${fresh}\n${host}`
+  const known = keptDirs.get(asked)
+  if (known) return known
   const legacy = join(configDirOf(base), legacyKeptFolderName(token))
-  if (!existsSync(fresh) && existsSync(legacy) && keptOwner(legacy) === host) return legacy
+  if (existsSync(fresh)) keptDirs.set(asked, fresh)
+  else if (existsSync(legacy) && keptOwner(legacy) === host) {
+    keptDirs.set(asked, legacy)
+    return legacy
+  }
   return fresh
 }
+
+/** The kept folder each token was found to have (`keptDirOf`); let go when the folders are swept. */
+const keptDirs = new Map<string, string>()
 
 /**
  * The folder a conversation started before 2.95.0 was kept in (named by its token alone), when it
@@ -326,7 +339,7 @@ export function legacyKeptDirOf(token: string, base = tmpdir()): string | null {
 /** The host a kept folder belongs to (`owner.json`), or null for one nobody claimed. */
 export function keptOwner(dir: string): string | null {
   try {
-    const said = JSON.parse(readFileSync(join(dir, 'owner.json'), 'utf8')) as { host?: unknown }
+    const said = JSON.parse(readKept(join(dir, 'owner.json')) ?? '') as { host?: unknown }
     return typeof said.host === 'string' ? said.host : null
   } catch {
     return null
@@ -334,11 +347,8 @@ export function keptOwner(dir: string): string | null {
 }
 
 /** Claim a kept folder for a host (`owner.json`, 0600). */
-export function writeKeptOwner(dir: string, host: string): void {
-  const file = join(dir, 'owner.json')
-  const temporary = `${file}.${process.pid}.tmp`
-  writeFileSync(temporary, JSON.stringify({ host }), { mode: 0o600 })
-  renameSync(temporary, file)
+export async function writeKeptOwner(dir: string, host: string): Promise<void> {
+  await writeKept(join(dir, 'owner.json'), JSON.stringify({ host }))
 }
 
 /**
@@ -372,7 +382,7 @@ export async function answersAt(origin: string, options: { fetch?: typeof fetch;
 /** What in a kept doors file is not on the starting host's stable address (`doorConfigProblems`, protocol 2.95.0); empty when it all is, or there is none. */
 export function keptProblems(dir: string, host: string): string[] {
   try {
-    return doorConfigProblems(JSON.parse(readFileSync(join(dir, 'mcp.json'), 'utf8')), host)
+    return doorConfigProblems(JSON.parse(readKept(join(dir, 'mcp.json')) ?? ''), host)
   } catch {
     return []
   }
@@ -388,26 +398,52 @@ export function keptToken(dir: string): string | null {
 }
 
 /** Write a background conversation's doors file in its kept folder, replacing what was there. */
-export function writeKeptConfig(doors: readonly SessionDoor[], dir: string): string {
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  chmodSync(dir, 0o700)
+export async function writeKeptConfig(doors: readonly SessionDoor[], dir: string): Promise<string> {
   const file = join(dir, 'mcp.json')
-  const temporary = `${file}.${process.pid}.tmp`
-  writeFileSync(temporary, mcpConfig(doors), { mode: 0o600 })
-  renameSync(temporary, file)
+  const text = mcpConfig(doors)
+  /* Written now, not later: the conversation is started with this path as soon as this answers. Not written when it holds this already. */
+  if ((await readKeptAsync(file)) !== text) await writeKept(file, text)
   return file
 }
 
-/** The doors a background conversation was last given, as its kept doors file says; empty when there is none. */
+/** The doors a conversation was last handed, as its kept doors file says; empty when there is none. */
 export function keptDoors(dir: string): SessionDoor[] {
+  return doorsIn(readKept(join(dir, 'mcp.json')))
+}
+
+/** `keptDoors`, read without holding the thread: for a start, which a person or a restart waits on. */
+export async function keptDoorsRead(dir: string): Promise<SessionDoor[]> {
+  return doorsIn(await readKeptAsync(join(dir, 'mcp.json')))
+}
+
+function doorsIn(text: string | null): SessionDoor[] {
   try {
-    const said = JSON.parse(readFileSync(join(dir, 'mcp.json'), 'utf8')) as { mcpServers?: Record<string, { type?: unknown; url?: unknown }> }
+    const said = JSON.parse(text ?? '') as { mcpServers?: Record<string, { type?: unknown; url?: unknown }> }
     return Object.entries(said.mcpServers ?? {}).flatMap(([name, one]) =>
       typeof one?.url === 'string' ? [{ module: '', name, url: one.url, transport: one.type === 'sse' ? ('sse' as const) : ('http' as const) }] : [],
     )
   } catch {
     return []
   }
+}
+
+/**
+ * The doors a conversation starts with when the host did not hand any in time (Jalez/kehikko#691): the last ones it was
+ * handed (its kept doors file), on the starting host's stable address, with this module's own and the host's own —
+ * every one carrying its token. Never none: a conversation started with no Kehikot door of its own falls back to the
+ * person's saved entries, which carry no token, and is not known as a session. The addresses are stable (protocol
+ * 2.95.0), so they answer as soon as the host does; the next natural ask of the host (a hook, a start) keeps what it
+ * hands from then on (`keepHanded`). No starting host (run by hand): the kept doors as they are, or null.
+ */
+export function lastHanded(kept: readonly SessionDoor[], host: string | null, token: string): SessionDoor[] | null {
+  /* A kept file names no module: the host's own door is the one under its name. */
+  const named = kept.map((door) => (door.module || door.name !== HOST_DOOR_MODULE ? door : { ...door, module: HOST_DOOR_MODULE }))
+  if (!host || !loopbackOrigin(host) || !PLACE_TOKEN.test(token)) return named.length ? named : null
+  const stable = onStartingHost(named, host, token)
+  const hosts = stable.some((door) => door.module === HOST_DOOR_MODULE || door.name === HOST_DOOR_MODULE)
+    ? stable
+    : [{ module: HOST_DOOR_MODULE, name: HOST_DOOR_MODULE, url: doorUrl(host, HOST_DOOR_MODULE, token), transport: 'http' as const }, ...stable]
+  return withOwnDoor(hosts, host, token)
 }
 
 /** How long a kept folder nothing has written to is left: two weeks. */
@@ -428,6 +464,8 @@ export function sweepKept(base = tmpdir(), olderThan = KEPT_FOR, now = Date.now(
     try {
       if (now - statSync(join(root, name)).mtimeMs < olderThan) continue
       rmSync(join(root, name), { recursive: true, force: true })
+      forgetKept(join(root, name))
+      for (const [asked, dir] of keptDirs) if (dir === join(root, name)) keptDirs.delete(asked)
       swept += 1
     } catch {
       /* Gone already. */
@@ -460,19 +498,14 @@ export interface KeptPlace {
 }
 
 /** Write where a conversation was started into its kept folder, 0600. */
-export function writeKeptPlace(dir: string, kept: KeptPlace): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  chmodSync(dir, 0o700)
-  const file = join(dir, 'place.json')
-  const temporary = `${file}.${process.pid}.tmp`
-  writeFileSync(temporary, JSON.stringify(kept), { mode: 0o600 })
-  renameSync(temporary, file)
+export async function writeKeptPlace(dir: string, kept: KeptPlace): Promise<void> {
+  await writeKept(join(dir, 'place.json'), JSON.stringify(kept))
 }
 
 /** Where a conversation was started, as its kept folder says; null when it says nothing readable. */
 export function keptPlace(dir: string): KeptPlace | null {
   try {
-    const said = JSON.parse(readFileSync(join(dir, 'place.json'), 'utf8')) as Partial<KeptPlace>
+    const said = JSON.parse(readKept(join(dir, 'place.json')) ?? '') as Partial<KeptPlace>
     if (typeof said.projectPath !== 'string' || typeof said.key !== 'string') return null
     return {
       projectPath: said.projectPath,

@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -7,6 +7,10 @@ import { CHANGED_SINCE_HEAD, sessionNotes, type NotesInput } from 'kehikot-modul
 
 import { readTold } from '../context.ts'
 import { hostPlace } from '../doorConfig.ts'
+import { keepLater } from '../keptTexts.ts'
+
+/** Kept as the module keeps it (`writeTold`): only this module writes the record, and reads what it kept. */
+const writeFileSync = (file: string, text: string) => keepLater(file, text)
 
 /**
  * What changed for agents since a session was told (protocol 2.62.0): the host's answer keeps each

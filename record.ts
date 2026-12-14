@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join } from 'node:path'
+import { mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { mkdir, realpath, stat, writeFile } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 
 import { KEHIKOT_DIR, kehikotDir, messageChoicesSchema, moduleDir, moduleFile, taskStepSchema, within } from 'kehikot-module-protocol'
 
@@ -8,13 +9,17 @@ import { foldersOf, refusedFolders } from './folders.ts'
 import { ID } from './manifest.ts'
 import type { SpaceStep } from './spaces.ts'
 import { foldPlaces, writtenPlaces } from 'kehikot-agent-kit/record/places'
-import { HeldWrites, writeWhenChanged, type TextFiles } from 'kehikot-agent-kit/record/quiet'
+import { currentAt, frozen, listedAt } from 'kehikot-agent-kit/record/reads'
 import { folderOf } from 'kehikot-agent-kit/serve/folder'
 import { restartOf } from 'kehikot-agent-kit/record/restart'
+import { belonging, beside, isDetached, type BornAbout, type AssignOptions } from 'kehikot-agent-kit/record/belong'
 import { AGENT_DEFAULTS, agentSettingsOf, type AgentSettings } from 'kehikot-agent-kit/serve/settings'
 
+import { KeptFiles } from './keptFiles.ts'
 import { SETTINGS as FIELDS } from './settings.ts'
-import { isKehikkoKey, placeKey, readPlaceKey, sortedParts, spaceKeyOf, type Place } from './place.ts'
+import { isKehikkoKey, placeKey, readPlaceKey, spaceKeyOf, type Place } from './place.ts'
+import type { NamedPlace } from 'kehikot-agent-kit/run/place'
+export type { NamedPlace } from 'kehikot-agent-kit/run/place'
 
 /** A place token's spelling (protocol 2.4.0, `PLACE_TOKEN`). Written out here until the protocol pin moves. */
 export const PLACE_TOKEN = /^[A-Za-z0-9_-]{22,64}$/
@@ -105,13 +110,17 @@ export const PLACE_TOKEN = /^[A-Za-z0-9_-]{22,64}$/
  *
  * ## One writer at a time, with nothing awaited in the middle
  *
- * Every change is read-modify-write, and every one of them is synchronous
- * from the read to the rename. That is the whole of the locking: this server
- * is one process on one thread, so two writes cannot interleave unless one of
- * them yields between reading the file and writing it back — and a write that
- * did would put back a copy missing whatever the other had added. So nothing
- * here is `async`, and the test that fires many writes at once is the one to
- * keep green if that ever changes.
+ * The record is held in memory, and that is what is true (`keptFiles.ts`): read
+ * from the file once, and again only when something outside this module
+ * changes the file. Every change is read-modify-write of the record in memory,
+ * synchronous from the read to the change. That is the whole of the locking:
+ * this server is one process on one thread, so two changes cannot interleave
+ * unless one of them yields between reading and changing — and one that did
+ * would put back a copy missing whatever the other had added. So nothing that
+ * changes it is `async`, and the test that fires many writes at once is the
+ * one to keep green if that ever changes. The FILE is written after, off the
+ * way to any answer: once per burst of changes, a temporary file renamed over
+ * it, one write at a time.
  *
  * There is no default project. With no `projectPath` every read is empty and
  * every write refused: a guessed folder is one where work is written and
@@ -250,6 +259,12 @@ export interface SessionEntry {
    */
   prepare?: true
   /**
+   * Kehikot started it for a space (`agent.tasks`'s `start`): every start and resume of it is run in the permission mode
+   * the person chose for those ("Permission mode for runs that spaces start", `Program.permits`), unless it only reads.
+   * Written once, when the task starts; a conversation the person opened never has it.
+   */
+  task?: true
+  /**
    * The folder it was started in (protocol 2.117.0, `agent.tasks`'s `start { folder }`): the space's worktree, by its
    * real path. Every lookup and every resume of it is in this folder (the kit's `serve/folder`); absent, the project's.
    * Written once, when it is born.
@@ -272,6 +287,8 @@ export interface KeptDecision {
 export interface Settings extends AgentSettings {
   /** Give a session started here this module's own status line when the person has none (default on). */
   statusLine: boolean
+  /** The permission mode a conversation Kehikot starts for a space runs in (settings.ts, `SPACE_RUN_YOURS` for the person's own). */
+  spaceRunMode: string
 }
 
 export interface Places {
@@ -286,22 +303,6 @@ export interface Places {
   filed?: Record<string, PlaceEntry>
 }
 
-/** A place with the names a person knows it by. */
-export interface NamedPlace extends Place {
-  /** What the kehikko is called now. Stored for reading, never compared. */
-  kehikkoName?: string
-  /** The host's row number for it today. Stored beside a key as a note, never compared. */
-  kehikkoId?: number
-  /**
-   * What a person calls each of `parts`, in the same order. Never stored and
-   * never compared: it is carried so that a notice can name the place in
-   * words (see `Notice` in live.ts).
-   */
-  partNames?: string[]
-  /** The space the host said the place is (`context.space`, root first): what it is filed under, by its ids, and named by. */
-  space?: SpaceStep[]
-}
-
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string }
 
 const NO_PROJECT =
@@ -310,11 +311,27 @@ const NO_PROJECT =
 
 const empty = (): Places => ({ version: 1, places: {}, sessions: {} })
 
-/** Everything recorded for one project. Empty when nothing has been yet. */
+/**
+ * Everything recorded for one project. Empty when nothing has been yet.
+ *
+ * From memory (`kept` below): the file is read once, and again only when it changes outside this module. A
+ * listing asks it for every conversation the project has (`recordedFolder`, through the kit's `inFolders`), and
+ * every hook report and launch asks it too: reading and parsing the file on those paths held this process's one
+ * thread, for seconds on a work computer whose antivirus scans every file opened. What is answered is the same
+ * frozen value until the record changes: nothing may change it (`change` edits a copy of its own).
+ */
 export function readPlaces(projectPath: string | null | undefined): Result<Places> {
-  const file = fileFor(projectPath, false)
-  if (!file.ok) return file
-  return load(file.value)
+  const at = located(projectPath, FILE)
+  return at.ok ? kept.readSync(at.value) : at
+}
+
+/**
+ * The record of a project read from disk, asynchronously, if this process has not read it yet: what a caller that
+ * can wait asks first, so that the synchronous reads after it are answered from memory.
+ */
+export async function primePlaces(projectPath: string | null | undefined): Promise<void> {
+  const at = await locatedLater(projectPath, FILE)
+  if (at.ok) await kept.read(at.value)
 }
 
 /** The sessions recorded for one place, in the order they were added. */
@@ -343,27 +360,11 @@ export function attach(
   now = Date.now(),
 ): Result<Places> {
   return change(projectPath, (places) => {
-    const key = placeKey(place)
-    const was = Object.hasOwn(places.places, key) ? places.places[key] : undefined
-    places.places[key] = {
-      epic: place.epic,
-      parts: sortedParts(place.parts),
-      kehikko: beside(place.kehikko, place.kehikkoName ?? was?.kehikko?.name ?? '', place.kehikkoId ?? was?.kehikko?.id),
-      sessions: was?.sessions.includes(id) ? was.sessions : [...(was?.sessions ?? []), id],
-      /* What was opened here last is what opens here next. */
-      current: id,
-      /* Viewing a conversation here does not make it the place's own: that is a person's say (`assign`). */
-      ...(was?.own ? { own: was.own } : {}),
-    }
+    /* What was opened here last is what opens here next. Viewing a conversation here does not make it the
+       place's own: that is a person's say (`assign`). */
+    kit.listAt(places, place, id)
     describe(places, id, about, now)
   })
-}
-
-/** The kehikko as it is written beside a key: tagged the way the place is, with the id as a note when keyed. */
-function beside(kehikko: Place['kehikko'], name: string, seen?: number): PlaceEntry['kehikko'] {
-  if (kehikko === null) return null
-  if ('id' in kehikko) return { id: kehikko.id, name }
-  return typeof seen === 'number' && Number.isSafeInteger(seen) ? { key: kehikko.key, id: seen, name } : { key: kehikko.key, name }
 }
 
 /**
@@ -418,6 +419,8 @@ export function follow(projectPath: string | null | undefined, from: string, to:
     if (was?.step && !now.step) now.step = was.step
     /* A copy of a conversation that only read still only reads. */
     if (was?.prepare) now.prepare = true
+    /* And one started for a space is still that space's run. */
+    if (was?.task) now.task = true
     /* It goes on in the folder it ran in. */
     if (was?.folder && !now.folder) now.folder = was.folder
     /* Its question too: asked by the conversation, not by the step behind it. */
@@ -490,11 +493,21 @@ export function homeOf(places: Places, id: string): string | null {
   if (said && Object.hasOwn(places.places, said)) return said
   /* A person took it off its place: it belongs nowhere, whatever an older listing still says. */
   if (entry?.detached) return null
-  const listing = Object.entries(places.places).filter(([, entry]) => entry.sessions.includes(id))
-  if (listing.length === 1) return listing[0]![0]
-  const current = listing.filter(([, entry]) => entry.current === id)
-  return current.length === 1 ? current[0]![0] : null
+  /* A task started with no place is listed, never filed: its listing is not read as its home (Jalez/kehikko#827). */
+  if (isPlaceless(places, id)) return null
+  const listing = listedAt(places, id)
+  if (listing.length === 1) return listing[0]!
+  const current = listing.filter((key) => places.places[key]!.current === id)
+  return current.length === 1 ? current[0]! : null
 }
+
+/*
+ * Which places list each conversation (`listedAt`), and which have it as their `current` (`currentAt`), in the
+ * record's order: the agent kit's (`record/reads`), indexed once per version of a shared frozen record and scanned
+ * for a copy of a caller's own (`change`). A listing and a delivery look ask them for every conversation of the
+ * project; scanning every place for every conversation grew with the square of the project.
+ */
+export { currentAt, listedAt }
 
 /**
  * The place a key names, with its kehikko: off an older key, else the one written beside the space's entry —
@@ -509,10 +522,24 @@ export function placeAt(places: Places | null | undefined, key: string): (Omit<P
   return { ...place, kehikko: besideOf(entry?.kehikko) }
 }
 
-/** A place's own conversation: the one it says, or — in a file from before `own` — its last open. */
+/**
+ * A place's own conversation: the one it says, or — in a file from before `own` — its last open. Never a task that
+ * was started with no place and is only listed here (no `home` written, Jalez/kehikko#827).
+ */
 export function ownOf(places: Places, key: string): string | null {
   const entry = Object.hasOwn(places.places, key) ? places.places[key] : undefined
-  return entry?.own ?? entry?.current ?? null
+  if (entry?.own) return entry.own
+  return entry?.current && !isPlaceless(places, entry.current) ? entry.current : null
+}
+
+/**
+ * A task Kehikot started with no place (Jalez/kehikko#827): recorded as a task, with no home and not disconnected.
+ * It is listed where it was opened and belongs nowhere until a person says (`assign`). A task started at a place
+ * is born with its home, so only one started with none reads so.
+ */
+export function isPlaceless(places: Places, id: string): boolean {
+  const entry = Object.hasOwn(places.sessions, id) ? places.sessions[id] : undefined
+  return Boolean(entry?.task && !entry.home && !entry.detached)
 }
 
 /** The conversation a token was given to, and where it belongs. Null for a token the record does not hold. */
@@ -560,24 +587,10 @@ export function born(
   place: NamedPlace,
   id: string,
   token: string | null,
-  about: { label?: string; lastActive?: number; step?: { module: string; epic: string; id: string }; prepare?: boolean; folder?: string | null } = {},
+  about: BornAbout = {},
   now = Date.now(),
 ): Result<Places> {
-  return change(projectPath, (places) => {
-    describe(places, id, about, now)
-    const entry = places.sessions[id]!
-    if (token && PLACE_TOKEN.test(token)) entry.token = token
-    if (about.step) entry.step = { module: about.step.module, epic: about.step.epic, id: about.step.id }
-    if (about.prepare) entry.prepare = true
-    const folder = folderOf({ folder: about.folder }).folder
-    if (folder) entry.folder = folder
-    /* A disconnected one opened again at a place is not started there: it stays disconnected. */
-    if (isDetached(places, id)) return
-    listAt(places, place, id)
-    const key = placeKey(place)
-    if (!entry.home) entry.home = key
-    if (!places.places[key]!.own) places.places[key]!.own = id
-  })
+  return change(projectPath, (places) => kit.born(places, place, id, token, about, now))
 }
 
 /**
@@ -590,19 +603,10 @@ export function assign(
   projectPath: string | null | undefined,
   place: NamedPlace,
   id: string,
-  options: { own?: boolean; label?: string; lastActive?: number } = {},
+  options: AssignOptions = {},
   now = Date.now(),
 ): Result<Places> {
-  return change(projectPath, (places) => {
-    listAt(places, place, id)
-    const key = placeKey(place)
-    describe(places, id, { label: options.label, lastActive: options.lastActive }, now)
-    places.sessions[id]!.home = key
-    /* Assigning one that was said to be no Kehikot conversation is the person changing their mind. */
-    delete places.sessions[id]!.ignored
-    delete places.sessions[id]!.detached
-    if (options.own || !places.places[key]!.own) places.places[key]!.own = id
-  })
+  return change(projectPath, (places) => kit.assign(places, place, id, options, now))
 }
 
 /** A conversation this module did not start, reported by Claude Code: listed as not yet assigned until somebody says. */
@@ -629,20 +633,6 @@ export function tokenFor(projectPath: string | null | undefined, id: string, fre
     places.sessions[id]!.token = token
   })
   return written.ok ? token : null
-}
-
-/** The place's entry with `id` in its list, made when there is none: what `attach` does, without the `current`. */
-function listAt(places: Places, place: NamedPlace, id: string): void {
-  const key = placeKey(place)
-  const was = Object.hasOwn(places.places, key) ? places.places[key] : undefined
-  places.places[key] = {
-    epic: place.epic,
-    parts: sortedParts(place.parts),
-    kehikko: beside(place.kehikko, place.kehikkoName ?? was?.kehikko?.name ?? '', place.kehikkoId ?? was?.kehikko?.id),
-    sessions: was?.sessions.includes(id) ? was.sessions : [...(was?.sessions ?? []), id],
-    current: id,
-    ...(was?.own ? { own: was.own } : {}),
-  }
 }
 
 /**
@@ -673,10 +663,8 @@ export function disconnect(projectPath: string | null | undefined, id: string, n
   })
 }
 
-/** Whether a person disconnected this conversation and nobody has assigned it since. */
-export function isDetached(places: Places, id: string): boolean {
-  return Boolean(Object.hasOwn(places.sessions, id) && places.sessions[id]!.detached && !places.sessions[id]!.home)
-}
+/** Whether a person disconnected this conversation and nobody has assigned it since (the kit's). */
+export { isDetached }
 
 /**
  * Bring what is known about a recorded session up to date. Does nothing —
@@ -696,6 +684,9 @@ export function note(
   if (label === was.label && lastActive === was.lastActive) return read
   return change(projectPath, (places) => describe(places, id, about))
 }
+
+/** Where a conversation belongs (the kit's `born`, `assign`, `listAt`), over this record's places and `describe`. */
+const kit = belonging<Places>({ placeKey, describe: (places, id, about, now) => describe(places, id, about, now) })
 
 function describe(places: Places, id: string, about: { label?: string; lastActive?: number }, now = Date.now()): void {
   const was = Object.hasOwn(places.sessions, id) ? places.sessions[id] : undefined
@@ -719,6 +710,7 @@ function describe(places: Places, id: string, about: { label?: string; lastActiv
     ...(was?.decision ? { decision: was.decision } : {}),
     ...(was?.step ? { step: was.step } : {}),
     ...(was?.prepare ? { prepare: true as const } : {}),
+    ...(was?.task ? { task: true as const } : {}),
     ...(was?.folder ? { folder: was.folder } : {}),
   }
 }
@@ -753,17 +745,7 @@ export function markSessions(projectPath: string | null | undefined, edits: Read
 
 const SETTINGS = 'settings'
 
-/** How this module's files in the project are read and written: to a temporary file and renamed, so a crash never leaves half a file. */
-const FILES: TextFiles = {
-  read: (file) => (existsSync(file) ? readFileSync(file, 'utf8') : null),
-  write: (file, text) => {
-    const temporary = `${file}.${process.pid}.tmp`
-    writeFileSync(temporary, text)
-    renameSync(temporary, file)
-  },
-}
-
-const DEFAULTS: Settings = { resumeCutOff: AGENT_DEFAULTS.resumeCutOff, model: AGENT_DEFAULTS.model, statusLine: true, folders: [], wakeOnMessages: AGENT_DEFAULTS.wakeOnMessages, actOnMessages: AGENT_DEFAULTS.actOnMessages, remindTurnEnd: AGENT_DEFAULTS.remindTurnEnd }
+const DEFAULTS: Settings = { resumeCutOff: AGENT_DEFAULTS.resumeCutOff, model: AGENT_DEFAULTS.model, statusLine: true, folders: [], wakeOnMessages: AGENT_DEFAULTS.wakeOnMessages, actOnMessages: AGENT_DEFAULTS.actOnMessages, remindTurnEnd: AGENT_DEFAULTS.remindTurnEnd, spaceRunMode: 'auto' }
 
 /** Settings as written: each declared key the default where it is not what it could be; the folders each one that could be one (`foldersOf`). */
 function settingsOf(raw: unknown): Settings {
@@ -772,74 +754,124 @@ function settingsOf(raw: unknown): Settings {
 
 /** A project's settings for this module, the defaults where the file says nothing. */
 export function readSettings(projectPath: string | null | undefined): Settings {
-  const file = fileFor(projectPath, false, SETTINGS)
-  if (!file.ok || !existsSync(file.value)) return { ...DEFAULTS, folders: [] }
-  try {
-    return settingsOf(JSON.parse(readFileSync(file.value, 'utf8')))
-  } catch {
-    return { ...DEFAULTS, folders: [] }
-  }
+  const said = settingsSaid(projectPath)
+  return said === null ? { ...DEFAULTS, folders: [] } : settingsOf(said)
 }
 
 /** Why each folder on the project's list that is refused is refused (folders.ts): what a session started now is told it was not given. */
 export function readRefusedFolders(projectPath: string | null | undefined): string[] {
-  const file = fileFor(projectPath, false, SETTINGS)
-  if (!file.ok || !existsSync(file.value)) return []
-  try {
-    const said = JSON.parse(readFileSync(file.value, 'utf8')) as { folders?: unknown } | null
-    return refusedFolders(said?.folders)
-  } catch {
-    return []
-  }
+  const said = settingsSaid(projectPath) as { folders?: unknown } | null
+  return said === null ? [] : refusedFolders(said?.folders)
 }
 
-/** Write a project's settings, whole: a key not given is kept as the file says it. A person's press in the page is the only caller. */
+/** What the settings file says, as it says it, from memory (`settingsKept`); null for no file, or one that does not read. */
+function settingsSaid(projectPath: string | null | undefined): unknown {
+  const at = located(projectPath, SETTINGS)
+  if (!at.ok) return null
+  const read = settingsKept.readSync(at.value)
+  return read.ok ? read.value : null
+}
+
+/**
+ * Write a project's settings, whole: a key not given is kept as the file says it. A person's press in the page is
+ * the only caller; true at once, and on disk once `settingsWritten` settles, which the press's answer waits for.
+ */
 export function writeSettings(projectPath: string | null | undefined, settings: Partial<Settings>): Result<Settings> {
-  const file = fileFor(projectPath, true, SETTINGS)
-  if (!file.ok) return file
+  const at = located(projectPath, SETTINGS)
+  if (!at.ok) return at
   const whole = settingsOf({ ...readSettings(projectPath), ...settings })
-  /* A press that changes nothing writes nothing. */
-  writeWhenChanged(FILES, file.value, `${JSON.stringify(whole, null, 2)}\n`)
+  /* A press that changes nothing writes nothing (`KeptFiles` compares the bytes). */
+  settingsKept.set(at.value, whole)
   return { ok: true, value: whole }
 }
 
-/** How the record is read and written: as every file here (`FILES`), with the `.gitignore` put beside it first. */
-const RECORD_FILES: TextFiles = {
-  read: (file) => FILES.read(file),
-  write: (file, text) => {
+/** The project's settings on disk as they are held, written now if a write was waiting; the error when they could not be. */
+export async function settingsWritten(projectPath: string | null | undefined): Promise<Result<null>> {
+  const at = await locatedLater(projectPath, SETTINGS)
+  if (!at.ok) return at
+  try {
+    await settingsKept.written(at.value)
+  } catch (error) {
+    return { ok: false, error: said(error) }
+  }
+  return { ok: true, value: null }
+}
+
+const said = (error: unknown) => (error instanceof Error ? error.message : String(error))
+const failed = (file: string, error: unknown) => console.error(`%s: %s could not be written: %s`, ID, file, said(error))
+
+/**
+ * The record, held in memory as what is true and written behind every answer (`keptFiles.ts`): read once, again
+ * only when the file changes outside this module, written once per burst of changes, a temporary file renamed over
+ * it, never two writes at once, and no write of what the file already holds. A work machine's antivirus scans every
+ * file opened or changed. What is still to be written is written when the process exits.
+ */
+const kept = new KeptFiles<Places>({
+  parse: (text) => frozen(tidy(JSON.parse(text))),
+  empty: () => frozen(empty()),
+  text: (value) => `${JSON.stringify(writtenPlaces(value), null, 2)}\n`,
+  unreadable: (file) => `${file} is not readable JSON. Nothing was changed; fix or remove the file.`,
+  prepare: async (file) => {
+    await madeLater(file)
+    await unsharedLater(file)
+  },
+  prepareSync: (file) => {
+    made(file)
     unshared(file)
-    FILES.write(file, text)
+  },
+  failed,
+})
+
+/** The settings, the same way: a person's press changes them, and every launch reads them. */
+const settingsKept = new KeptFiles<unknown>({
+  parse: (text) => frozen(JSON.parse(text) as unknown),
+  empty: () => null,
+  text: (value) => `${JSON.stringify(value, null, 2)}\n`,
+  unreadable: (file) => `${file} is not readable JSON.`,
+  prepare: madeLater,
+  prepareSync: made,
+  failed,
+})
+
+process.on('exit', () => {
+  kept.flushSync()
+  settingsKept.flushSync()
+})
+
+/** Everything changed written now, and every write under way finished: for a test that reads the file itself. */
+export async function flushRecord(): Promise<void> {
+  await Promise.all([kept.flush(), settingsKept.flush()])
+}
+
+/** Read a project's record and settings again from disk: what a change outside this module does, and what a test that edited them by hand asks. */
+export async function rereadRecord(projectPath: string | null | undefined): Promise<void> {
+  const record = located(projectPath, FILE)
+  const settings = located(projectPath, SETTINGS)
+  await Promise.all([record.ok ? kept.reread(record.value) : null, settings.ok ? settingsKept.reread(settings.value) : null])
+}
+
+/** How many record files have been written by this process: what a test holds a burst of changes to. */
+export const recordWrites = {
+  get count(): number {
+    return kept.writes
   },
 }
 
 /**
- * What the record is changed to, written once the event being handled is over, and only when its bytes
- * differ from what the file holds (`kehikot-agent-kit/record/quiet`): a turn that marks a conversation
- * working and says since when it is working is one write, and a change to what the file already says is
- * none. A work machine's antivirus scans every file that changes. Everything read here sees what was
- * changed, held or not; what is held is written before the process exits.
- */
-const held = new HeldWrites(RECORD_FILES, (file, error) => console.error(`%s: %s could not be written: %s`, ID, file, error instanceof Error ? error.message : String(error)))
-process.on('exit', () => held.flush())
-
-/** What is held written now, rather than once the event is over: for a test that reads the file itself. */
-export function flushRecord(): void {
-  held.flush()
-}
-
-/**
- * Read, change, write — with no `await` anywhere between, on purpose (see the
- * essay above). What is written is held until the event is over (`held`).
+ * Read, change — with no `await` anywhere between, on purpose (see the essay above). The change is the record in
+ * memory at once; the file is written after (`kept`).
  */
 function change(projectPath: string | null | undefined, edit: (places: Places) => void | boolean): Result<Places> {
-  const file = fileFor(projectPath, true)
-  if (!file.ok) return file
-  const read = load(file.value)
+  const at = located(projectPath, FILE)
+  if (!at.ok) return at
+  const read = kept.readSync(at.value)
   if (!read.ok) return read
+  const mine = structuredClone(read.value) as Places
   /* An edit that answers false found nothing to do, and nothing is written. */
-  if (edit(read.value) === false) return read
-  held.write(file.value, `${JSON.stringify(writtenPlaces(read.value), null, 2)}\n`)
-  return read
+  if (edit(mine) === false) return { ok: true, value: mine }
+  const value = frozen(mine)
+  kept.set(at.value, value)
+  return { ok: true, value }
 }
 
 /**
@@ -858,27 +890,29 @@ ${FILE}.json
 ${FILE}.json.*.tmp
 `
 
-/** Put the `.gitignore` beside the record if the folder has none. A courtesy: failing to is not a reason to lose a write. */
+/**
+ * Put the `.gitignore` beside the record if the folder has none. A courtesy: failing to is not a reason to lose a
+ * write. `wx`: only ever a new file. One that is there — a link included — is somebody's, and is left. There
+ * already, or the folder cannot be written to — in which case the write after says so.
+ */
+async function unsharedLater(file: string): Promise<void> {
+  await writeFile(join(dirname(file), '.gitignore'), IGNORE, { flag: 'wx' }).catch(() => {})
+}
+
+/** `unsharedLater`, when the process exits. */
 function unshared(file: string): void {
-  const ignore = join(dirname(file), '.gitignore')
   try {
-    /* `wx`: only ever a new file. One that is there — a link included — is somebody's, and is left. */
-    writeFileSync(ignore, IGNORE, { flag: 'wx' })
+    writeFileSync(join(dirname(file), '.gitignore'), IGNORE, { flag: 'wx' })
   } catch {
-    /* There already, or the folder cannot be written to — in which case the write below says so. */
+    /* As above. */
   }
 }
 
-function load(file: string): Result<Places> {
-  let parsed: unknown
-  try {
-    const text = held.read(file)
-    if (text === null) return { ok: true, value: empty() }
-    parsed = JSON.parse(text)
-  } catch {
-    return { ok: false, error: `${file} is not readable JSON. Nothing was changed; fix or remove the file.` }
-  }
-  return { ok: true, value: tidy(parsed) }
+/** How many times a record's text has been parsed in this process: what a test holds to the number of versions read. */
+export const recordParses = {
+  get count(): number {
+    return kept.parses
+  },
 }
 
 /**
@@ -933,6 +967,7 @@ function tidy(raw: unknown): Places {
         decision?: { at?: unknown; text?: unknown; choices?: unknown }
         step?: unknown
         prepare?: unknown
+        task?: unknown
         folder?: unknown
       }
       const via = entry.seen?.via
@@ -961,6 +996,7 @@ function tidy(raw: unknown): Places {
         ...(decision ? { decision } : {}),
         ...(stepOf(entry.step) ? { step: stepOf(entry.step)! } : {}),
         ...(entry.prepare === true ? { prepare: true as const } : {}),
+        ...(entry.task === true ? { task: true as const } : {}),
         ...folderOf(entry),
       }
     }
@@ -1002,61 +1038,142 @@ function cutOffOf(raw: { through?: unknown; open?: unknown } | undefined): { thr
   return { through: raw.through, open: open.slice(-8) }
 }
 
-/** The record's path, checked to resolve inside the project. `make` creates the folder first. */
-function fileFor(projectPath: string | null | undefined, make: boolean, name: string = FILE): Result<string> {
+/**
+ * Where each project's files are, by the path a caller named the project with and the file's name: found and
+ * checked once (`fileFor`), then known. The project each file is in, for the checks a write makes again (`made`).
+ */
+const where = new Map<string, string>()
+const rootOf = new Map<string, string>()
+
+/** A project's file `name`, checked to resolve inside the project: once, synchronously, for a caller that cannot wait. */
+function located(projectPath: string | null | undefined, name: string): Result<string> {
+  const asked = `${name}\n${typeof projectPath === 'string' ? projectPath : ''}`
+  const known = where.get(asked)
+  if (known) return { ok: true, value: known }
   const root = projectRoot(projectPath)
   if (!root.ok) return root
+  return remembered(asked, root.value, fileFor(root.value, name, (path) => realOr(() => realpathSync(path))))
+}
 
-  const dir = moduleDir(root.value, ID)!
-  const levels = [kehikotDir(root.value)!, dir]
-  /* Checked before making anything, so a folder that escapes is never written
-     into, and again after, for what mkdir just made. */
-  const escaped = escapesAny(root.value, levels)
-  if (escaped) return { ok: false, error: escaped }
-  if (make) {
-    mkdirSync(dir, { recursive: true })
-    const after = escapesAny(root.value, levels)
-    if (after) return { ok: false, error: after }
+/** `located`, for a caller that can wait: nothing synchronous touches the disk. */
+async function locatedLater(projectPath: string | null | undefined, name: string): Promise<Result<string>> {
+  const asked = `${name}\n${typeof projectPath === 'string' ? projectPath : ''}`
+  const known = where.get(asked)
+  if (known) return { ok: true, value: known }
+  const root = await projectRootLater(projectPath)
+  if (!root.ok) return root
+  const levels = levelsOf(root.value, name)
+  const reals = new Map<string, string | null | undefined>()
+  for (const path of levels) reals.set(path, await realpath(path).catch(realFailure))
+  return remembered(asked, root.value, fileFor(root.value, name, (path) => reals.get(path)))
+}
+
+function remembered(asked: string, root: string, file: Result<string>): Result<string> {
+  if (file.ok) {
+    where.set(asked, file.value)
+    rootOf.set(file.value, root)
   }
-  const file = moduleFile(root.value, ID, name)!
-  if (existsSync(file)) {
-    const out = escapes(root.value, file)
-    if (out) return { ok: false, error: out }
+  return file
+}
+
+/** The folders a file of the project is under, outermost first, and the file. */
+function levelsOf(root: string, name: string): string[] {
+  return [kehikotDir(root)!, moduleDir(root, ID)!, moduleFile(root, ID, name)!]
+}
+
+/** A path resolved: its real path; null when it is not there; undefined when it is there and does not resolve. */
+type Real = string | null | undefined
+const realFailure = (error: { code?: string }): Real => (error?.code === 'ENOENT' ? null : undefined)
+function realOr(resolve: () => string): Real {
+  try {
+    return resolve()
+  } catch (error) {
+    return realFailure(error as { code?: string })
   }
-  return { ok: true, value: file }
+}
+
+/**
+ * A project's file, checked to resolve inside the project: the `.kehikot` folder, this module's folder in it and
+ * the file, each where it is there. `real` resolves one path (`Real`). A link out of the project is refused
+ * rather than followed.
+ */
+function fileFor(root: string, name: string, real: (path: string) => Real): Result<string> {
+  const levels = levelsOf(root, name)
+  for (const path of levels) {
+    const resolved = real(path)
+    if (resolved === null) continue
+    if (resolved === undefined) return { ok: false, error: `${path} could not be resolved, so nothing is read or written through it.` }
+    if (!within(root, resolved)) return { ok: false, error: `${path} resolves to ${resolved}, outside the project. Refused rather than followed.` }
+  }
+  return { ok: true, value: levels[2]! }
+}
+
+/**
+ * Make the folder a write of `file` needs, checked again: the project still there (a write never makes the
+ * project's own folder), and nothing on the way a link out of it — before making anything, and after.
+ */
+async function madeLater(file: string): Promise<void> {
+  const root = rootOf.get(file)
+  if (!root) throw new Error('no project is known for this file')
+  const name = basename(file, '.json')
+  const check = async () => {
+    const reals = new Map<string, Real>()
+    for (const path of levelsOf(root, name)) reals.set(path, await realpath(path).catch(realFailure))
+    refuseOn(fileFor(root, name, (path) => reals.get(path)))
+  }
+  if ((await realpath(root).catch(() => null)) !== root) throw new Error(`the project is no longer at ${root}`)
+  await check()
+  await mkdir(dirname(file), { recursive: true })
+  await check()
+}
+
+/** `madeLater`, when the process exits. */
+function made(file: string): void {
+  const root = rootOf.get(file)
+  if (!root) throw new Error('no project is known for this file')
+  const check = () => refuseOn(fileFor(root, basename(file, '.json'), (path) => realOr(() => realpathSync(path))))
+  if (realOr(() => realpathSync(root)) !== root) throw new Error(`the project is no longer at ${root}`)
+  check()
+  mkdirSync(dirname(file), { recursive: true })
+  check()
+}
+
+function refuseOn(checked: Result<string>): void {
+  if (!checked.ok) throw new Error(checked.error)
 }
 
 /** The project's folder, resolved, or the sentence saying why it is not one. */
 export function projectRoot(projectPath: string | null | undefined): Result<string> {
+  const raw = rawProject(projectPath)
+  if (!raw.ok) return raw
+  try {
+    const real = realpathSync(raw.value)
+    if (!statSync(real).isDirectory()) return { ok: false, error: `"${raw.value}" is not a folder.` }
+    return { ok: true, value: real }
+  } catch {
+    return { ok: false, error: `there is no folder at "${raw.value}" on this machine.` }
+  }
+}
+
+/** `projectRoot`, for a caller that can wait: nothing synchronous touches the disk. */
+export async function projectRootLater(projectPath: string | null | undefined): Promise<Result<string>> {
+  const raw = rawProject(projectPath)
+  if (!raw.ok) return raw
+  try {
+    const real = await realpath(raw.value)
+    if (!(await stat(real)).isDirectory()) return { ok: false, error: `"${raw.value}" is not a folder.` }
+    return { ok: true, value: real }
+  } catch {
+    return { ok: false, error: `there is no folder at "${raw.value}" on this machine.` }
+  }
+}
+
+/** A project's path as given, checked for what can be checked without the disk. */
+function rawProject(projectPath: string | null | undefined): Result<string> {
   const raw = typeof projectPath === 'string' ? projectPath.trim() : ''
   if (!raw) return { ok: false, error: NO_PROJECT }
   if (!isAbsolute(raw)) return { ok: false, error: `"${raw}" is not an absolute path.` }
-  try {
-    const real = realpathSync(raw)
-    if (!statSync(real).isDirectory()) return { ok: false, error: `"${raw}" is not a folder.` }
-    return { ok: true, value: real }
-  } catch {
-    return { ok: false, error: `there is no folder at "${raw}" on this machine.` }
-  }
-}
-
-function escapesAny(root: string, paths: string[]): string | null {
-  for (const path of paths) {
-    if (!existsSync(path)) continue
-    const escaped = escapes(root, path)
-    if (escaped) return escaped
-  }
-  return null
-}
-
-function escapes(root: string, child: string): string | null {
-  let real: string
-  try {
-    real = realpathSync(child)
-  } catch {
-    return `${child} could not be resolved, so nothing is read or written through it.`
-  }
-  return within(root, real) ? null : `${child} resolves to ${real}, outside the project. Refused rather than followed.`
+  return { ok: true, value: raw }
 }
 
 /** Protocol 2.126.0: whether the record says this conversation only reads. False for one it does not hold, or cannot read. */
@@ -1064,6 +1181,13 @@ export function readsOnly(projectPath: string, id: string | null | undefined): b
   if (!id) return false
   const read = readPlaces(projectPath)
   return read.ok && Object.hasOwn(read.value.sessions, id) && read.value.sessions[id]!.prepare === true
+}
+
+/** Whether the record says Kehikot started this conversation for a space (`task`). False for one it does not hold, or cannot read. */
+export function startedForSpace(projectPath: string, id: string | null | undefined): boolean {
+  if (!id) return false
+  const read = readPlaces(projectPath)
+  return read.ok && Object.hasOwn(read.value.sessions, id) && read.value.sessions[id]!.task === true
 }
 
 /**

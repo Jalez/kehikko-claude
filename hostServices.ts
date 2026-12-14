@@ -20,13 +20,14 @@ import {
 import { acceptTask, vouchHost, type Before } from 'kehikot-module-protocol/serve'
 
 import { freshToken } from './doorConfig.ts'
-import { NOWHERE, theRuns } from './live.ts'
+import { theRuns } from './live.ts'
 import { ID } from './manifest.ts'
-import { isKehikkoKey, placeKey, readPlaceKey, samePlace, sortedParts, spaceOf } from './place.ts'
+import { conversationPlace, placeOfConversation } from 'kehikot-agent-kit/page/place'
+import { placeKey, samePlace } from './place.ts'
 import { PROGRAM, headOf, type Program, type Recorded } from './program.ts'
 import { checkFolder, inRecordedFolders } from './runFolder.ts'
 import { startFolder } from 'kehikot-agent-kit/serve/folder'
-import { assign, disconnect, homeOf, projectRoot, readPlaces, recordedIds, tokenFor, type NamedPlace, type PlaceEntry, type Places } from './record.ts'
+import { assign, disconnect, homeOf, placeAt, projectRoot, readPlaces, recordedIds, tokenFor, type NamedPlace, type Places } from './record.ts'
 
 /**
  * The two services this module provides to the HOST (protocol 2.88.0), when a person adopts a pull
@@ -156,30 +157,16 @@ function names(line: string, spellings: readonly string[]): string | null {
 
 /* ------------------------------------------------------------------ where a conversation is filed */
 
-/**
- * A place of the record as the protocol says one, its space by ids beside the epic and parts a host that
- * reads them is told; null for the root space (the project itself). The kehikko is said, never compared.
+/*
+ * Both ways are the kit's (`conversationPlace`, `placeOfConversation`): the WHOLE space path at every depth, Root
+ * a place like any other (the project itself); null is filed under no place. The kehikko is said, never compared.
  */
-export function conversationPlaceOf(entry: PlaceEntry | null | undefined, key?: string): ConversationPlace | null {
-  if (!entry) return null
-  const kehikko = entry.kehikko?.key && isKehikkoKey(entry.kehikko.key) ? entry.kehikko.key : null
-  const read = key ? readPlaceKey(key) : null
-  const space = spaceOf(read ?? entry)
-  if (space.length === 0) return null
-  return { epic: entry.epic, parts: sortedParts(entry.parts), kehikko, space }
-}
 
-/** Where the record files a conversation now, as the protocol says it. */
+/** Where the record files a conversation now, as the protocol says it; null for no place. The kehikko said is the one written beside the space's key (`placeAt`). */
 export function filedUnder(places: Places, id: string): ConversationPlace | null {
   const home = homeOf(places, id)
-  return home && Object.hasOwn(places.places, home) ? conversationPlaceOf(places.places[home], home) : null
-}
-
-/** A protocol place as this module's: the root space for null. */
-export function namedPlace(place: ConversationPlace | null): NamedPlace {
-  if (!place) return { ...NOWHERE }
-  const space = spaceOf(place)
-  return { epic: place.epic, parts: sortedParts(place.parts), kehikko: place.kehikko ? { key: place.kehikko } : null, ...(space.length ? { space: space.map((id) => ({ id })) } : {}) }
+  const place = home && Object.hasOwn(places.places, home) ? placeAt(places, home) : null
+  return place ? conversationPlace(place) : null
 }
 
 /* ------------------------------------------------------------------ the three */
@@ -188,10 +175,12 @@ export interface HostNeeds {
   program: Program
   /** Whether this module holds the conversation's terminal now (a run of its own, not ended). */
   holds(session: string): boolean
+  /** Whether a run here holds this conversation; then it takes `place` at once (`Runs.holding`). */
+  holding(session: string, place: NamedPlace | null): boolean
   /** The record changed under this project: what `here.ts` tells (`Runs.told`). */
   told(projectPath: string, assigned?: { key: string; session: string }): void
   /** Start a new conversation with a first prompt (`Runs.startTask`); `handle`, what `start` answered, is followed to it. */
-  start(projectPath: string, place: NamedPlace, brief: string, title: string, handle?: string, step?: TaskStep, prepare?: boolean, folder?: string | null): Promise<{ ok: true; session: string } | { ok: false; why: string }>
+  start(projectPath: string, place: NamedPlace, brief: string, title: string, handle?: string, step?: TaskStep, prepare?: boolean, folder?: string | null, placeless?: boolean): Promise<{ ok: true; session: string } | { ok: false; why: string }>
   /** Stop a task started here (`Runs.stopTask`): by the handle `start` answered, or the conversation's id. */
   stop(session: string): AgentTaskStopResult
   /** Where `tasks.report` goes, for a test (the host this module was started by, otherwise). */
@@ -207,7 +196,7 @@ const clip = (text: string, most: number) => (text.length > most ? `${text.slice
 
 /** What Claude Code says is running, by session; empty when it cannot be asked. */
 async function runningIds(program: Program): Promise<Set<string>> {
-  const file = program.find().file
+  const file = (await program.find()).file
   if (!file || !(await program.supports(file)).lists) return new Set()
   const running = await program.active(file)
   return new Set(running.known ? running.active.map((one) => one.session) : [])
@@ -268,7 +257,7 @@ export async function findConversations(asked: ConversationsFindParams, needs: P
  * (`disconnect`) for null. A running conversation is not restarted: the record is what its doors
  * read its place from, so one whose terminal this module holds has it at once (`resumed`).
  */
-export async function bringConversation(asked: ConversationsBringParams, needs: Pick<HostNeeds, 'program' | 'holds' | 'told'>): Promise<ConversationsBringResult> {
+export async function bringConversation(asked: ConversationsBringParams, needs: Pick<HostNeeds, 'program' | 'holds' | 'holding' | 'told'>): Promise<ConversationsBringResult> {
   const root = projectRoot(asked.project)
   if (!root.ok) return { outcome: 'declined', place: null, resumed: false, why: clip(root.error, LIMITS.REASON) }
   const project = root.value
@@ -296,13 +285,16 @@ export async function bringConversation(asked: ConversationsBringParams, needs: 
     needs.told(project)
     return { outcome: 'brought', place: null, resumed, why: '' }
   }
-  const place = namedPlace(asked.to)
-  const written = assign(project, place, id)
+  const place = placeOfConversation(asked.to)
+  /* The place it leaves lets it go (#817): its Inbox line and its container follow it. */
+  const written = assign(project, place, id, { leaving: homeOf(fresh.value, id) })
   if (!written.ok) return { outcome: 'declined', place: now, resumed: false, why: clip(written.error, LIMITS.REASON) }
   /* Its token, so the doors of a session this module gives them know its place now (as `here.ts`). */
   tokenFor(project, id, freshToken)
+  /* A running conversation follows at once: its hooks and guards take the new place from its next prompt. */
+  needs.holding(id, place)
   needs.told(project, { key: placeKey(place), session: id })
-  return { outcome: 'brought', place: conversationPlaceOf(written.value.places[placeKey(place)], placeKey(place)), resumed, why: '' }
+  return { outcome: 'brought', place: filedUnder(written.value, id), resumed, why: '' }
 }
 
 /**
@@ -313,16 +305,16 @@ export async function bringConversation(asked: ConversationsBringParams, needs: 
 export async function startTask(asked: AgentTaskStartParams, needs: Pick<HostNeeds, 'start' | 'program' | 'report'>): Promise<AgentTaskStartResult> {
   const root = projectRoot(asked.project)
   if (!root.ok) return { outcome: 'declined', session: null, why: clip(root.error, LIMITS.REASON), pending: false }
-  if (!needs.program.find().file) return { outcome: 'declined', session: null, why: `${needs.program.name} is not installed on this computer.`, pending: false }
+  if (!(await needs.program.find()).file) return { outcome: 'declined', session: null, why: `${needs.program.name} is not installed on this computer.`, pending: false }
   /* Protocol 2.117.0: in the folder it was sent (the space's worktree), or declined in the check's words; never run elsewhere instead. */
   const where = startFolder(root.value, asked.folder, checkFolder(root.value))
   if (!where.ok) return { outcome: 'declined', session: null, why: clip(where.why, LIMITS.REASON), pending: false }
   const handle = needs.program.newId()
-  const place = namedPlace(asked.place)
+  const place = placeOfConversation(asked.place)
   return acceptTask(
     handle,
     async () => {
-      const started = await needs.start(root.value, place, asked.brief, asked.title, handle, asked.step, asked.prepare === true, where.folder)
+      const started = await needs.start(root.value, place, asked.brief, asked.title, handle, asked.step, asked.prepare === true, where.folder, asked.place === null)
       return started.ok ? { ok: true, conversation: started.session } : { ok: false, why: clip(started.why, LIMITS.REASON) }
     },
     { module: ID, ...needs.report, log: needs.report?.log ?? ((line) => console.log(`claude: ${line}`)) },
@@ -399,8 +391,9 @@ export const HOST_DOOR: Before = hostDoor(() => {
       const run = runs.find(session)
       return Boolean(run && !run.ended)
     },
+    holding: (session, place) => runs.holding(session, place),
     told: (projectPath, assigned) => runs.told(projectPath, assigned),
-    start: (projectPath, place, brief, title, handle, step, prepare, folder) => runs.startTask(projectPath, place, brief, title, handle, step, prepare, folder),
+    start: (projectPath, place, brief, title, handle, step, prepare, folder, placeless) => runs.startTask(projectPath, place, brief, title, handle, step, prepare, folder, placeless),
     stop: (session) => runs.stopTask(session),
     vouch: (headers) => vouchHost(headers),
   }

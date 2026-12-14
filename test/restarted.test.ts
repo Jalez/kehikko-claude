@@ -5,6 +5,7 @@ import { join } from 'node:path'
 
 import type { PlacedGuard } from 'kehikot-module-protocol'
 
+import { flushKept } from '../keptTexts.ts'
 import { readKeptGuards, restartedSince, stableAddress, writeKeptGuards } from '../restarted.ts'
 
 const scratch = mkdtempSync(join(tmpdir(), 'restarted-'))
@@ -13,11 +14,12 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }))
 const queue = (rewrite: string): PlacedGuard => ({ module: 'kehikot.queue', name: 'Queue', guard: { id: 'heavy', tool: 'shell', match: { commands: ['tsc'] }, action: 'rewrite', rewrite, why: 'Queued.' } })
 
 describe('a session that outlived a restart', () => {
-  test('is told once per restart, never at its first marking', () => {
+  test('is told once per restart, never at its first marking', async () => {
     const file = join(scratch, 'one', 'boot')
     expect(restartedSince(file, 'a')).toBe(false)
     expect(restartedSince(file, 'a')).toBe(false)
     expect(restartedSince(file, 'b')).toBe(true)
+    await flushKept()
     expect(readFileSync(file, 'utf8')).toBe('b')
     expect(restartedSince(file, 'b')).toBe(false)
   })

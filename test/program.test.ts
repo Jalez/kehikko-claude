@@ -41,18 +41,18 @@ describe('finding the binary', () => {
     expect(configDir()).toBe(CONFIG)
   })
 
-  test('on PATH first', () => {
+  test('on PATH first', async () => {
     const bin = scratch('bin')
     copyFileSync(STAND_IN, join(bin, 'claude'))
     chmodSync(join(bin, 'claude'), 0o755)
-    const found = PROGRAM.find({ HOME, PATH: `/nowhere:${bin}` })
+    const found = await PROGRAM.find({ HOME, PATH: `/nowhere:${bin}` })
     expect(found.file).toBe(join(bin, 'claude'))
     expect(found.looked).toEqual(['/nowhere', bin])
     expect(found.usual[0]).toBe(join(HOME, '.local', 'bin'))
   })
 
-  test('then the usual places a thin PATH leaves out — where the vendor’s installer puts it first', () => {
-    const none = PROGRAM.find({ HOME, PATH: '/usr/bin:/bin' })
+  test('then the usual places a thin PATH leaves out — where the vendor’s installer puts it first', async () => {
+    const none = await PROGRAM.find({ HOME, PATH: '/usr/bin:/bin' })
     expect(none.file).toBeNull()
     expect(none.looked.slice(0, 3)).toEqual(['/usr/bin', '/bin', join(HOME, '.local', 'bin')])
     expect(none.looked).toContain(join(MACHINE, '/opt/homebrew/bin'))
@@ -60,29 +60,29 @@ describe('finding the binary', () => {
     mkdirSync(join(HOME, '.local', 'bin'), { recursive: true })
     copyFileSync(STAND_IN, join(HOME, '.local', 'bin', 'claude'))
     chmodSync(join(HOME, '.local', 'bin', 'claude'), 0o755)
-    expect(PROGRAM.find({ HOME, PATH: '/usr/bin:/bin' }).file).toBe(join(HOME, '.local', 'bin', 'claude'))
+    expect((await PROGRAM.find({ HOME, PATH: '/usr/bin:/bin' })).file).toBe(join(HOME, '.local', 'bin', 'claude'))
     rmSync(join(HOME, '.local'), { recursive: true, force: true })
   })
 
-  test('a file that cannot be run, and a folder of that name, are not the binary', () => {
+  test('a file that cannot be run, and a folder of that name, are not the binary', async () => {
     const bin = scratch('bin')
     writeFileSync(join(bin, 'claude'), '#!/bin/sh\n', { mode: 0o644 })
-    expect(PROGRAM.find({ HOME, PATH: bin }).file).toBeNull()
+    expect((await PROGRAM.find({ HOME, PATH: bin })).file).toBeNull()
     const other = scratch('bin')
     mkdirSync(join(other, 'claude'))
-    expect(PROGRAM.find({ HOME, PATH: other }).file).toBeNull()
+    expect((await PROGRAM.find({ HOME, PATH: other })).file).toBeNull()
   })
 })
 
 describe('whether a copy can do what is asked of it', () => {
   test('one with both flags can', async () => {
-    expect(await PROGRAM.supports(STAND_IN)).toEqual({ ok: true, missing: null, tells: true, lists: true, names: false, configures: true, plugins: true, backgrounds: false, reads: true })
+    expect(await PROGRAM.supports(STAND_IN)).toEqual({ ok: true, missing: null, tells: true, lists: true, names: false, configures: true, plugins: true, backgrounds: false, reads: true, modes: ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan'] })
   })
 
   test('one whose help has no --session-id is too old, and the flag is named', async () => {
     const bin = scratch('old')
     writeFileSync(join(bin, 'claude'), `#!/bin/sh\nSTANDIN_OLD=1 exec "${STAND_IN}" "$@"\n`, { mode: 0o755 })
-    expect(await PROGRAM.supports(join(bin, 'claude'))).toEqual({ ok: false, missing: '--session-id', tells: false, lists: false, names: false, configures: false, plugins: false, backgrounds: false, reads: false })
+    expect(await PROGRAM.supports(join(bin, 'claude'))).toEqual({ ok: false, missing: '--session-id', tells: false, lists: false, names: false, configures: false, plugins: false, backgrounds: false, reads: false, modes: [] })
   })
 
   test('one whose help cannot be read is not called too old: nothing was learned', async () => {
@@ -282,14 +282,14 @@ describe('a project whose folder was renamed', () => {
 })
 
 describe('installing', () => {
-  test('is the vendor’s own command, with where it was read and when', () => {
+  test('is the vendor’s own command, with where it was read and when', async () => {
     const install = PROGRAM.install({})
     expect(install.line).toBe('curl -fsSL https://claude.ai/install.sh | bash')
     expect(install.source).toBe('https://code.claude.com/docs/en/setup')
     expect(install.checked).toMatch(/^\d{4}-\d{2}-\d{2}$/)
     /* Where the installer puts the launcher is the first place looked in after PATH. */
     expect(install.lands).toBe('~/.local/bin/claude')
-    expect(dirname(install.lands.replace('~', HOME))).toBe(PROGRAM.find({ HOME, PATH: '' }).looked[0]!)
+    expect(dirname(install.lands.replace('~', HOME))).toBe((await PROGRAM.find({ HOME, PATH: '' })).looked[0]!)
   })
 
   test('when it did not finish, said in a sentence with the next step, short enough to be a close reason', () => {
@@ -322,7 +322,7 @@ describe('asking what is running', () => {
 
   test('a copy with `agents` and `attach` in its help can be asked; one without either cannot, and is not called too old to use', async () => {
     expect((await PROGRAM.supports(STAND_IN)).lists).toBe(true)
-    expect(await PROGRAM.supports(wrapped('noagents', 'STANDIN_NOAGENTS=1'))).toEqual({ ok: true, missing: null, tells: true, lists: false, names: false, configures: true, plugins: true, backgrounds: false, reads: true })
+    expect(await PROGRAM.supports(wrapped('noagents', 'STANDIN_NOAGENTS=1'))).toEqual({ ok: true, missing: null, tells: true, lists: false, names: false, configures: true, plugins: true, backgrounds: false, reads: true, modes: ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan'] })
   })
 
   test('the option `--agents` in an older help is not the command `agents`', async () => {

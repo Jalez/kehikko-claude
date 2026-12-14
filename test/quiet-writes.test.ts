@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { moduleFile } from 'kehikot-module-protocol'
 
 import { ID } from '../manifest.ts'
-import { attach, markSession, readPlaces, readSettings, writeSettings } from '../record.ts'
+import { attach, flushRecord, markSession, readPlaces, readSettings, recordWrites, writeSettings } from '../record.ts'
 
 /*
  * No change, no write; one write per change. A work machine's antivirus scans every file that changes,
@@ -27,8 +27,8 @@ afterAll(() => {
 const METHODS = { epic: 'thesis', parts: ['methods'], kehikko: { id: 3 }, kehikkoName: 'writing' }
 const A = '11111111-1111-4111-8111-111111111111'
 
-/** The event being handled is over: what was held is written. */
-const over = () => new Promise<void>((done) => setTimeout(done, 0))
+/** The changes have gone quiet: what was held is written (`flushRecord` is that moment, without waiting for it). */
+const over = () => flushRecord()
 /** Which file is on disk, and since when: a write (a temporary file renamed over it) changes both. */
 const onDisk = (file: string) => {
   const { ino, mtimeMs } = statSync(file)
@@ -95,12 +95,34 @@ describe('the place record is written only when it changes, once per event', () 
 })
 
 describe('settings', () => {
-  test('saved as they are, they are not written again', () => {
+  test('saved as they are, they are not written again', async () => {
     const dir = project()
     writeSettings(dir, readSettings(dir))
+    await over()
     const file = moduleFile(dir, ID, 'settings')!
     const before = onDisk(file)
     for (let i = 0; i < 3; i += 1) writeSettings(dir, readSettings(dir))
+    await over()
     expect(onDisk(file)).toEqual(before)
+  })
+})
+
+describe('a burst of changes', () => {
+  test('is one write, after the changes go quiet, and never one while they come', async () => {
+    const dir = project()
+    attach(dir, METHODS, A)
+    await over()
+    const file = moduleFile(dir, ID, 'places')!
+    const before = onDisk(file)
+    const writes = recordWrites.count
+    for (let i = 0; i < 50; i += 1) markSession(dir, A, (entry) => ((entry.stated = { state: 'working', since: 10_000 + i }), true))
+    /* Not written on the way: the quiet has not come. */
+    await new Promise((done) => setTimeout(done, 5))
+    expect(onDisk(file)).toEqual(before)
+    /* The quiet comes by itself: waited for, never asked. */
+    const until = Date.now() + 2_000
+    while (recordWrites.count === writes && Date.now() < until) await new Promise((done) => setTimeout(done, 10))
+    expect(recordWrites.count - writes).toBe(1)
+    expect(JSON.parse(readFileSync(file, 'utf8')).sessions[A].stated).toEqual({ state: 'working', since: 10_049 })
   })
 })

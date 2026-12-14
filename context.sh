@@ -22,6 +22,11 @@
 #   - Of what Claude Code hands it, one thing leaves this script: the session's
 #     id, checked for its exact spelling. The prompt is never read out of it,
 #     sent, stored or shown.
+#   - Except at PermissionRequest (a permission question is up, and in a
+#     background run nobody sees it): then the payload goes as it is, at most
+#     60 KiB, in the request's body to this module's own server, which keeps a
+#     few words of the tool and its command (`waitingOf` in live.ts) to say what
+#     the run waits for. Nothing is printed: the question is the person's.
 #   - The token goes to curl on a pipe, never on a command line.
 #   - It speaks only to this computer: the origin is checked to be loopback,
 #     and no proxy is used.
@@ -33,7 +38,7 @@
 # same, silently nothing. The session then starts as it did before this existed.
 
 event=${1-}
-case $event in SessionStart | UserPromptSubmit | SubagentStart | PostToolUse) ;; *) exit 0 ;; esac
+case $event in SessionStart | UserPromptSubmit | SubagentStart | PostToolUse | PermissionRequest) ;; *) exit 0 ;; esac
 
 here=$(/usr/bin/dirname "$0")/kehikot
 token=$(/bin/cat "$here/token" 2>/dev/null)
@@ -58,6 +63,16 @@ fi
 
 ask() {
   case $1 in http://127.0.0.1:[0-9]*) ;; *) return 1 ;; esac
+  # The payload on descriptor 3, a pipe, never a file or an argument; the token on standard input as always.
+  if [ "$event" = PermissionRequest ]; then
+    printf '%s' "$input" | /usr/bin/head -c 61440 | {
+      printf 'header = "x-module-ticket: %s"\n' "$token" |
+        "$curl" -q --config - --silent --fail --max-time 4 --connect-timeout 1 --noproxy '*' --output /dev/null \
+          --header 'content-type: application/json' --data-binary @/dev/fd/3 \
+          --request POST "$1/api/context?event=$event&session=$session" 2>/dev/null
+    } 3<&0
+    return
+  fi
   printf 'header = "x-module-ticket: %s"\n' "$token" |
     "$curl" -q --config - --silent --fail --max-time 4 --connect-timeout 1 --noproxy '*' \
       --request POST "$1/api/context?event=$event&session=$session" 2>/dev/null

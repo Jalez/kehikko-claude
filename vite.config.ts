@@ -9,6 +9,7 @@ import { BUILD, MANIFEST, MOST_READ, TICKET, answer, ours, servingAt, stream } f
 import { HOST_DOOR } from './hostServices.ts'
 import { serveSessions } from './live.ts'
 import { ID, PREFERRED_PORT } from './manifest.ts'
+import { startStallLog } from './stall.ts'
 
 /**
  * The port this process actually ended up on, which is not knowable here:
@@ -32,6 +33,8 @@ function sockets(): Plugin {
     name: 'claude-sessions',
     apply: 'serve',
     configureServer(server) {
+      /* A line whenever the one thread was held, naming what was under way (stall.ts). */
+      startStallLog((line) => server.config.logger.warn(line))
       const http = server.httpServer
       if (!http) {
         server.config.logger.error('claude: no HTTP server to attach the session socket to. The container will load and no session will ever open.')
