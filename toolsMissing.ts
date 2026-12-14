@@ -6,7 +6,8 @@
  * tools. A session can lose them while that door answers: Claude Code asks a server for its tool list once, and when
  * that one ask fails it shows the server as "connected, but listing their tools failed" and never asks again. A
  * Root session went hours without close_run, start_in_space or read_orchestration that way, its messages still going
- * through here. Claude Code has no way for a server to make it list again; the person has: `/mcp reconnect kehikko`.
+ * through here. Claude Code has no way for a server to make it list again; `/mcp reconnect kehikko` at its prompt does,
+ * and for a session it runs this module types that itself once the session is idle (`reviveDoors` in live.ts, `deadDoor.ts`).
  *
  * So the first time a session's message call through here is answered — Kehikot is up — the answer carries that line,
  * worded for the case it is about, since a session with its tools may use these too. Once per session for this
@@ -16,7 +17,8 @@
 export const RECONNECT_KEHIKKO =
   'If Kehikot’s own tools (mcp__kehikko__…, such as close_run, start_in_space, read_orchestration) are missing from your tools, '
   + 'Kehikot’s door is answering — this call went through — but Claude Code stopped listing it and does not ask again by itself: '
-  + 'tell the person to type /mcp reconnect kehikko, which brings them back.'
+  + 'when this session runs in Kehikot, Kehikot types /mcp reconnect kehikko at your prompt itself once you are idle there; '
+  + 'otherwise tell the person to type it, which brings them back.'
 
 /** Sessions already told, by their token. Bounded: the oldest is forgotten first. */
 const told = new Set<string>()
