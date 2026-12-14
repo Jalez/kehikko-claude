@@ -35,7 +35,7 @@ import { PLACE_TOKEN, assign, attach, born, currentAt, listedAt, readsOnly, star
 import { decisionReply, endReply, type AnswerWay, type Standing } from 'kehikot-agent-kit/serve/told'
 import { readKeptGuards, writeKeptGuards } from './restarted.ts'
 import { repair as repairHook } from './hook.ts'
-import { heldSkills, removePlugin, sessionPlugin, statusScriptIn, sweepKits, writeComposer, writeOwnStatusLine, writeUnguarded } from './skills.ts'
+import { heldSkills, keepFresh, removePlugin, sessionPlugin, statusScriptIn, sweepKits, writeComposer, writeOwnStatusLine, writeUnguarded } from './skills.ts'
 import { WorkQueueLookup, askedProviders, keptAt, type FindProviders } from './workQueue.ts'
 import { answersAt, claimable, configDirOf, freshToken, handedDoors, hostDoors, hostPlace, keptDirOf, keptDoors, keptDoorsRead, keptPlace, lastHanded, keptProblems, legacyKeptDirOf, onStartingHost, removeConfig, sweepKept, writeConfig, withOwnDoor, writeKeptConfig, writeKeptOwner, writeKeptPlace, type DoorsAsked, type HostPlace, type SessionDoor } from './doorConfig.ts'
 import { readPlaceKey } from './place.ts'
@@ -272,6 +272,12 @@ const UNTOUCHED_GRACE = 20_000
 export const QUIET_REST = Math.max(1_000, Math.trunc(Number(process.env.KEHIKOT_CLAUDE_QUIET_MS) || 30 * 60_000))
 /** How often the quiet ones are looked for. */
 const REST_EVERY = 60_000
+/**
+ * How often the folders of the sessions this process holds are made new (`keepLive`), and at most how often a
+ * session's hooks do it (`freshen`): well inside the three days after which the system's nightly clean of the
+ * temporary folder takes a file (`keepFresh`, #174).
+ */
+const KEEP_FRESH_EVERY = 6 * 60 * 60_000
 /**
  * How long a session called `working` may print nothing before it is no
  * longer called anything.
@@ -1342,6 +1348,8 @@ export class Runs {
   private readonly prompted = new Map<string, number>()
   /** Whether the kept folders of long-gone background conversations were swept since this process started. */
   private swept = false
+  /** When each token's folders were last made new (`freshen`). */
+  private readonly freshened = new Map<string, number>()
   /**
    * Where each token this process gave out was started — the place a session's hooks speak from
    * (context.ts) before its run exists, and after: a background conversation's is also kept in its
@@ -1372,6 +1380,7 @@ export class Runs {
     this.recorder = options.recorder ?? null
     const every = options.every === undefined ? Math.min(REST_EVERY, this.quiet) : options.every
     if (every !== null) setInterval(() => this.rest(), every).unref?.()
+    if (every !== null) setInterval(() => this.keepLive(), KEEP_FRESH_EVERY).unref?.()
     this.watchEvery = options.watchEvery === undefined ? WATCH_EVERY : options.watchEvery
     const meterEvery = options.meterEvery === undefined ? METER_EVERY : options.meterEvery
     if (meterEvery !== null) setInterval(() => this.meters(), meterEvery).unref?.()
@@ -1720,6 +1729,8 @@ export class Runs {
       }
     }
     const plugin = able.plugins ? await sessionPlugin(doors, { base: this.options.configBase, fetch: this.options.fetch, log: this.log, into: join(kept, 'plugin'), token, kehikkoSkills, unguarded: unguardedHook(await this.workQueue.fresh()) }) : null
+    /* Its doors file and where it was started, beside the plugin, new as well: a wake reads them (#174). */
+    await keepFresh(kept)
     const name = able.names ? placeName(projectPath, place) : ''
     /* Its status line, which says its context here (statusline.sh). Written into the plugin at every start and wake, so a woken one runs the person's line as their settings say it now. */
     const status = plugin && able.tells ? await this.statusLineFor(projectPath, plugin) : null
@@ -2969,6 +2980,8 @@ export class Runs {
    * conversation filed under the place it was started at when it belongs nowhere yet.
    */
   async context(event: string, session: string, token: string | null, payload?: unknown): Promise<HookAnswer | null> {
+    /* A hook is the session alive: its folders made new, so the night's clean of the temporary folder leaves them (#174). */
+    if (token && PLACE_TOKEN.test(token) && this.startedOf(token)) this.freshen(token)
     /* What a session's permission question asks (`PermissionRequest`, from its own plugin, so a background run says it
        too): kept by session until its next hook says it went on, for its Inbox line (`activityRows`). Nothing is answered. */
     if (this.program.isId(session) && token && PLACE_TOKEN.test(token) && this.startedOf(token)) {
@@ -3005,6 +3018,36 @@ export class Runs {
         between: this.between,
       },
     )
+  }
+
+  /**
+   * Make the folders of the session behind a token new (`keepFresh`): its plugin and its kept folder, those that are
+   * there. At most once in `KEEP_FRESH_EVERY` unless `now` says so. Without holding the hook up.
+   */
+  private freshen(token: string, now = false): void {
+    const at = Date.now()
+    const last = this.freshened.get(token)
+    if (!now && last !== undefined && at - last < KEEP_FRESH_EVERY) return
+    this.freshened.delete(token)
+    this.freshened.set(token, at)
+    while (this.freshened.size > 512) this.freshened.delete(this.freshened.keys().next().value!)
+    const run = [...this.runs.values()].find((one) => one.what === 'session' && !one.ended && one.token === token)
+    const dirs = new Set([run?.plugin, keptDirOf(token, this.options.configBase, this.host())].filter((dir): dir is string => Boolean(dir)))
+    for (const dir of dirs) if (existsSync(dir)) void keepFresh(dir)
+  }
+
+  /**
+   * Every `KEEP_FRESH_EVERY`: the folders of each session this process holds open made new, though it was quiet
+   * (#174), then the kept folders nobody uses any more swept (`sweepKept`) — a session in use was just made new.
+   */
+  keepLive(): void {
+    for (const run of this.runs.values()) if (run.what === 'session' && !run.ended && run.token) this.freshen(run.token, true)
+    try {
+      const swept = sweepKept(this.options.configBase)
+      if (swept) this.log(`claude: removed ${swept} kept folder${swept === 1 ? '' : 's'} of conversations that are over`)
+    } catch {
+      /* Swept the next time. */
+    }
   }
 
   private keepGuards(token: string, guards: PlacedGuard[]): void {

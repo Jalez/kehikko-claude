@@ -449,7 +449,25 @@ export function lastHanded(kept: readonly SessionDoor[], host: string | null, to
 /** How long a kept folder nothing has written to is left: two weeks. */
 export const KEPT_FOR = 14 * 24 * 60 * 60_000
 
-/** Remove the kept folders nothing has written to for `olderThan`. Never throws. */
+/** How old a kept folder that holds no file at all must be before it goes: one being made has none for a moment. */
+export const EMPTY_FOR = 60 * 60_000
+
+/** Whether there is a file anywhere under `dir`. */
+function holdsFile(dir: string): boolean {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) return true
+    if (holdsFile(join(dir, entry.name))) return true
+  }
+  return false
+}
+
+/**
+ * Remove the kept folders nothing has written to for `olderThan`, and those that hold no file at all any more —
+ * emptied by the system's nightly clean of the temporary folder (`keepFresh` in skills.ts), whose every taking
+ * made the folder look written to, so none of them was ever old enough (Jalez/kehikko-claude#174). A folder in
+ * use is kept new by its session's hooks and by this process (`keepFresh`), so it is never one of these. A
+ * conversation woken later is written a whole folder again. Never throws.
+ */
 export function sweepKept(base = tmpdir(), olderThan = KEPT_FOR, now = Date.now()): number {
   const root = configDirOf(base)
   let names: string[] = []
@@ -462,7 +480,8 @@ export function sweepKept(base = tmpdir(), olderThan = KEPT_FOR, now = Date.now(
   for (const name of names) {
     if (!/^session-[0-9a-f]{24}$/.test(name)) continue
     try {
-      if (now - statSync(join(root, name)).mtimeMs < olderThan) continue
+      const age = now - statSync(join(root, name)).mtimeMs
+      if (age < olderThan && (age < EMPTY_FOR || holdsFile(join(root, name)))) continue
       rmSync(join(root, name), { recursive: true, force: true })
       forgetKept(join(root, name))
       for (const [asked, dir] of keptDirs) if (dir === join(root, name)) keptDirs.delete(asked)
