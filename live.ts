@@ -3177,10 +3177,11 @@ export class Runs {
    * change the person made applies when the session restarts. Never for a view of a session running
    * in the background that this module did not start: it has what it was started with elsewhere. One
    * this module runs in the background is carried on with the folders now when it is woken (`launch`).
+   * Compared as a start gives them (`extraFolders` of its project, wherever it runs).
    */
   foldersChanged(run: Run): boolean {
     if (run.what !== 'session' || run.ended || (run.joined && !run.owned)) return false
-    return !sameFolders(extraFolders(readSettings(run.projectPath).folders, run.cwd || run.projectPath), run.folders ?? [])
+    return !sameFolders(extraFolders(readSettings(run.projectPath).folders, run.projectPath), run.folders ?? [])
   }
 
   /**
