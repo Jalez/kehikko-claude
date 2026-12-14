@@ -180,7 +180,7 @@ export interface HostNeeds {
   /** The record changed under this project: what `here.ts` tells (`Runs.told`). */
   told(projectPath: string, assigned?: { key: string; session: string }): void
   /** Start a new conversation with a first prompt (`Runs.startTask`); `handle`, what `start` answered, is followed to it. */
-  start(projectPath: string, place: NamedPlace, brief: string, title: string, handle?: string, step?: TaskStep, prepare?: boolean, folder?: string | null): Promise<{ ok: true; session: string } | { ok: false; why: string }>
+  start(projectPath: string, place: NamedPlace, brief: string, title: string, handle?: string, step?: TaskStep, prepare?: boolean, folder?: string | null, placeless?: boolean): Promise<{ ok: true; session: string } | { ok: false; why: string }>
   /** Stop a task started here (`Runs.stopTask`): by the handle `start` answered, or the conversation's id. */
   stop(session: string): AgentTaskStopResult
   /** Where `tasks.report` goes, for a test (the host this module was started by, otherwise). */
@@ -314,7 +314,7 @@ export async function startTask(asked: AgentTaskStartParams, needs: Pick<HostNee
   return acceptTask(
     handle,
     async () => {
-      const started = await needs.start(root.value, place, asked.brief, asked.title, handle, asked.step, asked.prepare === true, where.folder)
+      const started = await needs.start(root.value, place, asked.brief, asked.title, handle, asked.step, asked.prepare === true, where.folder, asked.place === null)
       return started.ok ? { ok: true, conversation: started.session } : { ok: false, why: clip(started.why, LIMITS.REASON) }
     },
     { module: ID, ...needs.report, log: needs.report?.log ?? ((line) => console.log(`claude: ${line}`)) },
@@ -393,7 +393,7 @@ export const HOST_DOOR: Before = hostDoor(() => {
     },
     holding: (session, place) => runs.holding(session, place),
     told: (projectPath, assigned) => runs.told(projectPath, assigned),
-    start: (projectPath, place, brief, title, handle, step, prepare, folder) => runs.startTask(projectPath, place, brief, title, handle, step, prepare, folder),
+    start: (projectPath, place, brief, title, handle, step, prepare, folder, placeless) => runs.startTask(projectPath, place, brief, title, handle, step, prepare, folder, placeless),
     stop: (session) => runs.stopTask(session),
     vouch: (headers) => vouchHost(headers),
   }
