@@ -9,10 +9,12 @@ import { beforeInfo, vouchHost } from 'kehikot-module-protocol/serve'
 
 import { BRING_PATH, FIND_PATH, START_PATH, bringConversation, findConversations, hostDoor, readChangeUrl, readRef, startTask, type HostNeeds } from '../hostServices.ts'
 import { NOWHERE, Runs, headless, type Pty, type Viewer } from '../live.ts'
+import { answer, listing, type Listing } from '../doors.ts'
 import { MANIFEST } from '../manifest.ts'
+import { decide } from '../src/view/places.ts'
 import { placeKey } from '../place.ts'
 import { PROGRAM, branchesIn, recordDirs, type Active, type Backgrounded, type Program, type Recorded } from '../program.ts'
-import { assign, homeOf, ignore, isDetached, ownOf, readPlaces, type NamedPlace } from '../record.ts'
+import { assign, attach, homeOf, ignore, isDetached, ownOf, readPlaces, type NamedPlace } from '../record.ts'
 
 /**
  * The services this module provides to the host (protocol 2.88.0, hostServices.ts): which
@@ -269,7 +271,7 @@ function machine(options: { backgrounds: boolean; token?: boolean; knows?: strin
       return pty
     },
   })
-  return { runs, ptys, bg, minted, program }
+  return { runs, ptys, bg, minted, program, held }
 }
 
 describe('bring, while it runs', () => {
@@ -559,5 +561,109 @@ describe('the view', () => {
     expect(await at(randomUUID(), project)).toMatchObject({ status: 200, body: { ok: true, at: null } })
     expect(await at(kept)).toMatchObject({ status: 200, body: { ok: true, at: null } })
     expect(await at(kept, join(project, 'elsewhere'))).toMatchObject({ status: 200, body: { ok: true, at: null } })
+  })
+})
+
+/* Jalez/kehikko-codex#121: a running conversation moved with `set_my_place` (the host's `bring`) was still listed,
+   and opened by itself, in the space it left, because a live run was listed at the place it was launched at. It is
+   on the place it was filed under, in the per-place list the page's chooser opens from and in the `sessions` door,
+   while its process keeps running. */
+describe('a running conversation moved to another space', () => {
+  const HELD = Symbol.for('kehikot.claude.runs')
+  const shared = globalThis as Record<symbol, unknown>
+  type Machine = ReturnType<typeof machine>
+
+  /** What the `sessions` door lists at one place, asked with this machine's runs. */
+  async function door(m: Machine, dir: string, place: typeof AT_WRITING): Promise<string[]> {
+    const was = shared[HELD]
+    shared[HELD] = m.runs
+    try {
+      const reply = await answer('POST', '/mcp', new URLSearchParams(), { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'sessions', arguments: { projectPath: dir, place } } }, null)
+      const text = (reply?.body as { result?: { content?: { text: string }[] } }).result?.content?.[0]?.text ?? ''
+      const json = text.slice(text.indexOf('['))
+      return json.startsWith('[') ? (JSON.parse(json) as { id: string }[]).map((one) => one.id) : []
+    } finally {
+      shared[HELD] = was
+    }
+  }
+
+  /** The place as its page reads it: who is listed, which run it calls its own, and what opens by itself. */
+  async function at(m: Machine, dir: string, place: NamedPlace) {
+    const said = (await listing(dir, placeKey(place), m.runs, m.program)) as Listing
+    const opens = decide(said)
+    return {
+      listed: said.sessions.map((one) => one.id),
+      here: said.running.filter((one) => one.here).map((one) => one.id),
+      opens: opens.do === 'open' ? opens.session : opens.do,
+    }
+  }
+
+  async function started() {
+    const dir = project()
+    const m = machine({ backgrounds: false, token: true })
+    m.held.set(dir, [{ id: m.minted, label: 'Thing', firstPrompt: 'Thing', lastActive: Date.parse('2026-11-02T10:00:00Z') }])
+    void m.runs.startTask(dir, REVIEW, 'Do the thing.', 'Thing')
+    while (!m.ptys[0]) await new Promise((done) => setTimeout(done, 5))
+    const run = m.runs.find(m.minted)!
+    await m.runs.settle(run)
+    expect((await at(m, dir, REVIEW)).opens).toBe(m.minted)
+    return { dir, m, run }
+  }
+
+  const move = (m: Machine, dir: string, from: typeof AT_WRITING, to: typeof AT_WRITING) =>
+    bringConversation({ project: dir, session: m.minted, to, from }, { ...needs([m.minted]), holding: (session, place) => m.runs.holding(session, place) })
+
+  test('the space it left, now empty, no longer lists or opens it; the one it went to does, and nothing restarted', async () => {
+    const { dir, m, run } = await started()
+    const id = m.minted
+    expect(await move(m, dir, AT_REVIEW, AT_WRITING)).toMatchObject({ outcome: 'brought', resumed: true })
+
+    expect(await at(m, dir, REVIEW)).toEqual({ listed: [], here: [], opens: null })
+    expect(await at(m, dir, WRITING)).toEqual({ listed: [id], here: [id], opens: id })
+    expect(await door(m, dir, AT_REVIEW)).toEqual([])
+    expect(await door(m, dir, AT_WRITING)).toEqual([id])
+
+    /* The same run, still going, with the one terminal it had. */
+    expect(m.runs.find(id)).toBe(run)
+    expect(run.ended).toBe(false)
+    expect(m.ptys).toHaveLength(1)
+    for (const one of m.runs.sessions()) m.runs.end(one.id)
+  })
+
+  test('there and back, and there again: it is listed only where it is each time', async () => {
+    const { dir, m, run } = await started()
+    const id = m.minted
+    await move(m, dir, AT_REVIEW, AT_WRITING)
+    expect(await move(m, dir, AT_WRITING, AT_REVIEW)).toMatchObject({ outcome: 'brought', resumed: true })
+    expect(await at(m, dir, REVIEW)).toEqual({ listed: [id], here: [id], opens: id })
+    expect(await at(m, dir, WRITING)).toEqual({ listed: [], here: [], opens: null })
+    expect(await door(m, dir, AT_REVIEW)).toEqual([id])
+    expect(await door(m, dir, AT_WRITING)).toEqual([])
+
+    await move(m, dir, AT_REVIEW, AT_WRITING)
+    expect(await at(m, dir, REVIEW)).toEqual({ listed: [], here: [], opens: null })
+    expect(await at(m, dir, WRITING)).toEqual({ listed: [id], here: [id], opens: id })
+    expect(await door(m, dir, AT_REVIEW)).toEqual([])
+    expect(await door(m, dir, AT_WRITING)).toEqual([id])
+    expect(m.runs.find(id)).toBe(run)
+    expect(run.ended).toBe(false)
+    expect(m.ptys).toHaveLength(1)
+    for (const one of m.runs.sessions()) m.runs.end(one.id)
+  })
+
+  test('another conversation of the space it left stays there, and is what opens there now', async () => {
+    const { dir, m } = await started()
+    const id = m.minted
+    const other = randomUUID()
+    transcript(dir, other, [user('the other conversation of the review')], '2026-11-01T10:00:00Z')
+    m.held.set(dir, [...(m.held.get(dir) ?? []), { id: other, label: 'the other conversation of the review', firstPrompt: 'the other conversation of the review', lastActive: Date.parse('2026-11-01T10:00:00Z') }])
+    attach(dir, REVIEW, other)
+
+    await move(m, dir, AT_REVIEW, AT_WRITING)
+    expect(await at(m, dir, REVIEW)).toEqual({ listed: [other], here: [], opens: other })
+    expect(await at(m, dir, WRITING)).toEqual({ listed: [id], here: [id], opens: id })
+    expect(await door(m, dir, AT_REVIEW)).toEqual([other])
+    expect(await door(m, dir, AT_WRITING)).toEqual([id])
+    for (const one of m.runs.sessions()) m.runs.end(one.id)
   })
 })
