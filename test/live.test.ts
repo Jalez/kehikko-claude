@@ -26,7 +26,7 @@ import { noticeBoardSchema, recordedPlaceResult } from 'kehikot-module-protocol'
 import { boardToldOf, guard as guardOf, readTold as toldFileRead } from '../context.ts'
 import { hostPlace as hostPlaceOf } from '../doorConfig.ts'
 import { sighted } from '../record.ts'
-import { rememberPlaced } from '../live.ts'
+import { rememberPlaced, stateOf } from '../live.ts'
 import { answer } from '../doors.ts'
 
 /**
@@ -2636,7 +2636,7 @@ describe('what the Inbox calls a conversation that has only the name it was give
     const dir = project()
     const w = world()
     const given = placeName(dir, HERE)
-    const listed = (state: string, session: string, name: string): Active => readActive({ pid: session === A ? 4001 : 4002, id: session.slice(0, 8), cwd: dir, kind: 'background', startedAt: 900_000, sessionId: session, name, status: 'idle', state })!
+    const listed = (state: string, session: string, name: string): Active => readActive({ pid: session === A ? 4001 : 4002, id: session.slice(0, 8), cwd: dir, kind: 'background', startedAt: 900_000, sessionId: session, name, status: state === 'working' ? 'busy' : 'idle', state })!
     w.records(dir, A, given, [], 'Tighten the methods')
     w.records(dir, C, given)
     attach(dir, HERE, A)
@@ -2685,7 +2685,7 @@ describe('the activity list, by project', () => {
 
 describe('the state of a background session a place is attached to', () => {
   /** An entry as `claude agents --json` prints it, read the way the program's answer is. */
-  const listedAs = (state: unknown, session = A): Active => readActive({ pid: 4242, id: session.slice(0, 8), cwd: '/somewhere/project', kind: 'background', startedAt: 900_000, sessionId: session, name: 'stand-in', status: 'idle', state })!
+  const listedAs = (state: unknown, session = A): Active => readActive({ pid: 4242, id: session.slice(0, 8), cwd: '/somewhere/project', kind: 'background', startedAt: 900_000, sessionId: session, name: 'stand-in', status: state === 'working' ? 'busy' : 'idle', state })!
   const attached = async (state: unknown, options: Parameters<typeof world>[0] = {}) => {
     const dir = project()
     const w = world({ tells: true, port: 9590, ...options })
@@ -2983,7 +2983,7 @@ describe('an Inbox line nobody can tell apart is never made', () => {
   /* The project's own place, on no space and no kehikko with a key: its line carries no place at all. */
   const BARE: NamedPlace = { epic: null, parts: [], kehikko: null }
   const job = (session: string, state: unknown, name: string, pid: number | null = 4000 + Number(session[0])): Active =>
-    readActive({ ...(pid === null ? {} : { pid }), id: session.slice(0, 8), cwd: '/somewhere/else', kind: 'background', startedAt: 900_000, sessionId: session, name, status: 'idle', state })!
+    readActive({ ...(pid === null ? {} : { pid }), id: session.slice(0, 8), cwd: '/somewhere/else', kind: 'background', startedAt: 900_000, sessionId: session, name, status: state === 'working' ? 'busy' : 'idle', state })!
   const at = (dir: string, place: NamedPlace, id: string, label = '') => {
     const written = attach(dir, place, id, { label })
     if (!written.ok) throw new Error(written.error)
@@ -3138,7 +3138,7 @@ describe('the background sessions of a project’s places that nobody has a view
   const RESULTS: NamedPlace = { epic: 'thesis', parts: ['results'], kehikko: { key: '4072c9e5' }, kehikkoName: 'writing' }
   const SLIDES: NamedPlace = { epic: 'defence', parts: [], kehikko: { key: '4072c9e5' }, kehikkoName: 'writing' }
   const bg = (session: string, state: unknown, name = `named ${session.slice(0, 4)}`): Active =>
-    readActive({ pid: 4000 + Number(session[0]), id: session.slice(0, 8), cwd: '/somewhere/else', kind: 'background', startedAt: 900_000, sessionId: session, name, status: 'idle', state })!
+    readActive({ pid: 4000 + Number(session[0]), id: session.slice(0, 8), cwd: '/somewhere/else', kind: 'background', startedAt: 900_000, sessionId: session, name, status: state === 'working' ? 'busy' : 'idle', state })!
   const placed = (dir: string, place: NamedPlace, id: string) => {
     const written = attach(dir, place, id)
     if (!written.ok) throw new Error(written.error)
@@ -3167,6 +3167,25 @@ describe('the background sessions of a project’s places that nobody has a view
     /* One project's list is that project's; another's has none of them. */
     expect(w.runs.activity(dir).length).toBe(2)
     expect(w.runs.activity(project())).toEqual([])
+  })
+
+  test('a job whose process is idle at its prompt is not at work, whatever its label says', async () => {
+    /* Claude Code kept `working` on a job whose turn ended saying it waits, with nothing in flight (`claude agents
+       --json`: status "idle", state "working"). It was counted at work for 14 h and its messages held for a tool call
+       that never came. Its turn is over: a finished row, so it holds no slot and a message is typed at its prompt. */
+    const dir = project()
+    const w = world()
+    w.records(dir, A, 'waiting on a PR')
+    placed(dir, RESULTS, A)
+    w.elsewhere.push(readActive({ pid: 4001, id: A.slice(0, 8), cwd: '/somewhere/else', kind: 'background', startedAt: 900_000, sessionId: A, name: 'named 1111', status: 'idle', state: 'working' })!)
+    w.runs.know(dir)
+    await w.runs.watch()
+    expect(w.runs.activity()).toMatchObject([{ id: A, state: 'done', detail: 'turn ended' }])
+    /* The same label while its process is busy is a turn under way. */
+    expect(stateOf({ pid: 4001, state: 'working', status: 'busy' })).toBe('working')
+    expect(stateOf({ pid: 4001, state: 'working', status: 'idle' })).toBe('finished')
+    /* A program that does not say where its process is: its label is all there is. */
+    expect(stateOf({ pid: 4001, state: 'working', status: null })).toBe('working')
   })
 
   test('a place’s conversation carried on in a background session under a new id is listed by that id', async () => {
