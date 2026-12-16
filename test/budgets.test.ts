@@ -11,8 +11,15 @@ const ROOT = join(import.meta.dir, '..')
 describe('the budgets', () => {
   test('a session’s screen is within its budgets', () => {
     /* Its own process: the heap it reads is the screens' alone. */
-    const out = execFileSync(process.execPath, [join(ROOT, 'dev/screen-memory.ts'), '120', '10', 'after', 'json'], { cwd: ROOT, encoding: 'utf8' })
-    const measured = JSON.parse(out.trim().split('\n').at(-1)!)
+    const run = (way: 'before' | 'after') => {
+      const out = execFileSync(process.execPath, [join(ROOT, 'dev/screen-memory.ts'), '120', '10', way, 'json'], { cwd: ROOT, encoding: 'utf8' })
+      return JSON.parse(out.trim().split('\n').at(-1)!) as { screenHeapMb120: number; scrollbackSerializeMs120: number }
+    }
+    const after = run('after')
+    /* The time as a share of an emulator holding every line as cells, read on the same machine: a slower runner moves both. */
+    const before = run('before')
+    const measured = { ...after, scrollbackSerializeRatio120: Math.round((after.scrollbackSerializeMs120 / before.scrollbackSerializeMs120) * 1000) / 1000 }
+    console.log(JSON.stringify({ after, before }))
     const verdict = judge(loadBudgets(), 'screen', measured)
     console.log(said(verdict, 'screen'))
     expect(verdict.rows.length).toBeGreaterThan(0)

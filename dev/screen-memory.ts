@@ -5,7 +5,7 @@
  * own process, so one does not count the other's garbage.
  *
  * `bun dev/screen-memory.ts <cols> <sessions> after json` measures this module's screen alone and prints its
- * readings as one JSON line, for the budgets (`dev/scoreboard/budgets.json`, held by `test/budgets.test.ts`).
+ * readings as one JSON line (`before … json` the same of an emulator holding every line as cells), for the budgets (`dev/scoreboard/budgets.json`, held by `test/budgets.test.ts`).
  */
 import { heapStats } from 'bun:jsc'
 
