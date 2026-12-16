@@ -218,6 +218,47 @@ describe('reading a project’s sessions', () => {
   })
 })
 
+describe('a burst of listings (a host asking about every token at a start)', () => {
+  /** The longest the one thread went without a turn while `work` ran: what a `/healthz` waiting meanwhile waited. */
+  async function longestHeld(work: () => Promise<unknown>): Promise<number> {
+    let last = performance.now()
+    let worst = 0
+    const timer = setInterval(() => {
+      const now = performance.now()
+      worst = Math.max(worst, now - last)
+      last = now
+    }, 5)
+    await work()
+    worst = Math.max(worst, performance.now() - last)
+    clearInterval(timer)
+    return worst
+  }
+
+  test('twenty listings at once read each record once, and give the thread back between records', async () => {
+    const project = scratch('project')
+    const [dir] = recordDirs(project)
+    mkdirSync(dir!, { recursive: true })
+    /* Sixty long records (1.3 MB, as a real one is), each with a title at its end: what a busy project's folder holds. */
+    const filler = `${JSON.stringify({ type: 'assistant', gitBranch: 'main', message: { content: 'x'.repeat(2000) } })}\n`.repeat(650)
+    const ids = Array.from({ length: 60 }, (_, at) => `c0000001-0000-4000-8000-${String(at).padStart(12, '0')}`)
+    for (const [at, id] of ids.entries()) {
+      writeFileSync(join(dir!, `${id}.jsonl`), `${row(`prompt ${at}`)}\n${filler}${JSON.stringify({ type: 'ai-title', aiTitle: `title ${at}` })}\n`)
+    }
+
+    let lists: Recorded[][] = []
+    const held = await longestHeld(async () => {
+      lists = await Promise.all(Array.from({ length: 20 }, () => PROGRAM.sessions(project)))
+    })
+    /* Before: every listing read and parsed every record itself, the parsing back to back — over a second held. */
+    expect(held).toBeLessThan(300)
+    expect(lists.every((list) => list.length === 60)).toBe(true)
+    expect(new Set(lists.map((list) => JSON.stringify(list))).size).toBe(1)
+    /* Each its own list: one caller's change is not another's. */
+    expect(lists[0]).not.toBe(lists[1])
+    expect(lists[0]!.find((one) => one.id === ids[3])).toMatchObject({ title: 'title 3', firstPrompt: 'prompt 3' })
+  })
+})
+
 describe('a project whose folder was renamed', () => {
   const C = 'c0000001-0000-4000-8000-00000000c001'
   const D = 'c0000001-0000-4000-8000-00000000c002'
