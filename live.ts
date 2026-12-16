@@ -13,6 +13,7 @@ import { DECISION_EVENT, wakeMessages, REFUSED_EVENT, RESUME_WINDOW_MS, cutOffBy
 
 import { emptyPrompt, type Prompt } from 'kehikot-agent-kit/page/input'
 import { Gauges } from './gauges.ts'
+import { SPILL, spilling } from './screen.ts'
 import { contextOf, readStatus, type Context, type Status } from './meter.ts'
 import { limitsNow, mergeLimits, readLimits, type Limits } from './usage.ts'
 import { olderKey, placeKey, spaceOf } from './place.ts'
@@ -4829,15 +4830,17 @@ export async function headless(cols: number, rows: number): Promise<Screen> {
   const [xterm, addon] = await Promise.all([import('@xterm/headless'), import('@xterm/addon-serialize')])
   const { Terminal } = (xterm as unknown as { default?: typeof xterm }).default ?? xterm
   const { SerializeAddon } = (addon as unknown as { default?: typeof addon }).default ?? addon
-  const terminal = new Terminal({ cols, rows, scrollback: SCROLLBACK, allowProposedApi: true })
+  /* The emulator holds the newest of those lines as cells and the older ones as text (`screen.ts`). */
+  const terminal = new Terminal({ cols, rows, scrollback: SPILL.hot, allowProposedApi: true })
   const serializer = new SerializeAddon()
   terminal.loadAddon(serializer as unknown as Parameters<typeof terminal.loadAddon>[0])
+  const screen = spilling(terminal as unknown as Parameters<typeof spilling>[0], serializer, { ...SPILL, kept: SCROLLBACK })
   return {
-    write: (data, done) => terminal.write(data, done),
-    resize: (c, r) => terminal.resize(c, r),
-    serialize: () => serializer.serialize(),
+    write: screen.write,
+    resize: screen.resize,
+    serialize: screen.serialize,
     input: () => boxOnScreen(terminal as unknown as BufferedTerminal),
-    dispose: () => terminal.dispose(),
+    dispose: screen.dispose,
   }
 }
 
