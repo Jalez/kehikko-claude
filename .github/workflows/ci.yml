@@ -13,3 +13,22 @@ jobs:
     uses: Jalez/kehikko-desktop/.github/workflows/module-ci.yml@main
     with:
       runners: '["macos-latest"]'
+
+  # A pull request may lower a budget (dev/scoreboard/budgets.json), never raise or remove one.
+  budgets:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Budgets only go down
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if ! git show "origin/$BASE_REF:dev/scoreboard/budgets.json" > "$RUNNER_TEMP/base.json" 2>/dev/null; then
+            echo "No budgets on $BASE_REF yet: nothing to hold this change to."
+            exit 0
+          fi
+          node dev/scoreboard/budgets.mjs ratchet "$RUNNER_TEMP/base.json"

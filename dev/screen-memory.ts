@@ -3,12 +3,16 @@
  * lines as cells) and after (screen.ts): heap, resident memory and how long giving a returning
  * viewer the screen takes. `bun dev/screen-memory.ts [cols] [sessions]`. Each way runs in its
  * own process, so one does not count the other's garbage.
+ *
+ * `bun dev/screen-memory.ts <cols> <sessions> after json` measures this module's screen alone and prints its
+ * readings as one JSON line, for the budgets (`dev/scoreboard/budgets.json`, held by `test/budgets.test.ts`).
  */
 import { heapStats } from 'bun:jsc'
 
 const cols = Number(process.argv[2] ?? 120)
 const sessions = Number(process.argv[3] ?? 10)
 const way = process.argv[4]
+const asJson = process.argv[5] === 'json'
 
 /* Output shaped like an agent's: coloured, some lines long enough to wrap, box drawing. */
 const line = (n: number) =>
@@ -49,11 +53,19 @@ for (let s = 0; s < sessions; s += 1) {
 Bun.gc(true)
 const heap = (heapStats().heapSize - heap0) / sessions / 1e6
 const rss = (process.memoryUsage().rss - rss0) / 1e6
+/* Every screen given back five times: the median of them all, so one slow moment is not the reading. */
 const times: number[] = []
-for (const screen of screens) {
-  const at = performance.now()
-  screen.serialize()
-  times.push(performance.now() - at)
+for (let round = 0; round < 5; round += 1) {
+  for (const screen of screens) {
+    const at = performance.now()
+    screen.serialize()
+    times.push(performance.now() - at)
+  }
 }
 times.sort((a, b) => a - b)
-console.log(`${way.padEnd(6)} ${cols} cols, ${sessions} sessions: heap ${heap.toFixed(2)} MB a session, RSS +${rss.toFixed(0)} MB in all, serialize median ${times[Math.floor(times.length / 2)]!.toFixed(1)} ms`)
+const median = times[Math.floor(times.length / 2)]!
+if (asJson) {
+  console.log(JSON.stringify({ [`screenHeapMb${cols}`]: Math.round(heap * 100) / 100, [`scrollbackSerializeMs${cols}`]: Math.round(median * 100) / 100 }))
+  process.exit(0)
+}
+console.log(`${way.padEnd(6)} ${cols} cols, ${sessions} sessions: heap ${heap.toFixed(2)} MB a session, RSS +${rss.toFixed(0)} MB in all, serialize median ${median.toFixed(1)} ms`)

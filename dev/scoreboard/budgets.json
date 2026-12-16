@@ -1,0 +1,27 @@
+{
+  "about": "This module's budgets: a ceiling for each number a performance change improved, held by test/budgets.test.ts on every pull request and only ever lowered (dev/scoreboard/budgets.mjs ratchet). The same format as the host's dev/scoreboard/budgets.json (Jalez/kehikko), whose board links here.",
+  "budgets": [
+    {
+      "id": "screen-heap-120",
+      "name": "A session's screen, full 5000-line scrollback, heap at 120 columns",
+      "unit": "MB",
+      "source": "screen",
+      "reading": "screenHeapMb120",
+      "max": 3,
+      "set": { "value": 2.75, "noise": 0.25, "on": "2026-12-16", "where": "macOS arm64, bun 1.4.4: bun dev/screen-memory.ts 120 10 after json" },
+      "owner": "PERFORMANCE › Startup and memory",
+      "history": [{ "on": "2026-12-16", "max": 3, "why": "Jalez/kehikko-claude#188: old scrollback held as text, 10.26 → 2.75 MB a session" }]
+    },
+    {
+      "id": "scrollback-serialize-120",
+      "name": "A returning view given a full scrollback, median at 120 columns",
+      "unit": "ms",
+      "source": "screen",
+      "reading": "scrollbackSerializeMs120",
+      "max": 2,
+      "set": { "value": 1, "noise": 1, "on": "2026-12-16", "where": "macOS arm64, bun 1.4.4: bun dev/screen-memory.ts 120 10 after json, median of 50" },
+      "owner": "PERFORMANCE › Startup and memory",
+      "history": [{ "on": "2026-12-16", "max": 2, "why": "Jalez/kehikko-claude#188: 12.7 → 1.0 ms" }]
+    }
+  ]
+}
