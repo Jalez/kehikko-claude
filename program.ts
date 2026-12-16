@@ -822,10 +822,30 @@ export function branchesIn(text: string): string[] {
 /** What one record says, read once per version of it (its size and when it last changed). */
 const read = new Map<string, { stamp: string; first: string; tail: Tail; branches: string[] }>()
 
+/** The reads of a record under way, by file and version: whoever asks meanwhile is given the same one. */
+const reading = new Map<string, Promise<{ first: string; tail: Tail; branches: string[] }>>()
+
+/**
+ * A turn of the event loop given back: what a listing does between one record and the next, so that a request
+ * waiting meanwhile (`/healthz` among them) is answered between two records and not after all of them. Without it
+ * the reads finish together and their parsing runs back to back as one hold of the thread: twenty listings at
+ * once over 124 records held it 3.5 s (Jalez/kehikko-claude, "no longer answering" after a start).
+ */
+export const turn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+
 async function described(file: string, size: number, mtimeMs: number): Promise<{ first: string; tail: Tail; branches: string[] }> {
   const stamp = `${size}@${mtimeMs}`
   const known = read.get(file)
   if (known?.stamp === stamp) return known
+  const key = `${file}\0${stamp}`
+  const under = reading.get(key)
+  if (under) return under
+  const now = describe(file, size, stamp, known).finally(() => reading.delete(key))
+  reading.set(key, now)
+  return now
+}
+
+async function describe(file: string, size: number, stamp: string, known: { first: string } | undefined): Promise<{ first: string; tail: Tail; branches: string[] }> {
   let head = ''
   let end = ''
   try {
@@ -844,6 +864,8 @@ async function described(file: string, size: number, mtimeMs: number): Promise<{
   } catch {
     return { first: '', tail: tailOf(''), branches: [] }
   }
+  /* Parsed in a turn of its own: the bytes of many records arrive together. */
+  await turn()
   /* The first prompt never changes once written, so one found is kept across versions. */
   const first = known?.first || firstPrompt(head)
   /* In a short record the head and the tail are the same bytes: read once. */
@@ -878,7 +900,36 @@ async function recorded(id: string, file: string): Promise<Recorded | null> {
   }
 }
 
-async function sessions(projectPath: string, also: readonly string[] = []): Promise<Recorded[]> {
+/** How many records one listing reads at once: each is up to `HEAD_BYTES + TAIL_BYTES` in memory while it is read. */
+export const READ_AT_ONCE = 8
+
+/** Each of `items` through `each`, at most `most` at once. */
+async function inTurns<T>(items: readonly T[], most: number, each: (item: T) => Promise<void>): Promise<void> {
+  let next = 0
+  const worker = async () => {
+    while (next < items.length) await each(items[next++]!)
+  }
+  await Promise.all(Array.from({ length: Math.min(most, items.length) }, worker))
+}
+
+/** The listings under way, by project and the ids asked for besides: whoever asks the same meanwhile is given the same one. */
+const listing = new Map<string, Promise<Recorded[]>>()
+
+/**
+ * Every session this computer has a record of for the project, and `also`, newest first. One listing at a time
+ * per question: a burst of asks (a host asking about every token at a start) is one read of the records, not one
+ * read each.
+ */
+function sessions(projectPath: string, also: readonly string[] = []): Promise<Recorded[]> {
+  const key = `${projectPath}\0${[...also].sort().join(',')}`
+  const under = listing.get(key)
+  if (under) return under.then((list) => [...list])
+  const now = listSessions(projectPath, also).finally(() => listing.delete(key))
+  listing.set(key, now)
+  return now
+}
+
+async function listSessions(projectPath: string, also: readonly string[]): Promise<Recorded[]> {
   const found = new Map<string, Recorded>()
   for (const dir of await recordDirsLater(projectPath)) {
     let names: string[] = []
@@ -887,14 +938,12 @@ async function sessions(projectPath: string, also: readonly string[] = []): Prom
     } catch {
       continue
     }
-    await Promise.all(
-      names.map(async (name) => {
-        const id = SESSION_FILE.exec(name)?.[1]
-        if (!id || found.has(id)) return
-        const said = await recorded(id, join(dir, name))
-        if (said) found.set(id, said)
-      }),
-    )
+    await inTurns(names, READ_AT_ONCE, async (name) => {
+      const id = SESSION_FILE.exec(name)?.[1]
+      if (!id || found.has(id)) return
+      const said = await recorded(id, join(dir, name))
+      if (said) found.set(id, said)
+    })
   }
   /* The ids the project's own record names that are not in its folder: a
      project whose folder was renamed or moved has its sessions under the
