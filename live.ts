@@ -436,10 +436,17 @@ export const spoken = (one: Pick<Recorded, 'label' | 'title' | 'firstPrompt' | '
 
 /**
  * What a listed session is doing, as far as it can be answered: one that waits with no process behind
- * it holds no question any more, so it needs nobody.
+ * it holds no question any more, so it needs nobody. One whose process is `idle` at its prompt is not
+ * working, whatever its `state` says: Claude Code keeps a background job's `working` after a turn that
+ * ended saying it waits (with nothing in flight to wake it), and such a job was counted at work for hours,
+ * its messages held for a tool call that never came (Jalez/kehikko: UI IMPROVEMENTS, 14 h). Its turn is
+ * over, so it is `finished`: a message is typed at its prompt, and it holds no slot.
  */
-export const stateOf = (listed: Pick<Active, 'state' | 'pid'> | null | undefined): State | null =>
-  !listed?.state || (listed.state === 'needs-you' && listed.pid === null) ? null : listed.state
+export const stateOf = (listed: Pick<Active, 'state' | 'pid' | 'status'> | null | undefined): State | null => {
+  if (!listed?.state || (listed.state === 'needs-you' && listed.pid === null)) return null
+  if (listed.state === 'working' && listed.status === 'idle') return 'finished'
+  return listed.state
+}
 
 /**
  * Why a socket was closed, as a number the page can act on. The sentence
