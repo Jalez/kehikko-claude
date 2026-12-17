@@ -1118,6 +1118,7 @@ describe('what the program says', () => {
     w.runs.heard(B, secret, 'Stop', 2)
     expect(run.state).toBe('finished')
     expect(run.background).toBe(2)
+    expect(w.runs.restartEnds()).toEqual({ sessions: 1, busy: 1 })
     w.later(60 * 60_000)
     expect(w.runs.rest()).toEqual([])
     w.later(24 * 60 * 60_000)
@@ -1542,6 +1543,8 @@ describe('a session that is already running somewhere else', () => {
     expect(w.ptys.length).toBe(1)
     expect(w.ptys[0]!.args).toEqual(['attach', '11111111'])
     expect(w.ptys[0]!.args.join(' ')).not.toMatch(/--resume|--settings|--session-id/)
+    /* It goes on without this module: a restart ends the view and no session. */
+    expect(w.runs.restartEnds()).toEqual({ sessions: 0, busy: 0 })
     /* The process that holds the session was started elsewhere: nothing of this module's is put in its environment. */
     expect(w.ptys[0]!.options.env[TELL_ENV.secret]).toBeUndefined()
     expect(run.secret).toBeNull()

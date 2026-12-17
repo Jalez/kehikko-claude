@@ -8,7 +8,7 @@ import type { Duplex } from 'node:stream'
 import { PREPARE_SAYS, PROJECT_ID, projectFile, readProjectFile, type DoorPlace } from 'kehikot-module-protocol'
 import type { RunSockets } from 'kehikot-module-protocol/run'
 import { workFactsOf, WAKE_EVERY_MS, askHost, HOST_DOOR_MODULE, isStableDoor, messageDelivery, mintTicket, pasted, sameTicket, startingHost, toolReporter, watchKnownProjects, type DeliverySession, type KnownProjects, type KnownProjectsOptions, type ToolReporter } from 'kehikot-module-protocol/serve'
-import type { DeliveryState, MessageReadResult, KehikkoSkill, RecordedPlaceResult, SessionFacts } from 'kehikot-module-protocol'
+import type { Held as RestartEnds, DeliveryState, MessageReadResult, KehikkoSkill, RecordedPlaceResult, SessionFacts } from 'kehikot-module-protocol'
 import { DECISION_EVENT, wakeMessages, REFUSED_EVENT, RESUME_WINDOW_MS, cutOffByRestart, keepsCutOffMark, restartOf, resumeLine, RESEARCH_COMPLETE_EVENT, STALLED_EVENT, TURN_EVENTS, TURN_KINDS, refusalEnd, refusalOf, refusalWords, toldReply, turnEnd, turnQuestion, type Refusal as Refused, type TurnEnd, type TurnKind } from 'kehikot-module-protocol'
 
 import { emptyPrompt, type Prompt } from 'kehikot-agent-kit/page/input'
@@ -55,6 +55,7 @@ import { tailVerdict, type Verdict } from './blocked.ts'
 import { boxOnScreen, type BufferedTerminal } from './promptBox.ts'
 import { fenced, sayable } from 'kehikot-agent-kit/run/fence'
 import { Viewers, type ViewersPort } from 'kehikot-agent-kit/run/viewers'
+import { heldNow } from 'kehikot-agent-kit/run/held'
 import { Guards, Tokens, type GuardsPort, type TokensPort } from 'kehikot-agent-kit/run/tokens'
 import { Restarts, type RestartsPort } from 'kehikot-agent-kit/run/restarts'
 export { type Fenced, fenced, sayable } from 'kehikot-agent-kit/run/fence'
@@ -3104,6 +3105,11 @@ export class Runs {
   /** The place a token's conversation belongs to, as the record says — what a Kehikot door is told (the kit's `placeOf`). */
   placeOf(token: string, projectPath: string | null): RecordedPlace | null {
     return this.tokens.placeOf(token, projectPath)
+  }
+
+  /** What a restart of this module would end now, for the host's `HELD_PATH` (protocol 2.195.0): counts, nothing else. */
+  restartEnds(): RestartEnds {
+    return heldNow({ now: () => this.now(), runs: () => this.runs.values(), standing: (run) => this.standing(run), holds: (run) => Boolean(run.lined) })
   }
 
   /** What the host is answered about a token (`/api/kehikot/place`, the kit's `recordedPlace`). */
