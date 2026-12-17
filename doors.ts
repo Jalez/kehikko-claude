@@ -17,6 +17,7 @@ import { here } from './here.ts'
 import { placeSpace } from './spaces.ts'
 import { isSkillPath, serveFrom, skillAt, skillDeclarations } from './skills.ts'
 import { contextWords, costSaid, percentOf, type Context } from './meter.ts'
+import { saidVars } from './posting.ts'
 import { during } from './stall.ts'
 import { toolsMissingNote } from './toolsMissing.ts'
 
@@ -876,10 +877,11 @@ async function answerAt(
      each command of the session or its subagents, whether a module placed on its kehikko guards it.
      Carries the session's place token like `/api/context`; the hook's input is the body, of which
      only the tool's input is read and none is kept. The answer is what Claude Code reads from a
-     PreToolUse hook, or nothing (204): the command runs as written. */
+     PreToolUse hook, or nothing (204): the command runs as written. With `posts=1` (a command that may post)
+     one that may run is said to be checked (`CLEAR`), because guard.sh takes nothing less for such a command. */
   if (path === '/api/guard') {
     if (method !== 'POST') return bad('this door takes POST', 405)
-    const said = await theRuns().guard((query.get('session') ?? '').slice(0, 64), ticket, body, query.get('direct') === '1')
+    const said = await theRuns().guard((query.get('session') ?? '').slice(0, 64), ticket, body, query.get('direct') === '1', { sure: query.get('posts') === '1', vars: saidVars(query) })
     /* The session's guards cannot be known yet (Kehikot is restarting): guard.sh asks again rather than let the command through unguarded. */
     if (said === 'unknown') return { status: 503, body: { ok: false, error: 'Kehikot is not answering yet; ask again in a moment.' } }
     return said ? { status: 200, body: null, raw: { bytes: JSON.stringify(said), type: 'application/json' } } : { status: 204, body: null }
