@@ -2513,7 +2513,7 @@ describe('a conversation carried on under another id', () => {
     const w = world()
     w.records(dir, A, 'old', [C])
     w.records(dir, C, 'carried on')
-    w.elsewhere.push({ session: C, kind: 'background', called: 'background', handle: '33333333', pid: 4242, cwd: dir, startedAt: 1, name: 'KIOSK' })
+    w.elsewhere.push({ session: C, kind: 'background', called: 'background', handle: '33333333', pid: 4242, cwd: dir, startedAt: 1, name: 'ORDERS' })
     const viewer = new Watcher()
     await w.runs.open(ask(dir, A), viewer)
     expect(w.ptys[0]!.args).toEqual(['attach', '33333333'])

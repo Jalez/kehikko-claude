@@ -757,7 +757,7 @@ export interface Tail {
  *     { "type": "custom-title", "customTitle": "…" }
  *     { "type": "ai-title",     "aiTitle": "…" }
  *     { "type": "last-prompt",  "lastPrompt": "…" }
- *     { "type": "pr-link",      "prNumber": "3411", "prUrl": "https://github.com/…/pull/3411" }
+ *     { "type": "pr-link",      "prNumber": "123", "prUrl": "https://github.com/…/pull/123" }
  *     { "type": "continued-in", "continuedInSessionId": "<uuid>" }
  *
  * Measured on 2.1.303: a resumed conversation is carried on under a new id,

@@ -497,11 +497,11 @@ describe('what Claude Code appends to a record', () => {
   const Z = '709bdfd1-e77e-46e3-b317-4fc23ab766b7'
   /* The shapes as 2.1.303 wrote them, field for field. */
   const rows = [
-    { type: 'ai-title', aiTitle: 'sign status toggle', sessionId: X },
-    { type: 'ai-title', aiTitle: 'sign status toggle permissions', sessionId: X },
-    { type: 'last-prompt', lastPrompt: 'Couple of questions: User cant switch the sign status\nsecond line', sessionId: X },
-    { type: 'pr-link', sessionId: X, prNumber: '3411', prUrl: 'https://github.com/Jalez/kollekti/pull/3411', prRepository: 'Jalez/kollekti' },
-    { type: 'pr-link', sessionId: X, prNumber: '3411', prUrl: 'https://github.com/Jalez/kollekti/pull/3411', prRepository: 'Jalez/kollekti' },
+    { type: 'ai-title', aiTitle: 'button colours', sessionId: X },
+    { type: 'ai-title', aiTitle: 'button colours in dark mode', sessionId: X },
+    { type: 'last-prompt', lastPrompt: 'Two questions: the button is hard to read\nsecond line', sessionId: X },
+    { type: 'pr-link', sessionId: X, prNumber: '123', prUrl: 'https://github.com/acme/garden-shop/pull/123', prRepository: 'acme/garden-shop' },
+    { type: 'pr-link', sessionId: X, prNumber: '123', prUrl: 'https://github.com/acme/garden-shop/pull/123', prRepository: 'acme/garden-shop' },
     { type: 'continued-in', sessionId: X, continuedInSessionId: Y },
     { type: 'user', message: { content: 'nothing of this is read' } },
     { type: 'continued-in', sessionId: X, continuedInSessionId: Z },
@@ -511,9 +511,9 @@ describe('what Claude Code appends to a record', () => {
     const tail = tailOf(`ut half a line"}\n${rows.map((one) => JSON.stringify(one)).join('\n')}\n`)
     expect(tail).toEqual({
       name: '',
-      title: 'sign status toggle permissions',
-      lastPrompt: 'Couple of questions: User cant switch the sign status',
-      prs: [{ number: 3411, url: 'https://github.com/Jalez/kollekti/pull/3411' }],
+      title: 'button colours in dark mode',
+      lastPrompt: 'Two questions: the button is hard to read',
+      prs: [{ number: 123, url: 'https://github.com/acme/garden-shop/pull/123' }],
       next: [Y, Z],
     })
   })
@@ -544,7 +544,7 @@ describe('what Claude Code appends to a record', () => {
   })
 
   test('a place’s name is one line, never a flag', () => {
-    expect(sessionName(['hippos-portal', 'kiosk-info-reel', '', 'main'])).toBe('hippos-portal · kiosk-info-reel · main')
+    expect(sessionName(['garden-shop', 'order-page', '', 'main'])).toBe('garden-shop · order-page · main')
     expect(sessionName(['--yolo\n', 'x'])).toBe('yolo · x')
   })
 })

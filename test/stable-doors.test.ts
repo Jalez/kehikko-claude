@@ -96,7 +96,7 @@ describe('kept folders are the starting host’s, and stale ones are rewritten',
     new Runs({ spawn: (() => { throw new Error('nothing is spawned here') }) as never, screen: (() => { throw new Error('no screen') }) as never, every: null, watchEvery: null, meterEvery: null, configBase: base, host: HOST, answers, doors: async () => doors })
 
   test('a session another host wrote over (doors on a host that is gone, place in its copy) is claimed and put back on the stable doors', async () => {
-    const { project, base, token, legacy } = await conversation({ kehikko: `${SCRATCH}/mcp`, paper: `${SCRATCH}/m/kehikot.paper/mcp`, notes: 'http://127.0.0.1:7940/mcp' }, '/elsewhere/s2/proj/CS-DEGREE')
+    const { project, base, token, legacy } = await conversation({ kehikko: `${SCRATCH}/mcp`, paper: `${SCRATCH}/m/kehikot.paper/mcp`, notes: 'http://127.0.0.1:7940/mcp' }, '/elsewhere/s2/proj/thesis')
     const r = runs(base, async () => false)
     expect(await r.repairKept(project)).toBe(1)
     expect(keptOwner(legacy)).toBe(HOST)
