@@ -6,7 +6,7 @@ import { waitingWords } from 'kehikot-agent-kit/serve/needs-you'
 import { SETTINGS, SETTINGS_FILE } from './settings.ts'
 import { isSetupKey, readSetup, writeSetup } from './setup.ts'
 
-import { NOWHERE, TICKET, elsewhereOf, placeOf, sameProject, theRuns, type Elsewhere, type Run, type Runs } from './live.ts'
+import { NOWHERE, TICKET, elsewhereOf, nameKept, placeOf, sameProject, theRuns, type Elsewhere, type Run, type Runs } from './live.ts'
 import { ADOPT, DELIVER_PATH, ID, MANIFEST as DECLARED, VERSION } from './manifest.ts'
 import { isKehikkoKey, kehikkoOf, placeKey, readPlaceKey, spaceKeyOf, type Place } from './place.ts'
 import { PROGRAM, headOf, home, type Program, type Recorded, type Running, type State } from './program.ts'
@@ -386,7 +386,7 @@ export async function listing(
   for (const id of sessionsAt(recorded.value, key)) {
     const head = headOf(id, known, holding)
     if (head === id) continue
-    const moved = follow(root.value, id, head, { label: known.get(head)?.label, lastActive: known.get(head)?.lastActive })
+    const moved = follow(root.value, id, head, { label: nameKept(known.get(head), recorded.value.sessions[id]?.title), lastActive: known.get(head)?.lastActive })
     if (!moved.ok) continue
     const again = readPlaces(root.value)
     if (!again.ok) return again
@@ -411,7 +411,7 @@ export async function listing(
     const kept = Object.hasOwn(read.value.sessions, id) ? read.value.sessions[id] : undefined
     const keptAt = kept?.lastActive ? Date.parse(kept.lastActive) : NaN
     const said = known.get(id)
-    const label = said?.label || run?.label || kept?.label || ''
+    const label = nameKept(said, kept?.title) || run?.label || kept?.label || ''
     return {
       id,
       label,

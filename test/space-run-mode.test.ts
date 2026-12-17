@@ -6,8 +6,8 @@ import { delimiter, join } from 'node:path'
 import { agentSettingIssue } from 'kehikot-agent-kit/serve/settings'
 import { CANT_TELL } from 'kehikot-agent-kit/serve/needs-you'
 
-import { Runs, activityRows, headless, type Unviewed, type Viewer } from '../live.ts'
-import { PROGRAM, permissionModes, spaceRunFlags } from '../program.ts'
+import { Runs, activityRows, headless, nameKept, placeName, type Unviewed, type Viewer } from '../live.ts'
+import { PROGRAM, permissionModes, spaceRunFlags, type Active, type Recorded } from '../program.ts'
 import { spawnPty } from '../pty.ts'
 import { readPlaces, readSettings, startedForSpace, writeSettings, type NamedPlace } from '../record.ts'
 import { SETTINGS, SPACE_RUN_YOURS } from '../settings.ts'
@@ -224,5 +224,47 @@ describe('a run waiting on a permission question', () => {
     const [row] = activityRows([], null, [waiting()])
     expect(row).toMatchObject({ state: 'attention', detail: CANT_TELL })
     expect(row!.question).toBeUndefined()
+  })
+})
+
+describe('what a run started for a space is called', () => {
+  const BRIEF = 'Started by the conversation of your parent space Root, the root space: Claude baea1027 (module kehikot.claude).'
+  /** The private steps the watch takes, taken by hand: a project known, what Claude Code's record says, and what it lists as running. */
+  interface Steps {
+    know(project: string): void
+    learn(known: Recorded): void
+    see(running: { known: true; active: Partial<Active>[] }): Promise<void>
+  }
+
+  test('the title it was started with, on its Inbox line, after this module restarted: not its brief’s first line, nor a title Claude Code writes', async () => {
+    const m = machine()
+    const { session } = await m.task()
+    /* Another process of this module, which did not start it: it has the project's record, and the program's. */
+    const { runs } = machine()
+    const steps = runs as unknown as Steps
+    const called = async () => {
+      await steps.see({ known: true, active: [{ session, kind: 'background', state: 'working', status: 'busy', name: placeName(m.project, PLACE), cwd: m.project }] })
+      return runs.activity(m.project).find((row) => row.id === session)?.label
+    }
+    steps.learn({ id: session, label: BRIEF, firstPrompt: BRIEF, lastActive: 1 })
+    steps.know(m.project)
+    expect(await called()).toBe('Part')
+    steps.learn({ id: session, label: 'Do a part', title: 'Do a part', firstPrompt: BRIEF, lastActive: 2 })
+    expect(await called()).toBe('Part')
+  }, 20_000)
+
+  test('kept in the record from the moment it starts', async () => {
+    const m = machine()
+    const { session } = await m.task()
+    const read = readPlaces(m.project)
+    expect(read.ok && read.value.sessions[session]?.title).toBe('Part')
+  }, 20_000)
+
+  test('a name the person gave it stands; its first prompt and its program’s title do not', () => {
+    expect(nameKept({ label: 'My name', firstPrompt: BRIEF }, 'Part')).toBe('My name')
+    expect(nameKept({ label: BRIEF, firstPrompt: BRIEF }, 'Part')).toBe('Part')
+    expect(nameKept({ label: 'Do a part', title: 'Do a part', firstPrompt: BRIEF }, 'Part')).toBe('Part')
+    expect(nameKept({ label: BRIEF, firstPrompt: BRIEF }, undefined)).toBe(BRIEF)
+    expect(nameKept(undefined, 'Part')).toBe('Part')
   })
 })

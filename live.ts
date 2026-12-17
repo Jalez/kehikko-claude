@@ -429,6 +429,16 @@ export function saidName(one: Parameters<typeof kitSaidName>[0]): string {
 }
 
 /**
+ * What a conversation is called by its own record, except that the title Kehikot started it with (`given`) stands before
+ * its first prompt, which is the brief and begins with who started it, and before a title Claude Code wrote for it. A name
+ * the person gave it stands.
+ */
+export function nameKept(known: Pick<Recorded, 'label' | 'title' | 'firstPrompt'> | undefined, given: string | undefined): string {
+  const label = known?.label ?? ''
+  return given && (!label || label === known?.title || label === known?.firstPrompt) ? given : label
+}
+
+/**
  * Whether a conversation's record holds anything said in it. The name it was started under is not:
  * Claude Code writes that (`--name`) before any prompt.
  */
@@ -1704,6 +1714,7 @@ export class Runs {
   /** The Inbox lines of a project's record, read again; said where they changed. */
   private recount(projectPath: string): void {
     const read = readPlaces(projectPath)
+    if (read.ok) for (const [id, entry] of Object.entries(read.value.sessions)) this.give(id, entry.title)
     this.extras.set(projectPath, read.ok ? recordRows(read.value, projectPath, this.now(), this.ownTitles, this.branches).filter((row) => !row.id.endsWith(':decision') || !this.gone.has(row.id.slice(0, -9))) : [])
     this.changed()
   }
@@ -2006,6 +2017,7 @@ export class Runs {
           const state = await this.blockedState(projectPath, head, listed)
           const entered = places.sessions[head] ?? places.sessions[id]
           const name = places.sessions[head]?.label ?? ''
+          this.give(head, entered?.title)
           next.set(head, {
             session: head,
             projectPath,
@@ -2523,8 +2535,9 @@ export class Runs {
     if (handle) this.taskHandles.set(handle, { session, projectPath: project, place })
     while (this.taskHandles.size > 256) this.taskHandles.delete(this.taskHandles.keys().next().value!)
     if (this.tasks.size > 256) this.tasks.delete(this.tasks.keys().next().value!)
+    this.give(session, title)
     /* Filed under its place at once, with its title, before its program has recorded it. */
-    const written = born(project, place, session, run.token, { label: title, ...(step ? { step } : {}), ...(prepare ? { prepare: true } : {}), task: true, ...(placeless ? { placeless: true } : {}), folder: run.folder ?? null })
+    const written = born(project, place, session, run.token, { label: title, title, ...(step ? { step } : {}), ...(prepare ? { prepare: true } : {}), task: true, ...(placeless ? { placeless: true } : {}), folder: run.folder ?? null })
     if (!written.ok) this.log(`claude: ${written.error}`)
     this.changed()
     this.log(`claude: a task started ${session} in ${project} with its brief as its first prompt`)
@@ -3171,7 +3184,7 @@ export class Runs {
     }
     if (top.id === id) return top
     const known = (await this.program.sessions(projectPath, [top.id])).find((one) => one.id === top.id)
-    const moved = follow(projectPath, id, top.id, { label: known?.label, lastActive: known?.lastActive })
+    const moved = follow(projectPath, id, top.id, { label: nameKept(known, this.givenTo(top.id)), lastActive: known?.lastActive })
     if (!moved.ok) this.log(`claude: ${moved.error}`)
     this.log(`claude: ${id} is a sub-agent's conversation — opened as the one that spawned it, ${top.id}, which the record now names in its place`)
     return top
@@ -3247,16 +3260,18 @@ export class Runs {
     this.learn(known)
     this.heardSaid(run, known)
     /* A new conversation is called what it is called, which may be nothing yet: never the old one's name. */
-    run.label = known?.label || (continued ? run.label : '')
+    if (continued) this.give(now, this.givenTo(was))
+    const label = nameKept(known, this.givenTo(now))
+    run.label = label || (continued ? run.label : '')
     /* Carried on: the old id is the same conversation a step behind, and is replaced wherever it is. */
     if (continued) {
-      const moved = follow(run.projectPath, was, now, { label: known?.label, lastActive: known?.lastActive })
+      const moved = follow(run.projectPath, was, now, { label, lastActive: known?.lastActive })
       if (!moved.ok) this.log(`claude: ${moved.error}`)
     }
     /* Disconnected by a person: the conversation goes on disconnected under its new id, never listed again at `run.at`. */
     const kept = stayDetached(run.projectPath, was, now)
     if (run.at && !(kept.ok && isDetached(kept.value, now))) {
-      const written = attach(run.projectPath, run.at, now, { label: known?.label, lastActive: known?.lastActive })
+      const written = attach(run.projectPath, run.at, now, { label, lastActive: known?.lastActive })
       if (!written.ok) this.log(`claude: ${written.error}`)
     }
     /* Switched: the token is the process's, and goes with it to the conversation it is on now (`passToken`). */
@@ -3668,6 +3683,19 @@ export class Runs {
     this.callIt(id, title)
   }
 
+  /** Those Kehikot gave, when it started the conversation: nothing the conversation's own record says takes their place. */
+  private readonly given = new Set<string>()
+
+  /** A conversation started with a title (`startTask`, or read back from the record) is called by it. */
+  private give(id: string, title: string | undefined): void {
+    const said = title?.replace(/\s+/g, ' ').trim()
+    if (!said) return
+    this.given.delete(id)
+    this.callIt(id, said)
+    this.given.add(id)
+    this.titled.add(id)
+  }
+
   /** What a conversation's record says it is called: its title, else the first thing said in it, and its branch. A title known is never unlearned. */
   private learn(known: Recorded | undefined): void {
     if (!known) return
@@ -3681,14 +3709,20 @@ export class Runs {
     else if (known.firstPrompt && !this.ownTitles.has(known.id)) this.callIt(known.id, known.firstPrompt)
   }
 
+  /** The title a conversation was started with, where it was. */
+  private givenTo(id: string): string | undefined {
+    return this.given.has(id) ? this.ownTitles.get(id) : undefined
+  }
+
   private callIt(id: string, words: string): void {
-    if (this.ownTitles.get(id) === words) return
+    if (this.given.has(id) || this.ownTitles.get(id) === words) return
     this.ownTitles.delete(id)
     this.ownTitles.set(id, words)
     while (this.ownTitles.size > 4096) {
       const oldest = this.ownTitles.keys().next().value!
       this.ownTitles.delete(oldest)
       this.titled.delete(oldest)
+      this.given.delete(oldest)
     }
     this.changed()
   }
@@ -3709,8 +3743,8 @@ export class Runs {
     }
     run.asked += 1
     const known = (await this.program.sessions(run.projectPath, [run.settled])).find((one) => one.id === run.settled)
-    const label = known?.label ?? ''
     this.learn(known)
+    const label = nameKept(known, this.givenTo(run.settled))
     this.heardSaid(run, known)
     if (run.place) {
       /* Started here: it belongs here from its first moment, with its token. Said in the log as the
