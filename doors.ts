@@ -3,15 +3,16 @@ import { answerMessageTool, callToken, deliveryReply, messageToolsFor, establish
 import { foldersIssue } from './folders.ts'
 import { agentSettingIssue } from 'kehikot-agent-kit/serve/settings'
 import { waitingWords } from 'kehikot-agent-kit/serve/needs-you'
+import { deleteExtra, type DeletePort } from 'kehikot-agent-kit/serve/delete-extra'
 import { SETTINGS, SETTINGS_FILE } from './settings.ts'
 import { isSetupKey, readSetup, writeSetup } from './setup.ts'
 
 import { NOWHERE, TICKET, elsewhereOf, nameKept, placeOf, sameProject, theRuns, type Elsewhere, type Run, type Runs } from './live.ts'
 import { ADOPT, DELIVER_PATH, ID, MANIFEST as DECLARED, VERSION } from './manifest.ts'
 import { isKehikkoKey, kehikkoOf, placeKey, readPlaceKey, spaceKeyOf, type Place } from './place.ts'
-import { PROGRAM, headOf, home, type Program, type Recorded, type Running, type State } from './program.ts'
+import { PROGRAM, headOf, home, recordFile, type Program, type Recorded, type Running, type State } from './program.ts'
 import { inRecordedFolders } from './runFolder.ts'
-import { PLACE_TOKEN, WHERE, assign, detach, follow, homeOf, isDetached, listedAt, ownOf, primePlaces, projectRoot, projectRootLater, readPlaces, readSettings, recordedIds, rekey, sessionsAt, settingsWritten, writeSettings, type NamedPlace, type Places, type Settings } from './record.ts'
+import { PLACE_TOKEN, WHERE, assign, detach, disconnect, follow, homeOf, isCleared, isDetached, listedAt, ownOf, primePlaces, projectRoot, projectRootLater, readPlaces, readSettings, recordedIds, rekey, sessionsAt, settingsWritten, writeSettings, type NamedPlace, type Places, type Settings } from './record.ts'
 import { enable, enabled, hookCommand, settingsFile } from './hook.ts'
 import { here } from './here.ts'
 import { placeSpace } from './spaces.ts'
@@ -168,6 +169,8 @@ export interface Row {
    * list agrees with the file.
    */
   missing?: true
+  /** A run Kehikot started for the space: listed while it is not done, and never what the place opens. */
+  task?: true
   /**
    * Set when Claude Code is running it in a process this module did not
    * start, as the program itself said a moment ago (`agents --json`):
@@ -423,6 +426,8 @@ export async function listing(
       ...stated(run),
       /* Neither the program's nor running: all there is of it here is the row in the record. */
       ...(known.has(id) || run ? {} : { missing: true as const }),
+      /* A run Kehikot started for the space: never what the place opens, and gone from it once done (the agent kit's `record/runs`). */
+      ...(kept?.task && !kept.kept ? { task: true as const } : {}),
       ...besides(id, run, running, runs),
     }
   }
@@ -431,7 +436,7 @@ export async function listing(
   for (const run of live) {
     const id = run.settled ?? run.id
     /* One a person disconnected is not put back by its run still going. */
-    if (ours(run) && run.key === key && !here.includes(id) && !isDetached(read.value, id)) here.push(id)
+    if (ours(run) && run.key === key && !here.includes(id) && !isDetached(read.value, id) && !isCleared(read.value, id)) here.push(id)
   }
 
   const install = program.install()
@@ -1074,7 +1079,65 @@ async function answerAt(
     return written.ok ? ok({ ok: true }) : bad(written.error)
   }
 
+  /* Delete one of a place's other conversations (the agent kit's `deleteExtra`): asked once, then done. */
+  if (path === '/api/delete-other' && method === 'POST') {
+    const id = typeof body?.session === 'string' ? body.session : ''
+    const key = typeof body?.key === 'string' ? body.key : ''
+    if (!PROGRAM.isId(id)) return bad('that is not a session id')
+    if (!readPlaceKey(key)) return bad('that is not a place this module wrote')
+    const root = projectRoot(typeof body?.projectPath === 'string' ? body.projectPath : null)
+    if (!root.ok) return bad(root.error)
+    const answer = await deleteExtra(deletePort(), { projectPath: root.value, key, session: id, confirm: body?.confirm === true })
+    if (answer.outcome === 'deleted') theRuns().told(root.value)
+    return ok({ ok: true, ...answer })
+  }
+
   return bad('not here', 404)
+}
+
+/**
+ * What Delete needs of this module: the record, what is running, and Claude Code's own record of the conversation.
+ * Claude Code's command line deletes no single conversation (`claude purge` takes a whole project's), so its
+ * transcript is left where it is, and said.
+ */
+export function deletePort(): DeletePort {
+  const entryOf = (projectPath: string, id: string) => {
+    const read = readPlaces(projectPath)
+    return read.ok && Object.hasOwn(read.value.sessions, id) ? read.value.sessions[id]! : undefined
+  }
+  const left = async (projectPath: string, id: string) => {
+    const file = await recordFile(projectPath, id)
+    return { removed: [], left: file ? [file] : [] }
+  }
+  return {
+    program: 'Claude Code',
+    place(projectPath, key) {
+      const read = readPlaces(projectPath)
+      if (!read.ok) return null
+      return { sessions: sessionsAt(read.value, key), own: ownOf(read.value, key) }
+    },
+    async title(projectPath, id) {
+      const one = entryOf(projectPath, id)
+      const kept = theRuns().find(id)?.label || one?.title || one?.label
+      if (kept) return kept
+      /* Connected from elsewhere: what Claude Code calls it. */
+      return (await PROGRAM.sessions(projectPath, [id])).find((said) => said.id === id)?.label ?? ''
+    },
+    doing(projectPath, id) {
+      const state = theRuns().find(id)?.state ?? null
+      const one = entryOf(projectPath, id)
+      if (state === 'working' || (state === null && (one?.working || one?.stated?.state === 'working'))) return 'working'
+      if (state === 'needs-you' || (state === null && one?.stated?.state === 'needs-you')) return 'needs-you'
+      return null
+    },
+    decisionWaiting: (projectPath, id) => Boolean(entryOf(projectPath, id)?.decision),
+    wouldForget: left,
+    disconnect: (projectPath, id) => {
+      const written = disconnect(projectPath, id)
+      return written.ok ? { ok: true } : written
+    },
+    forget: left,
+  }
 }
 
 /**
