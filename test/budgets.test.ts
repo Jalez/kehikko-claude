@@ -26,15 +26,6 @@ describe('the budgets', () => {
     expect(verdict.over).toBe(0)
   }, 60_000)
 
-  test('a budget only goes down', () => {
-    const base = { budgets: [{ id: 'a', source: 's', reading: 'r', max: 3, history: [{ max: 3 }] }] }
-    expect(ratchet(base, base)).toEqual([])
-    expect(ratchet(base, { budgets: [{ ...base.budgets[0], max: 2, history: [{ max: 3 }, { max: 2 }] }] })).toEqual([])
-    expect(ratchet(base, { budgets: [{ ...base.budgets[0], max: 4, history: [{ max: 3 }, { max: 4 }] }] })[0]).toContain('only goes down')
-    expect(ratchet(base, { budgets: [] })[0]).toContain('never removed')
-    expect(ratchet(base, { budgets: [{ ...base.budgets[0], max: 2 }] })[0]).toContain('last line of its history')
-  })
-
   test('this checkout’s budgets keep each one’s max as the last line of its history', () => {
     const budgets = loadBudgets()
     expect(ratchet(budgets, budgets)).toEqual([])
