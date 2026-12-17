@@ -237,7 +237,7 @@ export interface SessionEntry {
   /** When this module last woke it after a restart had cut it off; `told` once the person has had it on screen. */
   resumed?: { at: string; told?: boolean }
   /**
-   * Its background tasks that were cut off or failed, as its transcript says (cutoff.ts): read up
+   * Its background tasks that were cut off, as its transcript says (cutoff.ts): read up
    * to `through` (ms), so each is said once; `open` until the person moves the conversation on.
    */
   cutOff?: { through: number; open: CutOff[] }
@@ -1031,13 +1031,13 @@ function decisionOf(raw: { at?: unknown; text?: unknown; choices?: unknown } | u
   return { at: raw.at, text: raw.text.slice(0, 1000), choices: choices.success ? choices.data : [] }
 }
 
-/** A cut-off mark as read back, or null for anything that is not one. At most eight tasks are kept open. */
+/** A cut-off mark as read back, or null for anything that is not one. At most eight tasks are kept open; one kept as failed, by a release before 1.68.1, is dropped. */
 function cutOffOf(raw: { through?: unknown; open?: unknown } | undefined): { through: number; open: CutOff[] } | null {
   if (!raw || typeof raw.through !== 'number' || !Number.isFinite(raw.through)) return null
   const open = Array.isArray(raw.open)
     ? raw.open.flatMap((one: unknown): CutOff[] => {
         const said = one as Partial<CutOff> | null
-        if (!said || typeof said.at !== 'number' || typeof said.summary !== 'string' || (said.kind !== 'ended' && said.kind !== 'stopped' && said.kind !== 'failed')) return []
+        if (!said || typeof said.at !== 'number' || typeof said.summary !== 'string' || (said.kind !== 'ended' && said.kind !== 'stopped')) return []
         return [{ at: said.at, kind: said.kind, summary: said.summary.slice(0, 200), tasks: typeof said.tasks === 'number' && said.tasks > 0 ? Math.min(99, Math.trunc(said.tasks)) : 1 }]
       })
     : []

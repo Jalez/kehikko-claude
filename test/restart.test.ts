@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { answer } from '../doors.ts'
 import { RESUME_LINE, Runs, TICKET, headless, placeName, type Pty, type Run, type Viewer } from '../live.ts'
 import { PROGRAM, recordDirs, type Active, type Backgrounded, type Program, type Recorded } from '../program.ts'
-import { born, markSession, note, readPlaces, readSettings, tokenFor, writeSettings, type NamedPlace } from '../record.ts'
+import { born, flushRecord, markSession, note, readPlaces, readSettings, rereadRecord, tokenFor, writeSettings, type NamedPlace } from '../record.ts'
 import { freshToken } from '../doorConfig.ts'
 import { skillDeclarations } from '../skills.ts'
 import { placeKey } from '../place.ts'
@@ -454,7 +454,7 @@ describe('a conversation a restart cut off mid-turn', () => {
   })
 })
 
-describe('background work cut off or failed: a "needs you" line in the Inbox', () => {
+describe('background work cut off: a quiet line in the Inbox', () => {
   const setUp = (rows: string[]) => {
     const m = machine()
     const dir = project()
@@ -472,7 +472,7 @@ describe('background work cut off or failed: a "needs you" line in the Inbox', (
     await one.runs.recovered(dir)
     const row = one.runs.activity(dir).find((item) => item.id === `cut-off:${A}`)
     expect(row).toMatchObject({
-      state: 'attention',
+      state: 'done',
       label: "tighten the methods: 2 background tasks didn't finish before the session ended",
       place: { epic: 'thesis', parts: ['methods'], kehikko: '4072c9e5' },
       since: Date.parse(new Date(now - 59_000).toISOString()),
@@ -480,8 +480,9 @@ describe('background work cut off or failed: a "needs you" line in the Inbox', (
     })
     expect(row!.detail).toContain(SHELL_CUT)
     expect(row!.detail).toContain('Background agent "Claude: Inbox alert for interrupted work"')
-    /* Attention is first in the list. */
-    expect(one.runs.activity(dir)[0]!.id).toBe(`cut-off:${A}`)
+    /* A quiet line: it asks nothing of the person. */
+    expect(row!.question).toBeUndefined()
+    expect(one.runs.activity(dir).some((item) => item.state === 'attention')).toBe(false)
   })
 
   test('a conversation with only the name it was given is called by its own title', async () => {
@@ -493,14 +494,24 @@ describe('background work cut off or failed: a "needs you" line in the Inbox', (
     expect(one.runs.activity(dir).find((item) => item.id === `cut-off:${A}`)?.label).toStartWith('Own title: ')
   })
 
-  test('a failed command (exit 1) is said; a success is not', async () => {
+  test('a failed command (a CI watch that ended red) is its agent’s business: never said to the person, nor one an earlier release kept', async () => {
     const { m, dir } = setUp([notified(now - 60_000, 'completed', 'Background command "x" completed (exit code 0)'), notified(now - 50_000, 'failed', FAILED.replace(/"/g, '&quot;'))])
     const one = m.module()
     one.runs.know(dir)
     await one.runs.recovered(dir)
-    const row = one.runs.activity(dir).find((item) => item.id === `cut-off:${A}`)
-    expect(row?.label).toBe('tighten the methods: 1 background task failed')
-    expect(row?.detail).toBe(FAILED)
+    const alarms = (runs: Runs) => runs.activity(dir).filter((item) => item.state === 'attention' || item.id.startsWith('cut-off:'))
+    expect(alarms(one.runs)).toEqual([])
+    /* As an update finds it: in the file an earlier release wrote. */
+    await flushRecord()
+    const file = join(dir, '.kehikot', 'claude', 'places.json')
+    const kept = JSON.parse(readFileSync(file, 'utf8'))
+    kept.sessions[A].cutOff = { through: now - 50_000, open: [{ at: now - 50_000, kind: 'failed', summary: FAILED, tasks: 1 }] }
+    writeFileSync(file, JSON.stringify(kept))
+    await rereadRecord(dir)
+    const updated = m.module()
+    updated.runs.know(dir)
+    await updated.runs.recovered(dir)
+    expect(alarms(updated.runs)).toEqual([])
   })
 
   test('only successes: nothing is said', async () => {
@@ -597,10 +608,10 @@ describe('background work cut off or failed: a "needs you" line in the Inbox', (
     restarted.runs.know(dir)
     await restarted.runs.recovered(dir)
     expect(restarted.runs.activity(dir).some((item) => item.id === `cut-off:${A}`)).toBe(false)
-    appendFileSync(file, `${notified(now - 10_000, 'failed', FAILED)}\n`)
+    appendFileSync(file, `${notified(now - 10_000, 'stopped', SHELL_CUT)}\n`)
     await restarted.runs.readCutOffs(dir, true)
     const back = restarted.runs.activity(dir).find((item) => item.id === `cut-off:${A}`)
-    expect(back?.label).toBe('tighten the methods: 1 background task failed')
+    expect(back?.label).toBe("tighten the methods: 1 background task didn't finish before the session ended")
   })
 
   test('a conversation that belongs to no place has no line: there is nowhere to send the person', async () => {
@@ -626,7 +637,7 @@ describe('an Inbox line about a conversation ends once the person is in it', () 
       entry.background = true
       return true
     })
-    const file = transcript(dir, A, [typed(at - 60_000), notified(at, 'failed', FAILED)])
+    const file = transcript(dir, A, [typed(at - 60_000), notified(at, 'stopped', SHELL_CUT)])
     return { m, dir, file }
   }
   const hasCutOff = (runs: Runs, dir: string) => runs.activity(dir).some((row) => row.id === `cut-off:${A}`)

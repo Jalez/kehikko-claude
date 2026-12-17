@@ -436,18 +436,18 @@ reported as failed, with what to do.
   View menu turns this off for the project (a person's toggle: no agent can press it; kept in
   `.kehikot/claude/settings.json`). The same switch is in Kehikot itself — the gear on Claude's
   container, "Settings…" in its Frame menu, and Settings › Modules — and is the person's there too.
-- **Background work that did not finish, or failed.** Each conversation's transcript is read for
+- **Background work that did not finish.** Each conversation's transcript is read for
   Claude Code's task notifications (`cutoff.ts` lists the shapes): a background shell command or agent
-  that *didn't finish before the previous session ended*, a command that failed (a non-zero exit below
-  128), an agent that failed, a task stopped for time or memory. Each such task raises ONE *needs you*
-  line for the conversation, at its place — *"<conversation>: 2 background tasks didn't finish before
+  that *didn't finish before the previous session ended*, a task stopped for time or memory. Each such
+  task raises ONE quiet *finished* line, which asks nothing of the person, for the conversation, at its place — *"<conversation>: 2 background tasks didn't finish before
   the session ended"*, the summaries in its detail — once: the record keeps how far it has read. It
   goes when the person is in the conversation after it — a prompt in its transcript, typing in this
   module's terminal, or the conversation going to work more than 30 seconds after it (sooner is
   Claude answering the notification itself) — whichever process runs it, or when they dismiss it.
   The same goes for a *needs you* line and a *resumed after Kehikot restarted* line (for which only
   the person's prompt or typing counts: the module's own sentence starts that turn). Successes, what the
-  person or Claude stopped on purpose, commands ended by a signal and watchers are not said. It is
+  person or Claude stopped on purpose and watchers are not said, nor is a command or an agent that
+  failed: its own agent is told, and a CI watch that ends red is what it was started to hear. It is
   read when the module starts, so what happened while it was down is said too.
 
 ### No limit, and nothing to tidy

@@ -1,8 +1,8 @@
 import { isResumeLine } from 'kehikot-module-protocol'
 
 /**
- * What a conversation's own record says about its background work: the tasks that were cut off
- * or failed, whether the person has moved on since, and whether its last turn ended.
+ * What a conversation's own record says about its background work: the tasks that were cut off,
+ * whether the person has moved on since, and whether its last turn ended.
  *
  * ## What is read, and it is the whole list
  *
@@ -25,8 +25,6 @@ import { isResumeLine } from 'kehikot-module-protocol'
  *     stopped    N background shell command tasks didn't finish before the previous session ended. …   ended
  *     stopped    Background agent "…" didn't finish before the previous session ended                ended
  *     stopped    N background agents didn't finish before the previous session ended: …              ended
- *     failed     Background command "…" failed with exit code N          (N below 128)               failed
- *     failed     Agent "…" failed: Agent stalled: no progress for 600s (…) / terminated early …       failed
  *     killed     Background command "…" was stopped after reaching its background time limit        stopped
  *     killed     Background command "…" was stopped because the system is running low on memory      stopped
  *     killed     Agent "…" was stopped: Auto mode is unavailable: …                                  stopped
@@ -34,7 +32,7 @@ import { isResumeLine } from 'kehikot-module-protocol'
  * and what is NOT counted:
  *
  *     completed  Agent "…" finished / Background command "…" completed (exit code N)   a success, whatever N
- *     failed     Background command "…" failed with exit code 143 (130, 137, 144…)    ended by a signal: stopped on purpose
+ *     failed     Background command "…" failed with exit code N / Agent "…" failed: …    the agent's own news: it is told, and goes on
  *     killed     Background command "…" was stopped / Agent "…" was stopped by user / by Claude   stopped on purpose
  *     failed     Monitor "…" script failed (exit N)                                   a watcher, not work
  *     (none)     Background agent "…" was restarted after the previous session ended  it runs again
@@ -46,7 +44,7 @@ import { isResumeLine } from 'kehikot-module-protocol'
  */
 
 /** Which way a task did not finish. */
-export type CutKind = 'ended' | 'stopped' | 'failed'
+export type CutKind = 'ended' | 'stopped'
 
 export interface CutOff {
   /** When the notification was written, in milliseconds. */
@@ -73,12 +71,7 @@ const unescaped = (text: string): string =>
 export function judged(status: string, summary: string): CutKind | null {
   if (/^Monitor\b/.test(summary)) return null
   if (/didn['’]t finish before the previous session ended/.test(summary)) return status === 'stopped' || status === '' ? 'ended' : null
-  if (status === 'failed') {
-    const code = /failed with exit code (-?\d+)/.exec(summary)
-    /* 128 and above is a signal: a command stopped with KillShell or TaskStop ends 143 or 144. */
-    if (code && Number(code[1]) >= 128) return null
-    return 'failed'
-  }
+  /* One that failed is its agent's business, never the person's: a CI watch that ends red is what it was started to hear. */
   if (status === 'killed' || status === 'stopped') {
     if (/stopped by (user|Claude)\b/.test(summary)) return null
     if (/was stopped\.?$/.test(summary.trim())) return null
@@ -131,7 +124,7 @@ function notification(row: Row): string | null {
   return text
 }
 
-/** Every background task the transcript (or a tail of it) says was cut off or failed, oldest first. */
+/** Every background task the transcript (or a tail of it) says was cut off, oldest first. */
 export function cutOffs(text: string): CutOff[] {
   const out: CutOff[] = []
   for (const row of rows(text)) {
@@ -224,10 +217,8 @@ export function cutOffWords(open: readonly CutOff[]): { said: string; detail: st
   const said =
     kinds.size === 1 && kinds.has('ended')
       ? `${tasks} didn't finish before the session ended`
-      : kinds.size === 1 && kinds.has('failed')
-        ? `${tasks} failed`
-        : kinds.size === 1 && kinds.has('stopped')
-          ? `${tasks} ${count === 1 ? 'was' : 'were'} stopped before finishing`
-          : `${tasks} ${count === 1 ? 'was' : 'were'} cut off or failed`
+      : kinds.size === 1 && kinds.has('stopped')
+        ? `${tasks} ${count === 1 ? 'was' : 'were'} stopped before finishing`
+        : `${tasks} ${count === 1 ? 'was' : 'were'} cut off`
   return { said, detail: open.map((one) => one.summary).join('; ') }
 }
