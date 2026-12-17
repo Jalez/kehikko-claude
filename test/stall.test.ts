@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 
-import { during, plain, startStallLog } from '../stall.ts'
+import { during, plain, startStallLog, stir } from '../stall.ts'
 
 /*
  * The stall log (stall.ts): a held thread is said, with what was under way, and nothing of anybody's.
@@ -56,6 +56,45 @@ describe('the stall log', () => {
       log.stop()
     }
     expect(lines.join('\n')).toContain('socket: open a session (')
+  })
+
+  test('the clock sleeps while nothing happens, and wakes for work and for a terminal that prints', async () => {
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+    const hold = (ms: number) => {
+      const end = performance.now() + ms
+      while (performance.now() < end) {
+        /* Held on purpose. */
+      }
+    }
+    const lines: string[] = []
+    const log = startStallLog((line) => lines.push(line), { heldMs: 100, everyMs: 20, tailMs: 60, waitMostMs: 200 })
+    try {
+      expect(log.ticking()).toBe(true)
+      await wait(150)
+      expect(log.ticking()).toBe(false)
+      /* Asleep, then a request that holds the thread at once: said all the same. */
+      during('GET /api/sessions', () => hold(200))
+      await wait(40)
+      expect(lines.length).toBe(1)
+      expect(lines[0]).toContain('GET /api/sessions (')
+      await wait(150)
+      expect(log.ticking()).toBe(false)
+      /* A terminal prints, and what that sets off holds the thread. */
+      stir()
+      setTimeout(() => hold(200), 10)
+      await wait(260)
+      expect(lines.length).toBe(2)
+      /* One thing under way for long keeps the clock for its first while only. */
+      const long = during('socket: install', () => wait(500))
+      await wait(120)
+      expect(log.ticking()).toBe(true)
+      await wait(230)
+      expect(log.ticking()).toBe(false)
+      await long
+      expect(log.ticking()).toBe(true)
+    } finally {
+      log.stop()
+    }
   })
 
   test('a label carries no id, token or long number', () => {
