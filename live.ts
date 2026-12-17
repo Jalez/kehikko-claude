@@ -3890,15 +3890,21 @@ export class Runs {
    * `tell_finished` from a conversation placed with this module after it started (protocol 2.99.0): it
    * has no token on its door's URL, so it gives its key (`placeToken`), and no run here holds it. Its
    * record is found by the key, and how its turn ended is its own Inbox line, as a run's would be.
-   * Null for a key no record of a known project holds.
+   * Null for a key no record of a known project holds, with a line in the log (never the key).
+   *
+   * A conversation this module runs in the background comes here too, when no view of it is open: after a
+   * restart nothing here holds it. Its kept folder says its project, which this process may not have been
+   * told of yet (#196).
    */
   tellAdopted(token: string, kind: string, label: string): string | null {
     if (!PLACE_TOKEN.test(token) || !(TURN_KINDS as readonly string[]).includes(kind)) return null
-    const projects = [...new Set([...(placedKeys.has(token) ? [placedKeys.get(token)!] : []), ...this.projects])]
+    const keptIn = keptPlace(keptDirOf(token, this.options.configBase, this.host()))?.projectPath
+    const projects = [...new Set([...(placedKeys.has(token) ? [placedKeys.get(token)!] : []), ...(keptIn ? [keptIn] : []), ...this.projects])]
     for (const projectPath of projects) {
       const read = readPlaces(projectPath)
       const hit = read.ok ? byToken(read.value, token) : null
       if (!read.ok || !hit) continue
+      this.know(projectPath)
       const words = label.replace(/\s+/g, ' ').trim().slice(0, kind === 'needs-decision' ? 1000 : 120)
       const told = { kind: kind as TurnKind, label: words }
       const end = turnEnd({ told, waking: 0 })
@@ -3938,6 +3944,7 @@ export class Runs {
       const stands = listed.includes(row) || listed.some((one) => one.id === hit.id) ? (this.shownIn(projectPath) ? 'now' : 'kept') : 'nowhere'
       return endReply(told.kind, stands)
     }
+    this.log(`claude: a tell_finished was refused: its key is in no record of the ${projects.length} project${projects.length === 1 ? '' : 's'} looked in (${keptIn ? 'its kept folder names one of them' : 'no kept folder names its project'})`)
     return null
   }
 
@@ -4683,15 +4690,23 @@ const HELD = Symbol.for('kehikot.claude.runs')
  * be a second, empty one, with the first one's sessions still running and
  * nothing left that could find or end them.
  */
+/** How many times in a row a host's refusal of which projects is put down to its not having read this module's manifest yet (`keptProjects`). */
+export const GRANT_TRIES = 8
+
 /**
  * The projects this module keeps its folder in, asked of the host at start and on a slow clock
  * (`projects.mine`, protocol 2.76.0), each taken in as if a page framed in it had asked (`know`).
  * Without it, after a restart, the asleep conversations of a project nobody has opened since are not
  * listed for delivery, so a message to one waits until the person opens that project. A host too
- * old to answer, or one that does not grant `agents:message`, is asked no more: a project is then
- * known when it is opened, as before.
+ * old to answer is asked no more: a project is then known when it is opened, as before.
+ *
+ * A refusal of the grant is not taken at its word at once: this module's manifest asks for
+ * `agents:message`, and a host that has not read it yet, as this module starts, says it does not
+ * (#196). It is asked again on the retry clock, and believed after `GRANT_TRIES` in a row.
  */
 export function keptProjects(runs: Pick<Runs, 'know'>, options: Partial<Omit<KnownProjectsOptions, 'know'>> = {}): KnownProjects {
+  const ask = options.ask ?? (() => askHost('projects.mine', {}, { module: ID }))
+  let refusals = 0
   return watchKnownProjects({
     module: ID,
     know: (path) => {
@@ -4699,6 +4714,12 @@ export function keptProjects(runs: Pick<Runs, 'know'>, options: Partial<Omit<Kno
       if (root.ok) runs.know(root.value)
     },
     ...options,
+    ask: async () => {
+      const asked = await ask()
+      refusals = !asked.ok && asked.refused === 'grant' ? refusals + 1 : 0
+      /* Without `refused` it reads as a host that has not answered yet. */
+      return refusals > 0 && refusals < GRANT_TRIES && !asked.ok ? { ok: false, why: asked.why } : asked
+    },
   })
 }
 

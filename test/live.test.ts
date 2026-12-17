@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { listing, runOf, type Listing } from '../doors.ts'
-import { CLOSED, Runs, TYPING_QUIET_MS, activityRows, deliveryOf, inboxLabel, keptProjects, placeName, recordRows, sameProject, TELL_ENV, TICKET, headless, opening, quoted, readPlace, tellLine, type Follower, type RunsOptions, type Notice, type Opening, type Pty, type Run, type Stated, type Viewer } from '../live.ts'
+import { CLOSED, Runs, TYPING_QUIET_MS, activityRows, deliveryOf, inboxLabel, GRANT_TRIES, keptProjects, placeName, recordRows, sameProject, TELL_ENV, TICKET, headless, opening, quoted, readPlace, tellLine, type Follower, type RunsOptions, type Notice, type Opening, type Pty, type Run, type Stated, type Viewer } from '../live.ts'
 import { olderKey, placeKey } from '../place.ts'
 import { RESEARCH_LINE, SELF as CONTEXT_SELF, unguardedHook, type GuardAnswer } from '../context.ts'
 import { WORK_QUEUE_FRESH_MS } from '../workQueue.ts'
@@ -2240,6 +2240,26 @@ describe('the activity list a page passes to the host', () => {
         expect(w.runs.tellAdopted(token, 'done', 'checked')!).toBe('Noted. The Inbox tells the person the work is finished now.')
         expect(lists_.at(-1)!.find((one) => one.id === A)).toMatchObject({ state: 'done', label: 'checked' })
         expect(w.runs.tellAdopted(token, 'research-complete', 'Protocol audit')!).toContain('“Research complete” in the Inbox now')
+      })
+
+      test('a conversation started here, after a restart, in a project nobody has opened since: its kept folder names the project (#196)', async () => {
+        const { dir } = await going()
+        const token = adopted(dir)
+        const base = project()
+        /* A restart: a new process, told of no project, with no view of the conversation. */
+        const again = world({ ...TOLD, configBase: base })
+        again.records(dir, A, 'tighten the methods')
+        expect(again.runs.tellAdopted(token, 'done', 'checked')).toBeNull()
+        await writeKeptPlace(keptDirOf(token, base), { projectPath: dir, projectId: null, key: placeKey(HERE) })
+        expect(again.runs.tellAdopted(token, 'done', 'checked')!).toContain('Noted.')
+        expect(again.runs.activity(dir).find((one) => one.id === A)).toMatchObject({ state: 'done', label: 'checked' })
+        /* The folder alone is not enough: the project's record must hold the key. */
+        const other = freshToken()
+        await writeKeptPlace(keptDirOf(other, base), { projectPath: dir, projectId: null, key: placeKey(HERE) })
+        expect(again.runs.tellAdopted(other, 'done', 'checked')).toBeNull()
+        const line = again.logged.filter((one) => one.includes('tell_finished')).at(-1)!
+        expect(line).toContain('1 project')
+        expect(line).not.toContain(other)
       })
 
       test('no page of the project in Kehikot: kept, and not said to be there now', async () => {
@@ -4681,6 +4701,32 @@ describe('a message is typed into its session (protocol 2.48.0)', () => {
     const kept = keptProjects(again.runs, { ask: async () => ({ ok: false, why: 'old', reason: 'unknown-method', declined: 'host-too-old', since: '2.76.0' }) })
     expect((await kept.tick()).said).toBe('never')
     expect(again.runs.deliverySessions().some((s) => s.key === A)).toBe(false)
+  })
+
+  test('a host that has not read what this module asks for yet: asked again, and the project is known (#196)', async () => {
+    const { dir, w } = await reporting()
+    tokenFor(dir, A, freshToken)
+    w.ptys[0]!.ends(0)
+    await settle()
+    const again = world({ tells: true, port: 4999 })
+    again.records(dir, A, 'tighten the methods')
+    const refused = { ok: false as const, why: 'This module’s manifest does not ask for agents:message', refused: 'grant' as const }
+    let asks = 0
+    const kept = keptProjects(again.runs, { retryMs: 5, ask: async () => (asks++ === 0 ? refused : { ok: true, data: { projects: [{ path: dir, name: 'p' }] } }) })
+    kept.start()
+    for (let n = 0; n < 100 && kept.known().length === 0; n++) await new Promise((done) => setTimeout(done, 5))
+    kept.stop()
+    expect(kept.known()).toEqual([dir])
+    expect(again.runs.deliverySessions().some((s) => s.key === A)).toBe(true)
+  })
+
+  test('a host that goes on refusing which projects is asked no more after a while', async () => {
+    const { w } = await reporting()
+    let asks = 0
+    const kept = keptProjects(w.runs, { ask: async () => (asks++, { ok: false, why: 'not declared', refused: 'grant' }) })
+    const said: string[] = []
+    for (let n = 0; n < GRANT_TRIES; n++) said.push((await kept.tick()).said)
+    expect(said).toEqual([...Array(GRANT_TRIES - 1).fill('not-now'), 'never'])
   })
 
   test('a view of a session started elsewhere is not its own', async () => {
