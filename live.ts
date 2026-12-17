@@ -50,7 +50,7 @@ import { ID } from './manifest.ts'
 import { ToolCalls } from './toolCalls.ts'
 import { stepRecorder } from './stepRecord.ts'
 import { QuestionWakes, answersQuestion } from 'kehikot-agent-kit/serve/answer-wake'
-import { during } from './stall.ts'
+import { during, stir } from './stall.ts'
 import { tailVerdict, type Verdict } from './blocked.ts'
 import { boxOnScreen, type BufferedTerminal } from './promptBox.ts'
 import { fenced, sayable } from 'kehikot-agent-kit/run/fence'
@@ -3638,6 +3638,7 @@ export class Runs {
     let askAgain: ReturnType<typeof setTimeout> | null = null
     const unsettled = () => run.what === 'session' && (!run.settled || (!run.label && run.asked < LABEL_TRIES))
     run.pty.onData((chunk) => {
+      stir()
       run.stirredAt = this.now()
       run.printedAt = run.stirredAt
       run.screen.write(chunk)

@@ -3,7 +3,9 @@
  * noticing (`HELD_MS`), naming what was under way. The host gives a module a few seconds to answer and then shows
  * it as not answering; on a work computer that was this module, and nothing said why. With this line, its log does.
  *
- * How: a clock that should tick every `EVERY_MS` (unref'd: it never keeps the process up). When a tick comes late,
+ * How: a clock that should tick every `EVERY_MS` (unref'd: it never keeps the process up) while there is something to
+ * time: work begun with `during` (its first `WAIT_MOST_MS`), a terminal that prints (`stir`), and `TAIL_MS` after either.
+ * It sleeps otherwise: ticking always, it woke an idle computer 600 times a minute. When a tick comes late,
  * the thread was busy with something synchronous for that long — the lateness is how long, give or take one tick.
  * What was under way is what was begun with `during` and not yet finished, and the last thing begun: a request's
  * method and path (ids taken out), or a phase such as a launch. Never a file's contents, a title, a project's path
@@ -14,6 +16,10 @@
 export const HELD_MS = 200
 /** How often the clock ticks: a hold longer than `HELD_MS + EVERY_MS` is always caught. */
 export const EVERY_MS = 100
+/** How long the clock goes on after the last thing begun, finished or printed: what those set off is still timed. */
+export const TAIL_MS = 1000
+/** How long one thing under way keeps the clock going: an install or a held answer waits far longer than it works. */
+export const WAIT_MOST_MS = 5000
 
 interface Under {
   label: string
@@ -29,11 +35,19 @@ const ENDED_KEPT = 16
 let next = 0
 let last: Under | null = null
 
+/** Wakes the clock; null while no stall log runs. */
+let wake: (() => void) | null = null
+/** Something happens on this thread that `during` does not name: a terminal printed. The clock runs for `TAIL_MS`. */
+export function stir(): void {
+  wake?.()
+}
+
 function finish(id: number): void {
   const entry = under.get(id)
   if (!entry) return
   under.delete(id)
   entry.ended = performance.now()
+  stir()
   ended.push(entry)
   if (ended.length > ENDED_KEPT) ended.shift()
 }
@@ -44,6 +58,7 @@ export function during<T>(label: string, run: () => T): T {
   const entry: Under = { label: plain(label), since: performance.now(), ended: null }
   under.set(id, entry)
   last = entry
+  stir()
   let answer: T
   try {
     answer = run()
@@ -76,25 +91,52 @@ export function stallLine(heldMs: number, now = performance.now()): string {
   return `claude: the event loop was held for about ${Math.round(heldMs)} ms; under way: ${said.length ? said.join(', ') : 'nothing'}; last begun: ${begun}`
 }
 
-/** Start the clock. `stop` ends it. One per process: a second start is the first's. */
-let running: { stop: () => void } | null = null
-export function startStallLog(log: (line: string) => void, options: { heldMs?: number; everyMs?: number } = {}): { stop: () => void } {
+export interface StallLog {
+  stop(): void
+  /** Whether the clock ticks now. */
+  ticking(): boolean
+}
+
+/** Start the log. Its clock ticks only while there is something to time. `stop` ends it. One per process: a second start is the first's. */
+let running: StallLog | null = null
+export function startStallLog(log: (line: string) => void, options: { heldMs?: number; everyMs?: number; tailMs?: number; waitMostMs?: number } = {}): StallLog {
   if (running) return running
   const heldMs = options.heldMs ?? HELD_MS
   const everyMs = options.everyMs ?? EVERY_MS
-  let expected = performance.now() + everyMs
-  const timer = setInterval(() => {
+  const tailMs = options.tailMs ?? TAIL_MS
+  const waitMostMs = options.waitMostMs ?? WAIT_MOST_MS
+  let expected = 0
+  let stirred = 0
+  let timer: ReturnType<typeof setInterval> | null = null
+  const rest = () => {
+    if (timer) clearInterval(timer)
+    timer = null
+  }
+  const tick = () => {
     const now = performance.now()
     const late = now - expected
     expected = now + everyMs
     if (late > heldMs) log(stallLine(late, now))
-  }, everyMs)
-  timer.unref?.()
+    if (now - stirred <= tailMs) return
+    for (const one of under.values()) if (now - one.since <= waitMostMs) return
+    rest()
+  }
+  wake = () => {
+    stirred = performance.now()
+    if (timer) return
+    expected = stirred + everyMs
+    timer = setInterval(tick, everyMs)
+    timer.unref?.()
+  }
+  /* A start is work too: what it sets off is timed. */
+  wake()
   running = {
     stop: () => {
-      clearInterval(timer)
+      rest()
+      wake = null
       running = null
     },
+    ticking: () => timer !== null,
   }
   return running
 }
