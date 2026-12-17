@@ -264,6 +264,8 @@ export interface SessionEntry {
    * Written once, when the task starts; a conversation the person opened never has it.
    */
   task?: true
+  /** The title Kehikot started it with (`agent.tasks`'s `start`): what it is called until the person renames it. Written once, when it is born. */
+  title?: string
   /**
    * The folder it was started in (protocol 2.117.0, `agent.tasks`'s `start { folder }`): the space's worktree, by its
    * real path. Every lookup and every resume of it is in this folder (the kit's `serve/folder`); absent, the project's.
@@ -421,6 +423,7 @@ export function follow(projectPath: string | null | undefined, from: string, to:
     if (was?.prepare) now.prepare = true
     /* And one started for a space is still that space's run. */
     if (was?.task) now.task = true
+    if (was?.title && !now.title) now.title = was.title
     /* It goes on in the folder it ran in. */
     if (was?.folder && !now.folder) now.folder = was.folder
     /* Its question too: asked by the conversation, not by the step behind it. */
@@ -711,6 +714,7 @@ function describe(places: Places, id: string, about: { label?: string; lastActiv
     ...(was?.step ? { step: was.step } : {}),
     ...(was?.prepare ? { prepare: true as const } : {}),
     ...(was?.task ? { task: true as const } : {}),
+    ...(was?.title ? { title: was.title } : {}),
     ...(was?.folder ? { folder: was.folder } : {}),
   }
 }
@@ -968,6 +972,7 @@ function tidy(raw: unknown): Places {
         step?: unknown
         prepare?: unknown
         task?: unknown
+        title?: unknown
         folder?: unknown
       }
       const via = entry.seen?.via
@@ -997,6 +1002,7 @@ function tidy(raw: unknown): Places {
         ...(stepOf(entry.step) ? { step: stepOf(entry.step)! } : {}),
         ...(entry.prepare === true ? { prepare: true as const } : {}),
         ...(entry.task === true ? { task: true as const } : {}),
+        ...(typeof entry.title === 'string' && entry.title ? { title: entry.title.slice(0, 200) } : {}),
         ...folderOf(entry),
       }
     }
