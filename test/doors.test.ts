@@ -254,7 +254,7 @@ describe('the MCP door', () => {
     process.env.KEHIKOT_ORIGINS = 'http://127.0.0.1:1'
     globalThis.fetch = (async (url: string) => {
       const token = new URL(String(url)).searchParams.get('kehikot-place')
-      return Response.json(host ? { ok: true, place: { token, projectId: '0ff029a5-d2c2-4e82-ae30-471975de8f82', project: dir, epic: null, parts: [], kehikko: null, ...host } } : { ok: true, place: null })
+      return Response.json(host ? { ok: true, place: { token, projectId: '00000000-0000-4000-8000-000000000196', project: dir, epic: null, parts: [], kehikko: null, ...host } } : { ok: true, place: null })
     }) as unknown as typeof fetch
     const tell = async (token: string) => {
       const reply = (await answer('POST', '/mcp', new URLSearchParams({ 'kehikot-place': token }), { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'tell_finished', arguments: { event: 'done', label: 'Checked' } } }, null)) as { body: { result: { isError?: boolean; content: { text: string }[] } } }
