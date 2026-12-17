@@ -2176,7 +2176,13 @@ export class Runs {
     if (run.secret !== null && run.state !== null) {
       said.push({ at: run.stateSince, idle: run.state === 'finished', why: run.state === 'needs-you' ? asking : busy, state: run.state === 'needs-you' ? 'asks' : 'busy' })
     }
-    if (run.status !== null) {
+    /*
+     * A turn that ended with background tasks still running, by its own hook: Claude Code lists the process `busy` until
+     * they finish (2.1.352), though it waits at its prompt. Only its hooks say a new turn began, and they do (`working`).
+     * Read as busy, a message waited for a tool call that never came (Jalez/kehikko: Root not woken for 20 min).
+     */
+    const tasksOnly = run.secret !== null && run.state === 'finished' && run.background > 0 && run.status === 'busy'
+    if (run.status !== null && !tasksOnly) {
       said.push({
         at: run.statusAt,
         idle: run.status === 'idle',

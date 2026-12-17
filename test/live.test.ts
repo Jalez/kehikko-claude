@@ -4499,6 +4499,35 @@ describe('a message is typed into its session (protocol 2.48.0)', () => {
     expect(one()).toMatchObject({ wake: false, act: false })
   })
 
+  test('a turn that ended with a background task still running is at its prompt, though its process is listed busy: a message is typed in', async () => {
+    const { dir, w, run, tell } = await reporting()
+    const one = () => w.runs.deliverySessions().find((s) => s.key === A)!
+    /* Its own process, as the program lists it. */
+    ;(run.pty as { pid: number }).pid = 4343
+    const listed = (status: string) => readActive({ pid: 4343, id: 'aaaaaaaa', cwd: dir, kind: 'background', startedAt: 1, sessionId: A, name: 'kept', status, state: 'working' })!
+    tell('UserPromptSubmit')
+    w.later(1_000)
+    w.runs.heard(run.id, run.secret, 'Stop', 1)
+    /* As Claude Code 2.1.352 lists it while its shell runs: busy, after the turn's end. */
+    w.elsewhere.push(listed('busy'))
+    w.later(1_000)
+    await w.runs.watch()
+    expect(one().state).toBe('idle')
+    /* The task's notice starts a turn: busy, as its hook says. */
+    w.later(1_000)
+    tell('UserPromptSubmit')
+    expect(one().state).toBe('busy')
+    w.later(1_000)
+    await w.runs.watch()
+    expect(one().state).toBe('busy')
+    /* A turn that ended with nothing running is not busy for a listing that still says so. */
+    w.later(1_000)
+    w.runs.heard(run.id, run.secret, 'Stop', 0)
+    w.later(1_000)
+    await w.runs.watch()
+    expect(one().state).toBe('busy')
+  })
+
   /* #794: with its doors down, a sub-space's conversation was woken about once a minute, ended each turn at once ("blocked"),
      and its parent was told each finished turn. Woken by a message and stalled: no more wakes until something changes. */
   test('woken by a message and stalled at once: not woken by messages again until the person is in it, or it reaches its door', async () => {
