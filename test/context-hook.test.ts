@@ -1,14 +1,16 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { UNCHECKED_SAID, checkPosting, type Posting } from 'kehikot-agent-kit/serve/posting'
 import type { WorkQueue } from 'kehikot-module-protocol'
 
-import { unguardedHook } from '../context.ts'
+import { CLEAR, guard, unguardedHook, type GuardNeeds } from '../context.ts'
+import { postingPort, saidVars } from '../posting.ts'
 import { sessionPlugin } from '../skills.ts'
 import { unguardedSaid } from '../workQueue.ts'
 
@@ -318,5 +320,130 @@ describe('guard.sh, from a session’s plugin (protocol 2.61.0)', () => {
       await host.close()
       expect(host.asked).toEqual([`/api/context?event=UserPromptSubmit&session=${SESSION}`])
     })
+  })
+})
+
+describe('guard.sh and a command that may post (the names of the person’s other projects)', () => {
+  const bash = (command: string) => JSON.stringify({ session_id: SESSION, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } })
+  const CLEARED = JSON.stringify(CLEAR)
+  const POST = 'gh pr create --title "Faster" --body "It opens faster."'
+  /** What the script did with a command: `ran` as written, or refused in the words of the kit. */
+  const became = async (dir: string, command: string, env: Record<string, string> = {}) => {
+    const got = await ran(dir, 'PreToolUse', bash(command), 'guard.sh', { KEHIKOT_GUARD_WAIT: '0', ...env })
+    expect(got.code).toBe(0)
+    if (got.out === '') return 'ran'
+    const said = JSON.parse(got.out).hookSpecificOutput
+    if (said.permissionDecision === undefined) return 'ran'
+    expect(said).toEqual({ hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: UNCHECKED_SAID })
+    return 'refused'
+  }
+
+  test('it runs on an answer that says it was checked, and on nothing less; another command runs as before', async () => {
+    const dir = await plugin()
+    for (const [status, body, post] of [
+      [200, CLEARED, 'ran'],
+      [204, '', 'refused'],
+      [200, ANSWER, 'refused'],
+      [200, '', 'refused'],
+      [403, '{"ok":false}', 'refused'],
+      [500, CLEARED, 'refused'],
+      [503, CLEARED, 'refused'],
+    ] as const) {
+      answer = { status, body }
+      expect([status, body, await became(dir, POST)]).toEqual([status, body, post])
+      expect([status, body, await became(dir, 'git status')]).toEqual([status, body, 'ran'])
+    }
+  })
+
+  test('the module is told, with where the session’s commands keep their files', async () => {
+    const dir = await plugin()
+    answer = { status: 200, body: CLEARED }
+    heard.length = 0
+    await became(dir, POST, { TMPDIR: '/var/t/', CLAUDE_JOB_DIR: '/jobs/a b&posts=0' })
+    await became(dir, POST, { CLAUDE_JOB_DIR: '/jobs/1', KEHIKOT_DIRECT: '1' })
+    expect(heard.map(({ url }) => url)).toEqual([`/api/guard?session=${SESSION}&direct=0&posts=1&tmpdir=/var/t/`, `/api/guard?session=${SESSION}&direct=1&posts=1&jobdir=/jobs/1`])
+    expect(saidVars(new URL(`http://x${heard[0]!.url}`).searchParams)).toEqual({ TMPDIR: '/var/t/' })
+  })
+
+  test('nobody there, no key, no session: refused, and every other command still runs', async () => {
+    const gone = await plugin({ origin: 'http://127.0.0.1:9' })
+    const keyless = await plugin()
+    writeFileSync(join(keyless, 'kehikot', 'token'), '')
+    for (const dir of [gone, keyless]) {
+      expect(await became(dir, POST)).toBe('refused')
+      expect(await became(dir, 'bun test')).toBe('ran')
+    }
+    const unnamed = await ran(gone, 'PreToolUse', JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'git push' } }), 'guard.sh')
+    expect(unnamed.out).toContain('"deny"')
+  })
+
+  test('every spelling that posts is known without the module, and what only reads, or only mentions one in an edit, is not', async () => {
+    const gone = await plugin({ origin: 'http://127.0.0.1:9' })
+    for (const command of ['git push', 'git -C x push -u origin HEAD', 'cd x && git push', 'echo hi\ngit push', 'rtk gh pr edit 4 -b x', '/opt/homebrew/bin/gh issue comment 4 -b x', 'gh -R a/b pr create -t x', 'gh release create v1', 'gh api -X PATCH repos/a/b/pulls/1', 'gh api repos/a/b/issues -f title=x', 'gh api repos/a/b/issues -ftitle=x', `gh api graphql -f query='mutation { x }'`, `cat > b.md <<'EOF'\n"x"\nEOF\ngh pr create -F b.md`, `${'x'.repeat(300_000)}; git push`]) expect([command.slice(-60), await became(gone, command)]).toEqual([command.slice(-60), 'refused'])
+    for (const command of ['git status', 'gh pr view 4 --comments', 'gh pr list', 'gh api repos/a/b/pulls/1', 'bun test', 'git log --oneline', 'ls highpr']) expect([command, await became(gone, command)]).toEqual([command, 'ran'])
+    const edit = await ran(gone, 'PreToolUse', JSON.stringify({ session_id: SESSION, tool_name: 'Edit', tool_input: { file_path: '/x', new_string: '{"tool_name":"Bash"} gh pr create; git push' } }), 'guard.sh', { KEHIKOT_GUARD_WAIT: '0' })
+    expect(edit.out).not.toContain('deny')
+  })
+
+  test('it waits for Kehikot although Kehikot is known to be away', async () => {
+    const dir = await plugin({ origin: 'http://127.0.0.1:9' })
+    await became(dir, 'bun test')
+    expect(existsSync(join(dir, 'kehikot', 'away'))).toBe(true)
+    answer = { status: 200, body: CLEARED }
+    heard.length = 0
+    /* Back on another port: its registration is followed. */
+    writeFileSync(join(scratch, 'registration-back.json'), JSON.stringify({ id: 'kehikot.claude', url: 'http://127.0.0.1:9' }))
+    writeFileSync(join(dir, 'kehikot', 'registration'), join(scratch, 'registration-back.json'))
+    setTimeout(() => writeFileSync(join(scratch, 'registration-back.json'), JSON.stringify({ id: 'kehikot.claude', url: origin })), 1000)
+    expect(await became(dir, POST, { KEHIKOT_GUARD_WAIT: '10' })).toBe('ran')
+    expect(heard).toHaveLength(1)
+  }, 15_000)
+})
+
+describe('the module’s answer to a command that may post', () => {
+  const asked = (command: string, more: { direct?: boolean; posting?: Posting; sure?: boolean; tool?: string } = {}) => {
+    const seen: { command: string; cwd: string | null; vars: unknown }[] = []
+    const needs = {
+      program: { isId: () => true },
+      keptGuards: () => ({ at: Date.now(), guards: [] }),
+      keepGuards: () => {},
+      posting: async (text: string, cwd: string | null, vars: unknown) => (seen.push({ command: text, cwd, vars }), more.posting ?? { action: 'clear' }),
+    } as unknown as GuardNeeds
+    const input = { tool_name: more.tool ?? 'Bash', cwd: '/p', tool_input: { command } }
+    return guard({ session: SESSION, token: TOKEN, input, direct: more.direct, posting: { sure: more.sure ?? true, vars: { TMPDIR: '/t' } } }, needs).then((said) => ({ said, seen }))
+  }
+
+  test('checked: said so, only when the script asks for that', async () => {
+    expect(await asked('git push')).toEqual({ said: CLEAR, seen: [{ command: 'git push', cwd: '/p', vars: { TMPDIR: '/t' } }] })
+    expect((await asked('git push', { sure: false })).said).toBeNull()
+    expect(await asked('', { tool: 'Edit' })).toEqual({ said: null, seen: [] })
+  })
+
+  test('refused in the kit’s words, direct or not; not known: ask again', async () => {
+    for (const direct of [false, true]) {
+      const { said } = await asked('git push', { direct, posting: { action: 'refuse', why: 'Line 4.' } })
+      expect(said).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Line 4.' } })
+    }
+    expect((await asked('git push', { posting: { action: 'unknown' } })).said).toBe('unknown')
+  })
+
+  /* Every name is invented. */
+  test('end to end: the host is asked with the launch key, its answer refuses, and nothing said holds the name', async () => {
+    const repo = mkdtempSync(join(scratch, 'repo-'))
+    const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args])
+    git('init', '-q', '-b', 'main')
+    git('remote', 'add', 'origin', 'https://github.com/acme/our-app.git')
+    git('commit', '-q', '--allow-empty', '-m', 'Seen in quill-harbor')
+    const port = postingPort({}, { KEHIKOT_ORIGIN: origin, KEHIKOT_ORIGINS: origin }, ((url: string, init: RequestInit) => Bun.fetch(url, { ...init, signal: undefined })) as unknown as typeof fetch)
+    heard.length = 0
+    answer = { status: 200, body: JSON.stringify({ ok: true, named: [{ field: '0', line: 1 }] }) }
+    const said = await checkPosting('git push', repo, port)
+    expect(heard.map(({ url, body }) => [url, JSON.parse(body)])).toEqual([['/host/public-text', { target: 'acme/our-app', fields: [{ field: '0', text: 'Seen in quill-harbor\n' }] }]])
+    expect(said.action === 'refuse' && said.why).toMatch(/the message of commit [0-9a-f]+, line 1/)
+    expect(JSON.stringify(said)).not.toContain('quill-harbor')
+    expect(await port.read(repo)).toBeNull()
+    expect(await port.read('/dev/zero')).toBeNull()
+    answer = { status: 503, body: '{}' }
+    expect(await checkPosting('git push', repo, port)).toEqual({ action: 'unknown' })
   })
 })
