@@ -4362,6 +4362,31 @@ describe('a session started here knows its place and its kehikko’s modules, an
       expect(await facts()).toEqual({ running: false })
     })
 
+    test('one whose process Claude Code put away, still listed as blocked, does not run: after a restart, and while its project is watched', async () => {
+      const dir = project()
+      const first = boarded(dir)
+      const { token } = await first.open()
+      first.w.records(dir, B, 'first prompt')
+      first.w.later(5_000)
+      first.w.ptys[0]!.says('…\r\n')
+      await settle()
+      const { w } = boarded(dir)
+      w.records(dir, B, 'first prompt')
+      const facts = async () => recordedPlaceResult.parse(await w.runs.recordedPlace(token, dir, true)).place!.facts!
+      /* As 2.1.352 lists it: `blocked`, with no pid and no status. */
+      const listed = (more: object) => readActive({ id: B.slice(0, 8), cwd: dir, kind: 'background', startedAt: 1, sessionId: B, name: 'kept', state: 'blocked', ...more })!
+      w.elsewhere.push(listed({}))
+      expect(await facts()).toEqual({ running: false })
+      w.runs.know(dir)
+      await w.runs.watch()
+      expect(await facts()).toEqual({ running: false })
+      expect(w.runs.activity(dir)).toEqual([])
+      /* Resumed, and stopped at a prompt: it runs, and waits. */
+      w.elsewhere.splice(0, 1, listed({ pid: 4242, status: 'waiting' }))
+      await w.runs.watch()
+      expect(await facts()).toEqual({ running: true, working: true })
+    })
+
     test('closed only once the person disconnected it — running or not — and never for one asleep, unknown, or whose record is not read', async () => {
       const dir = project()
       const { w, open } = boarded(dir)

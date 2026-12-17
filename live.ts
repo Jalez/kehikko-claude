@@ -448,6 +448,13 @@ export const spoken = (one: Pick<Recorded, 'label' | 'title' | 'firstPrompt' | '
   Boolean(one.firstPrompt || one.lastPrompt || one.title || (one.label && !isPlaceName(one.label, projectPath)))
 
 /**
+ * A background job whose process Claude Code put away at its prompt: it stays in `agents --json` for days as `blocked`
+ * with no `pid` (2.1.352). Nothing of it runs until it is resumed, so it is asleep, never "running, doing who knows
+ * what": the host calls that stalled after half an hour (Jalez/kehikko: eight such runs at once, after a restart).
+ */
+const restedJob = (listed: Pick<Active, 'state' | 'pid'>): boolean => listed.state === 'needs-you' && listed.pid === null
+
+/**
  * What a listed session is doing, as far as it can be answered: one that waits with no process behind
  * it holds no question any more, so it needs nobody. One whose process is `idle` at its prompt is not
  * working, whatever its `state` says: Claude Code keeps a background job's `working` after a turn that
@@ -456,7 +463,7 @@ export const spoken = (one: Pick<Recorded, 'label' | 'title' | 'firstPrompt' | '
  * over, so it is `finished`: a message is typed at its prompt, and it holds no slot.
  */
 export const stateOf = (listed: Pick<Active, 'state' | 'pid' | 'status'> | null | undefined): State | null => {
-  if (!listed?.state || (listed.state === 'needs-you' && listed.pid === null)) return null
+  if (!listed?.state || restedJob(listed)) return null
   if (listed.state === 'working' && listed.status === 'idle') return 'finished'
   return listed.state
 }
@@ -1992,7 +1999,7 @@ export class Runs {
    * first seen in a state is listed and not noticed, since when it got there is not known.
    */
   private async see(running: Extract<Running, { known: true }>): Promise<void> {
-    const background = new Map(running.active.filter((one) => one.kind === 'background').map((one) => [one.session, one]))
+    const background = new Map(running.active.filter((one) => one.kind === 'background' && !restedJob(one)).map((one) => [one.session, one]))
     const mine = new Set<string>()
     for (const run of this.runs.values()) {
       if (run.what !== 'session' || run.ended) continue
@@ -3141,7 +3148,7 @@ export class Runs {
     const head = read?.ok && projectPath ? ((await this.headsOf(projectPath, read.value, running, () => false)).heads.get(conversation) ?? conversation) : conversation
     const { background, open } = this.others(running, head)
     const found = background ?? open
-    if (!found) return false
+    if (!found || restedJob(found)) return false
     return found.state ? { working: found.state !== 'finished' } : {}
   }
 
