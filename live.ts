@@ -2608,6 +2608,12 @@ export class Runs {
   /** What each session's open permission question asks, by session, as its own plugin said it (`context`); at most 256. */
   private readonly permissionAsks = new Map<string, Waiting>()
   /**
+   * The newest permission question of each session, kept past its next hook; at most 256. A subagent's prompt stays open
+   * while the rest of the session goes on and reports, so a hook is no proof it was answered: `blockedState` says it
+   * again for as long as the program's own dialog is up (`status: waiting`), and drops it once it is not.
+   */
+  private readonly lastAsks = new Map<string, Waiting>()
+  /**
    * Wakes held back (Jalez/kehikko#794). A session woken by a message whose turn then ended without finishing, asking or
    * setting up a wake (a stall: with its doors down it could do nothing and said it was blocked) is not woken for messages
    * again until something changes: the person types into it or has it on screen, or it reaches this module's door again
@@ -3006,6 +3012,9 @@ export class Runs {
         this.permissionAsks.delete(session)
         this.permissionAsks.set(session, waitingOf(payload) ?? {})
         while (this.permissionAsks.size > 256) this.permissionAsks.delete(this.permissionAsks.keys().next().value!)
+        this.lastAsks.delete(session)
+        this.lastAsks.set(session, this.permissionAsks.get(session)!)
+        while (this.lastAsks.size > 256) this.lastAsks.delete(this.lastAsks.keys().next().value!)
         this.changed()
         return null
       }
@@ -4142,7 +4151,8 @@ export class Runs {
   /**
    * What a listed background job is doing (`stateOf`), with `blocked` read against its transcript's end
    * (`blocked.ts`): a turn that ended is finished, a tool waiting to run is a permission (or the question tool)
-   * the person answers, said in its words (`tailAsks`); anything else stays as the program said it. The
+   * the person answers, said in its words (`tailAsks`); anything else stays as the program said it. A job whose own
+   * dialog is up (`status: waiting`) is never finished, whatever its transcript ends on: a subagent asked. The
    * transcript's tail is read only while the job is blocked, and again only when it has grown.
    */
   private async blockedState(projectPath: string, session: string, listed: Active | null | undefined): Promise<State | null> {
@@ -4153,14 +4163,23 @@ export class Runs {
       return state
     }
     const verdict = await this.tailOf(projectPath, session)
+    /* Its dialog is on screen now, whoever asked: a subagent's prompt leaves the conversation's own transcript at a turn that ended. */
+    const open = listed?.status === 'waiting'
+    if (listed?.status === 'idle') {
+      /* At its prompt, no dialog: a question answered or denied is not said of what it is blocked on next. */
+      this.lastAsks.delete(session)
+      if (this.permissionAsks.delete(session)) this.changed()
+    }
     if (verdict.kind === 'pending') {
       this.tailAsks.delete(session)
       this.tailAsks.set(session, waitingOf(verdict.asked) ?? {})
       while (this.tailAsks.size > 256) this.tailAsks.delete(this.tailAsks.keys().next().value!)
       return state
     }
-    this.tailAsks.delete(session)
-    return verdict.kind === 'ended' ? 'finished' : state
+    const last = open ? this.lastAsks.get(session) : undefined
+    if (last) this.tailAsks.set(session, last)
+    else this.tailAsks.delete(session)
+    return verdict.kind === 'ended' && !open ? 'finished' : state
   }
 
   private async tailOf(projectPath: string, session: string): Promise<Verdict> {

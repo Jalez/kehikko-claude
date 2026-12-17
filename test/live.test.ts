@@ -2764,6 +2764,58 @@ describe('the state of a background session a place is attached to', () => {
     expect(w.runs.activity()).toMatchObject([{ id: A, state: 'working' }])
   })
 
+  describe('a permission prompt, as Claude Code 2.1.352 reported real ones (Jalez/kehikko: run 243)', () => {
+    /** `agents --json` while its dialog is up: `waiting`, where a job blocked with no dialog is `idle`. */
+    const listing = (state: string, status: string): Active => readActive({ pid: 4242, id: A.slice(0, 8), cwd: '/somewhere/project', kind: 'background', startedAt: 900_000, sessionId: A, name: 'stand-in', status, ...(status === 'waiting' ? { waitingFor: 'permission prompt' } : {}), state })!
+    const tell = (w: ReturnType<typeof world>, state: string, status: string) => void w.elsewhere.splice(0, w.elsewhere.length, listing(state, status))
+    const ENTER = { tool_name: 'EnterWorktree', tool_input: { path: '/w/features' } }
+    const ASKED = 'waiting for your permission to use EnterWorktree: /w/features'
+    /** A conversation started here in the background, its plugin reporting by the place's token, with nobody looking. */
+    const stopped = async (rows: unknown[]) => {
+      const { dir, w, run, viewer } = await attached('working')
+      w.runs.look(run, viewer, false)
+      transcript(dir, rows)
+      run.token ??= 'p'.repeat(43)
+      const hook = (event: string, payload?: unknown) => w.runs.context(event, A, run.token, payload)
+      await hook('PermissionRequest', ENTER)
+      tell(w, 'blocked', 'waiting')
+      await w.runs.watch()
+      return { w, run, hook }
+    }
+
+    test('its own, answered Yes: said while open, and gone once it works', async () => {
+      const { w, hook } = await stopped([prompt])
+      expect(w.runs.activity()).toMatchObject([{ id: A, state: 'attention', detail: ASKED, question: { text: ASKED } }])
+      await hook('PostToolUse')
+      tell(w, 'working', 'busy')
+      await w.runs.watch()
+      expect(w.runs.activity()).toMatchObject([{ id: A, state: 'working' }])
+    })
+
+    test('denied: no hook comes, and it is gone; blocked on something else later is not said to be that prompt', async () => {
+      const { w } = await stopped([prompt])
+      tell(w, 'working', 'idle')
+      await w.runs.watch()
+      expect(w.runs.activity()).toMatchObject([{ id: A, state: 'done' }])
+      tell(w, 'blocked', 'idle')
+      await w.runs.watch()
+      expect(JSON.stringify(w.runs.activity())).not.toContain('permission')
+    })
+
+    test('a subagent’s, its conversation’s own turn over: still open, so it needs the person, also after another hook', async () => {
+      const { w, run, hook } = await stopped([prompt, said, over])
+      expect(run.state).toBe('needs-you')
+      expect(w.runs.activity()).toMatchObject([{ id: A, state: 'attention', question: { text: ASKED } }])
+      /* Another subagent's tool ran meanwhile: the dialog is still up. */
+      await hook('PostToolUse')
+      await w.runs.watch()
+      expect(w.runs.activity()).toMatchObject([{ id: A, state: 'attention', question: { text: ASKED } }])
+      tell(w, 'working', 'busy')
+      await w.runs.watch()
+      expect(w.runs.activity()).toMatchObject([{ id: A, state: 'working' }])
+    })
+  })
+
   test('blocked is needs-you: an attention row while nobody has it on screen', async () => {
     const { w, run, viewer } = await attached('working')
     w.runs.look(run, viewer, false)
