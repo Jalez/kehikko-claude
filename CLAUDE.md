@@ -1,5 +1,13 @@
 # Claude — notes for agents
 
+## Behaviour is tested end to end
+
+- What the module does is tested by end-to-end scenarios against the real module, and by the shared
+  conformance in `test/agent-conformance.test.ts`. There are no unit or integration tests: new behaviour
+  comes with its scenario.
+- `test/` holds only the conformance and its stand-in (`test/stand-in/claude`), the shared preload
+  (`test/setup.ts`), and checks of the checkout: rows, budgets, page imports, the agent kit's pin.
+
 ## Releasing
 
 Kehikot installs and updates this module from its GitHub releases, not from `main`.
