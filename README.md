@@ -62,7 +62,7 @@ under a new id, or a person running `/resume` or `/clear` in it. The module asks
 conversation its own process is showing (`claude agents --json`, by pid, every ten seconds while the
 program prints) and records that one. There is nothing to press to remember a conversation.
 
-**A session is named after its place** — `hippos-portal · kiosk-info-reel · Reel · main`: the
+**A session is named after its place** — `garden-shop · order-page · Reel · main`: the
 project's folder, the space, the kehikko — with `--name`, so that
 Claude Code's own lists (its agents view, `/resume`, Remote Control) say where it belongs. A
 background session that is attached to keeps the name it has: its process is not this module's.
