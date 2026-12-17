@@ -1096,21 +1096,19 @@ already running elsewhere and how one of those is opened without starting anothe
 ## Checks
 
 ```bash
-bun test                    # the key, the record, the adapter against a stand-in claude, the runs and their states, the report, the conversation chooser, the bar, the page
+bun test                    # the shared agent conformance against the real door, and the checks of the checkout
 bun run typecheck
 bunx kehikot-check-parts .
 ```
 
-The tests give themselves a machine of their own (`test/setup.ts`): a scratch home, a scratch
-`CLAUDE_CONFIG_DIR`, a scratch registry and a bare PATH, so none of them can read real sessions, find
-a real binary or write a registration. `test/stand-in/claude` is a script that takes the flags,
-echoes what is typed, keeps a record where Claude Code keeps one, runs the hooks it is given in the
-order the real program was measured to (`/ask`, `/later`, `/work`, `/interrupt`, `/fail`), and says
-what is running as the real one was measured to (`agents --json`, `--bg --resume`, `attach` by the
-short id only; `STANDIN_NOAGENTS=1` is a copy from before those); `test/stand-in/install.sh` is the
-installer's stand-in, named to a running server with `KEHIKOT_CLAUDE_INSTALL_LINE`. `test/pty.test.ts`
-runs Bun's own pty (the built server's) against a real program; node-pty, the dev server's, does not run
-under bun and is verified in a browser.
+What the module does is tested end to end: `test/agent-conformance.test.ts` (the protocol's shared
+conformance) runs the real door, record and runs against `test/stand-in/claude`, a script that takes the
+flags, echoes what is typed, keeps a record where Claude Code keeps one, runs the hooks it is given in the
+order the real program was measured to (`/ask`, `/later`, `/work`, `/interrupt`, `/fail`), and says what
+is running as the real one was measured to (`agents --json`, `--bg --resume`, `attach` by the short id
+only). The run gives itself a machine of its own (`test/setup.ts`): a scratch home, a scratch
+`CLAUDE_CONFIG_DIR`, a scratch registry and a bare PATH, so it cannot read real sessions, find a real
+binary or write a registration. There are no unit or integration tests.
 
 ## Served ready-built
 
