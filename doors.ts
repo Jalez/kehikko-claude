@@ -1,4 +1,4 @@
-import { PLACE_FACTS_PARAM, PROJECT_ID, doorContext, doorSpace, epicPartsOf, manifestSchema, readTellFinished, tellFinishedTool, type Manifest } from 'kehikot-module-protocol'
+import { HELD_PATH, PLACE_FACTS_PARAM, PROJECT_ID, doorContext, doorSpace, epicPartsOf, manifestSchema, readTellFinished, tellFinishedTool, type Manifest } from 'kehikot-module-protocol'
 import { answerMessageTool, callToken, deliveryReply, messageToolsFor, establishBuild, hostHasProject, hostPlace, hostProject, NO_HOST_ANSWERED, hostVouches, refuseTicket, sameTicket, settingsDoor, type Reply, type Stream } from 'kehikot-module-protocol/serve'
 import { foldersIssue } from './folders.ts'
 import { agentSettingIssue } from 'kehikot-agent-kit/serve/settings'
@@ -817,6 +817,9 @@ async function answerAt(
     if (took === 'send-back') return { status: 200, body: null, raw: { bytes: 'send-back', type: 'text/plain; charset=utf-8' } }
     return took ? { status: 204, body: null } : bad('that is not a running session’s own report', 403)
   }
+
+  /* What a restart would end now (protocol 2.195.0): the host asks before it puts an update in, and does when none is busy. */
+  if (path === HELD_PATH && method === 'GET') return ok({ ...theRuns().restartEnds() })
 
   /* What this module's record says about a place token (protocol 2.4.0): asked by the host, for
      a Kehikot door a session called with it. A program's door, like `/api/state`: the token is a
