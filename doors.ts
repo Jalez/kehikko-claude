@@ -569,8 +569,9 @@ function tellFinished(args: Record<string, unknown>, urlToken: string | null): s
   const said = token ? (runs.tellFinished(token, read.told.kind, read.told.label) ?? runs.tellAdopted(token, read.told.kind, read.told.label)) : null
   if (said === null) {
     throw new Error(
-      'This conversation is not one Kehikot’s Claude module is running with its doors (it was not started from the Claude container, '
-      + 'or it has ended), so there is no item of its own to tag. Nothing was told.',
+      token
+        ? 'Kehikot’s Claude module found no conversation for this key, so there is no item of its own to tag. Nothing was told. Say how the turn ended in your reply instead.'
+        : 'This call carried no key saying which conversation it is from, so there is no item of its own to tag. Nothing was told. A conversation placed with /kehikot-here passes the key it was given as placeToken.',
     )
   }
   return read.told.choicesIgnored ? `${said} Choices are no longer shown; the person answers in their own words.` : said

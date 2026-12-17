@@ -228,6 +228,9 @@ describe('the MCP door', () => {
     const nobody = await call({ event: 'research-complete', label: 'Protocol audit' }, new URLSearchParams({ 'kehikot-place': 'A'.repeat(43) }))
     expect(nobody.body.result?.isError).toBe(true)
     expect(nobody.body.result?.content?.[0]?.text).toContain('Nothing was told')
+    /* Says what is known, and guesses no reason (#196). */
+    expect(nobody.body.result?.content?.[0]?.text).toContain('found no conversation for this key')
+    expect((await call({ event: 'done' })).body.result?.content?.[0]?.text).toContain('carried no key')
     expect((await call({ event: 'research-complete', label: 'x' })).body.result?.isError).toBe(true)
     expect((await call({ event: 'research-complete', label: '  ' })).body.result?.content?.[0]?.text).toContain('label')
     expect((await call({ event: 'build-green', label: 'x' })).body.result?.content?.[0]?.text).toContain('research-complete')
