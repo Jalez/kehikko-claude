@@ -1817,8 +1817,9 @@ describe('the activity list a page passes to the host', () => {
       expect(decisionRow()).toBeDefined()
       hear('Stop')
       expect(decisionRow()).toBeDefined()
-      /* The note's Enter is typed (#751: the person's keys meanwhile would wait for it). */
-      await new Promise((done) => setTimeout(done, 400))
+      /* The note's Enter is typed, and the person's keys are no longer held for it (#751). */
+      expect(run.holding).toBeTruthy()
+      for (let n = 0; n < 500 && run.holding; n++) await new Promise((done) => setTimeout(done, 10))
       /* The person types an answer and sends it: it goes. */
       w.runs.type(run, 'y')
       expect(decisionRow()).toBeDefined()

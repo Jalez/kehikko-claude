@@ -1083,8 +1083,8 @@ function rowPlace(entry: PlaceEntry | null): ActivityRow['place'] | undefined {
 /**
  * The Inbox lines a project's record holds besides its sessions' states (see `recover`):
  *
- *  - **`cut-off:<session>`, needs you**: background tasks of the conversation that a restart cut
- *    off, or that failed, as its transcript says (cutoff.ts) — until the person is in the
+ *  - **`cut-off:<session>`, finished**: background tasks of the conversation that a restart cut
+ *    off, as its transcript says (cutoff.ts); one that failed is its agent's own news — until the person is in the
  *    conversation after them (`engagedAfter`): a prompt typed in it, typing in a terminal here, or
  *    it going to work later than `ENGAGED_GRACE` after. A dismissed one stays dismissed until
  *    another task is cut off (its `since` is the latest one's).
@@ -1123,7 +1123,8 @@ export function recordRows(places: Places, projectPath: string, now: number, tit
       const { said, detail } = cutOffWords(open)
       rows.push({
         id: `cut-off:${id}`,
-        state: 'attention',
+        /* Asks nothing of anybody: its agent is told of it, so a quiet line and never one that needs the person. */
+        state: 'done',
         label: clip(`${title}: ${said}`, ACTIVITY_LABEL),
         ...(place ? { place } : {}),
         since: Math.max(...open.map((one) => one.at)),
@@ -1592,8 +1593,8 @@ export class Runs {
   }
 
   /**
-   * Read the transcripts of this project's conversations for background tasks that were cut off or
-   * failed (cutoff.ts), and keep what is found in the record (`cutOff`): each task once, read up to
+   * Read the transcripts of this project's conversations for background tasks that were cut off
+   * (cutoff.ts), and keep what is found in the record (`cutOff`): each task once, read up to
    * the last one told; told until the person moves the conversation on. A transcript is read again
    * only when it has grown, and only what is newer than the last one told — the first time, the
    * last day of it. Not more often than `CUTOFF_EVERY` unless `now`.
