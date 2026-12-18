@@ -7,7 +7,7 @@ import type { Duplex } from 'node:stream'
 
 import { PREPARE_SAYS, PROJECT_ID, projectFile, readProjectFile, type DoorPlace } from 'kehikot-module-protocol'
 import type { RunSockets } from 'kehikot-module-protocol/run'
-import { workFactsOf, WAKE_EVERY_MS, askHost, HOST_DOOR_MODULE, isStableDoor, messageDelivery, mintTicket, pasted, sameTicket, startingHost, toolReporter, watchKnownProjects, type DeliverySession, type KnownProjects, type KnownProjectsOptions, type ToolReporter } from 'kehikot-module-protocol/serve'
+import { workFactsOf, WAKE_EVERY_MS, askHost, hostPlace as placeFromHost, HOST_DOOR_MODULE, isStableDoor, messageDelivery, mintTicket, pasted, sameTicket, startingHost, toolReporter, watchKnownProjects, type DeliverySession, type KnownProjects, type KnownProjectsOptions, type ToolReporter } from 'kehikot-module-protocol/serve'
 import type { Held as RestartEnds, DeliveryState, MessageReadResult, KehikkoSkill, RecordedPlaceResult, SessionFacts } from 'kehikot-module-protocol'
 import { DECISION_EVENT, wakeMessages, REFUSED_EVENT, RESUME_WINDOW_MS, cutOffByRestart, keepsCutOffMark, restartOf, resumeLine, RESEARCH_COMPLETE_EVENT, STALLED_EVENT, TURN_EVENTS, TURN_KINDS, refusalEnd, refusalOf, refusalWords, toldReply, turnEnd, turnQuestion, type Refusal as Refused, type TurnEnd, type TurnKind } from 'kehikot-module-protocol'
 
@@ -48,8 +48,8 @@ import { AGENT_ID, AGENT_TYPE, FOUND_MOST, isResearch, subagentMeta, type Found,
 import { CLEAR, context, guard, readTold, unguardedHook, type GuardAnswer, type GuardNeeds, type HookAnswer, type Said, type Started } from './context.ts'
 import type { PlacedGuard } from 'kehikot-module-protocol'
 import { ID } from './manifest.ts'
-import { ToolCalls } from './toolCalls.ts'
-import { stepRecorder } from './stepRecord.ts'
+import { ToolCalls } from 'kehikot-agent-kit/run/tool-calls'
+import { stepRecorder } from 'kehikot-agent-kit/record/turns'
 import { QuestionWakes, answersQuestion } from 'kehikot-agent-kit/serve/answer-wake'
 import { during, stir } from './stall.ts'
 import { tailVerdict, type Verdict } from './blocked.ts'
@@ -1335,7 +1335,7 @@ export interface RunsOptions {
   runtime?: string
   /** Asks the host who provides the work queue (`askedProviders`, protocol 2.81.0); a test stands one in. Absent: none is provided. */
   services?: FindProviders
-  /** Adds a step's conversation's turns to the step's record (stepRecord.ts, protocol 2.124.0). Absent: nothing is recorded. */
+  /** Adds a step's conversation's turns to the step's record (the agent kit's `stepRecorder`, protocol 2.124.0). Absent: nothing is recorded. */
   recorder?: TurnRecorder | null
 }
 
@@ -1345,7 +1345,7 @@ export interface RunsOptions {
  */
 export class Runs {
   readonly runs = new Map<string, Run>()
-  /** What adds a step's conversation's turns to the step's record (stepRecord.ts); null for none. */
+  /** What adds a step's conversation's turns to the step's record (the agent kit's `stepRecorder`); null for none. */
   private readonly recorder: TurnRecorder | null
   /** The guards the host last handed for each session token (protocol 2.61.0), for its Bash hook. In memory: a restart asks again. */
   private readonly guardsKept = new Map<string, { at: number; guards: PlacedGuard[] }>()
@@ -2863,7 +2863,7 @@ export class Runs {
   }
 
   private toolCalls: ToolCalls | null = null
-  /** When each session last called a tool, told to the host (toolCalls.ts). Made at first use: `host()` reads the options. */
+  /** When each session last called a tool, told to the host (the agent kit's `run/tool-calls`). Made at first use: `host()` reads the options. */
   private get calls(): ToolCalls {
     return (this.toolCalls ??= new ToolCalls(this.options.tools ?? (this.host() === null ? null : toolReporter({ module: ID }))))
   }
@@ -4697,7 +4697,7 @@ export class Runs {
   }
 
   /**
-   * A turn of a conversation ended: added to its step's record when it was started for one (stepRecord.ts,
+   * A turn of a conversation ended: added to its step's record when it was started for one (the agent kit's `stepRecorder`,
    * protocol 2.124.0). The person's words are read from Claude Code's transcript only then, and only for a
    * conversation with a step: the last prompt they typed, by the rule `lastPrompt` keeps (cutoff.ts).
    */
@@ -4940,7 +4940,7 @@ export function theRuns(log: (line: string) => void = () => {}): Runs {
     },
     screen: headless,
     services: askedProviders(ID),
-    recorder: stepRecorder(),
+    recorder: stepRecorder({ module: ID, hostPlace: placeFromHost, askHost }),
   })
   held[HELD] = runs
   /* A message to a session idle at its prompt wakes it (protocol 2.43.0): the protocol's rule, typed through `wake`. */
