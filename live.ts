@@ -26,7 +26,8 @@ import { liveState } from 'kehikot-agent-kit/serve/live'
 import { FactsPush } from 'kehikot-agent-kit/serve/facts-push'
 import { hadTurn } from 'kehikot-agent-kit/record/restart'
 import { activityPlace, needsYouDetail, needsYouQuestion, type Waiting } from 'kehikot-agent-kit/serve/needs-you'
-import { type SpaceStep } from './spaces.ts'
+import { placeSpace, type SpaceStep } from './spaces.ts'
+import { extrasItem, type Extra } from 'kehikot-agent-kit/serve/extras-item'
 import { PERSON_FRAME, cutOffs, cutOffWords, lastPrompt, lastPromptSaid, midTurn, type CutOff } from './cutoff.ts'
 import { betweenTools } from 'kehikot-agent-kit/serve/between-tools'
 import type { TurnRecorder } from 'kehikot-agent-kit/record/turns'
@@ -1154,6 +1155,30 @@ export function recordRows(places: Places, projectPath: string, now: number, tit
         project: projectPath,
       })
     }
+  }
+  /* A place that holds conversations besides its own, that will not leave by themselves (the agent kit's `extrasItem`). */
+  for (const [key, entry] of Object.entries(places.places)) {
+    const listed = entry.sessions.filter((id) => Object.hasOwn(places.sessions, id) && !places.sessions[id]!.ignored)
+    if (listed.length < 2) continue
+    const isRunId = (id: string) => Boolean(places.sessions[id]!.task && !places.sessions[id]!.kept)
+    const lastOf = (id: string) => {
+      const at = Date.parse(places.sessions[id]!.lastActive ?? places.sessions[id]!.added)
+      return Number.isFinite(at) ? at : null
+    }
+    /* What the place opens (`openStep`): its own, else the most recently active one a person put there. */
+    const opens = entry.own && listed.includes(entry.own) ? entry.own : [...listed].filter((id) => !isRunId(id)).sort((a, b) => (lastOf(b) ?? 0) - (lastOf(a) ?? 0))[0]
+    const extras: Extra[] = listed
+      .filter((id) => id !== opens)
+      .map((id) => {
+        const one = places.sessions[id]!
+        const doing = one.working || one.stated?.state === 'working' ? 'working' : one.stated?.state === 'needs-you' || one.decision ? 'needs-you' : null
+        return { id, title: saidName({ label: one.title || one.label || titles.get(id) || '', projectPath, id, words: titles.get(id), branch: branches.get(id), started: Date.parse(one.added) }), lastActive: lastOf(id), doing, run: isRunId(id) } as Extra
+      })
+      .sort((a, b) => (b.lastActive ?? 0) - (a.lastActive ?? 0))
+    const lasting = extras.filter((one) => !one.run).map((one) => Date.parse(places.sessions[one.id]!.added)).filter(Number.isFinite)
+    const words = placeSpace(entry).replace(/^space /, '')
+    const item = extrasItem({ key, place: { ...entry, kehikko: entry.kehikko?.key ? { key: entry.kehikko.key } : null }, name: entry.epic === null ? 'Root' : words.charAt(0).toUpperCase() + words.slice(1), extras, since: lasting.length ? Math.min(...lasting) : now, project: projectPath, now })
+    if (item) rows.push(item)
   }
   return rows
 }
