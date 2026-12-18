@@ -1,9 +1,9 @@
-import { afterAll, test } from 'bun:test'
+import { afterAll } from 'bun:test'
 import { copyFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 
-import { expectAgentConformance } from 'kehikot-module-protocol/testing'
+import { agentConformanceSteps } from 'kehikot-module-protocol/testing'
 
 import { answer } from '../doors.ts'
 import { HOST_DOOR, START_PATH } from '../hostServices.ts'
@@ -35,9 +35,6 @@ const dir = () => {
   made.push(one)
   return one
 }
-afterAll(() => {
-  for (const one of made) rmSync(one, { recursive: true, force: true })
-})
 
 /**
  * The stand-in `claude` on PATH for a start, in a folder of its own (a new path, so `supports` asks
@@ -46,7 +43,7 @@ afterAll(() => {
  */
 function standIn(behaviour: { bootMs: number; fails?: boolean }): () => void {
   const bin = dir()
-  copyFileSync(join(import.meta.dir, 'stand-in', 'claude'), join(bin, 'claude'))
+  copyFileSync(join(import.meta.dir, '..', 'test', 'stand-in', 'claude'), join(bin, 'claude'))
   chmodSync(join(bin, 'claude'), 0o755)
   const had = { PATH: process.env.PATH, STANDIN_BG: process.env.STANDIN_BG, STANDIN_BOOT_MS: process.env.STANDIN_BOOT_MS, STANDIN_BOOT_FAILS: process.env.STANDIN_BOOT_FAILS, STANDIN_RUNS: process.env.STANDIN_RUNS, STANDIN_WHERE: process.env.STANDIN_WHERE }
   process.env.PATH = `${bin}${delimiter}${process.env.PATH ?? ''}`
@@ -148,7 +145,11 @@ const OUTSIDE = '44444444-4444-4444-8444-444444444444'
 const LAUNCHED = '55555555-5555-4555-8555-555555555555'
 const WRITING = { epic: 'thesis', parts: [], kehikko: { key: 'k1a2b3c4' }, kehikkoName: 'writing' }
 
-test('meets the agent-module conformance', async () => {
+/**
+ * The shared conformance's steps (`agent-conformance.feature`, protocol 2.200.0), with the options this module's
+ * conformance test passed `expectAgentConformance`. Nothing is made until the first scenario needs it.
+ */
+export const conformanceSteps = agentConformanceSteps(async () => {
   const project = dir()
   /* A repository, for the worktrees a task is sent to (protocol 2.117.0). */
   git(project, 'init', '-q', '-b', 'main')
@@ -171,7 +172,7 @@ test('meets the agent-module conformance', async () => {
     hostHas: async (folder) => folder === project,
     told: (path, assigned) => runs.told(path, assigned),
   }
-  await expectAgentConformance({
+  return {
     manifest: MANIFEST,
     door: (method, path, query, body) => answer(method, path, query, body, null),
     project,
@@ -232,5 +233,12 @@ test('meets the agent-module conformance', async () => {
         resume: resumeAsleep,
       },
     },
+  }
+})
+
+/** What the conformance's run needs around it: the folders it made go, and this module's doors on a port (when it has any). */
+export function conformanceHooks(): void {
+  afterAll(() => {
+    for (const one of made) rmSync(one, { recursive: true, force: true })
   })
-}, 60_000)
+}

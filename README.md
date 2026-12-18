@@ -1110,8 +1110,8 @@ bun run typecheck
 bunx kehikot-check-parts .
 ```
 
-What the module does is tested end to end: `test/agent-conformance.test.ts` (the protocol's shared
-conformance) runs the real door, record and runs against `test/stand-in/claude`, a script that takes the
+What the module does is tested end to end: the protocol's shared `agent-conformance.feature`, run from
+`behaviour/features.test.ts` with this module's door (`behaviour/conformance.ts`), runs the real door, record and runs against `test/stand-in/claude`, a script that takes the
 flags, echoes what is typed, keeps a record where Claude Code keeps one, runs the hooks it is given in the
 order the real program was measured to (`/ask`, `/later`, `/work`, `/interrupt`, `/fail`), and says what
 is running as the real one was measured to (`agents --json`, `--bg --resume`, `attach` by the short id
