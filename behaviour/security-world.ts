@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { HOST_CALLER, SERVICE_CALLER_HEADER, SERVICE_PASS_HEADER, placedGuardsSchema } from 'kehikot-module-protocol'
-import { doorsFetch, mintLaunchSecret } from 'kehikot-module-protocol/serve'
+import { doorUrl, doorsFetch, mintLaunchSecret } from 'kehikot-module-protocol/serve'
 import { AgentBench } from 'kehikot-module-protocol/testing'
 
 import { guard } from '../context.ts'
@@ -28,6 +28,9 @@ import { assign, flushRecord, homeOf, readPlaces, tokenFor, type NamedPlace } fr
  */
 
 const KEHIKKO = { key: 'k1a2b3c4' }
+/** Where the module's server is asked, and the host whose doors a conversation is handed. */
+const MODULE_ORIGIN = 'http://127.0.0.1:8010'
+const HOST_ORIGIN = 'http://127.0.0.1:4170'
 
 /** The guard a module like Worktrees places on a kehikko (protocol 2.78.0): no edit in a main checkout. */
 const WORKTREES_GUARD = (why: string) =>
@@ -136,13 +139,13 @@ export class SecurityWorld {
 
   async asksForTools(withKey: boolean): Promise<void> {
     const headers: Record<string, string> = { 'content-type': 'application/json', ...(withKey && this.secret ? { authorization: `Bearer ${this.secret}` } : {}) }
-    const response = await this.server(new Request('http://127.0.0.1:8010/mcp', { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) }))
+    const response = await this.server(new Request(new URL('/mcp', MODULE_ORIGIN), { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) }))
     this.said = { status: response.status, text: await response.text() }
   }
 
   /** The doors Kehikot hands a conversation, as the module writes them for Claude Code to start with. */
   async writesDoors(): Promise<void> {
-    const doors: SessionDoor[] = [{ module: 'kehikot.notes', name: 'notes', url: 'http://127.0.0.1:4170/m/kehikot.notes/mcp?kehikot-place=t', transport: 'http' }]
+    const doors: SessionDoor[] = [{ module: 'kehikot.notes', name: 'notes', url: doorUrl(HOST_ORIGIN, 'kehikot.notes', 't'.repeat(22)), transport: 'http' }]
     this.doorsFile = await writeConfig(doors, this.dir('config'))
   }
 
