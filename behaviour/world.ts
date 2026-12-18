@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -75,10 +76,14 @@ export class ClaudeWorld implements PlacesWorld {
   /** A new conversation's id, with its record where Claude Code keeps one: it has been spoken to. */
   private conversation(title: string): string {
     this.n += 1
-    const id = `${String(this.n).padStart(8, '0')}-0000-4000-8000-${'0'.repeat(11)}${this.n % 10}`
+    /* A fresh id each time: the module's runs live as long as the test process, so an id an earlier scenario used
+       would still name that scenario's run (and its title) here. */
+    const id = randomUUID()
     this.ids.set(title, id)
     const folder = recordDirs(this.project)[0]!
     mkdirSync(folder, { recursive: true })
+    /* Its record folder is Claude Code's, under the test's home: removed with the scenario. */
+    this.made.push(folder)
     const at = new Date(Date.now() - (100 - this.n) * 60_000).toISOString()
     writeFileSync(
       join(folder, `${id}.jsonl`),
