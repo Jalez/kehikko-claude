@@ -12,6 +12,7 @@ import { foldPlaces, writtenPlaces } from 'kehikot-agent-kit/record/places'
 import { currentAt, frozen, listedAt } from 'kehikot-agent-kit/record/reads'
 import { folderOf } from 'kehikot-agent-kit/serve/folder'
 import { restartOf } from 'kehikot-agent-kit/record/restart'
+import { isCleared, sweepRuns } from 'kehikot-agent-kit/record/runs'
 import { belonging, beside, isDetached, type BornAbout, type AssignOptions } from 'kehikot-agent-kit/record/belong'
 import { AGENT_DEFAULTS, agentSettingsOf, type AgentSettings } from 'kehikot-agent-kit/serve/settings'
 
@@ -264,6 +265,10 @@ export interface SessionEntry {
    * Written once, when the task starts; a conversation the person opened never has it.
    */
   task?: true
+  /** A person made this run a place's own: it is theirs, and stays (the agent kit's `record/runs`). */
+  kept?: true
+  /** When this run left its place's list, having ended done and idle (the agent kit's `sweepRuns`). Gone when it works again. */
+  cleared?: string
   /** The title Kehikot started it with (`agent.tasks`'s `start`): what it is called until the person renames it. Written once, when it is born. */
   title?: string
   /**
@@ -669,6 +674,9 @@ export function disconnect(projectPath: string | null | undefined, id: string, n
 /** Whether a person disconnected this conversation and nobody has assigned it since (the kit's). */
 export { isDetached }
 
+/** Whether a run left its place's list once it ended done, and is not working again (the agent kit's). */
+export { isCleared }
+
 /**
  * Bring what is known about a recorded session up to date. Does nothing —
  * and writes nothing — for a session no place lists, or when nothing differs.
@@ -871,8 +879,11 @@ function change(projectPath: string | null | undefined, edit: (places: Places) =
   const read = kept.readSync(at.value)
   if (!read.ok) return read
   const mine = structuredClone(read.value) as Places
-  /* An edit that answers false found nothing to do, and nothing is written. */
-  if (edit(mine) === false) return { ok: true, value: mine }
+  /* An edit that answers false found nothing to do, and nothing is written — unless runs that ended done leave
+     their places now (the agent kit's `sweepRuns`: a run is never a place's own or last open, and goes once done). */
+  const declined = edit(mine) === false
+  const swept = sweepRuns(mine)
+  if (declined && !swept) return { ok: true, value: mine }
   const value = frozen(mine)
   kept.set(at.value, value)
   return { ok: true, value }
@@ -972,6 +983,8 @@ function tidy(raw: unknown): Places {
         step?: unknown
         prepare?: unknown
         task?: unknown
+        kept?: unknown
+        cleared?: unknown
         title?: unknown
         folder?: unknown
       }
@@ -1002,6 +1015,8 @@ function tidy(raw: unknown): Places {
         ...(stepOf(entry.step) ? { step: stepOf(entry.step)! } : {}),
         ...(entry.prepare === true ? { prepare: true as const } : {}),
         ...(entry.task === true ? { task: true as const } : {}),
+        ...(entry.kept === true ? { kept: true as const } : {}),
+        ...(typeof entry.cleared === 'string' ? { cleared: entry.cleared } : {}),
         ...(typeof entry.title === 'string' && entry.title ? { title: entry.title.slice(0, 200) } : {}),
         ...folderOf(entry),
       }
