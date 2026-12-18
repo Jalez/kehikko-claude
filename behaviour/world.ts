@@ -9,7 +9,7 @@ import { here, type HereNeeds } from '../here.ts'
 import { Runs, TICKET, headless, recordRows } from '../live.ts'
 import { placeKey } from '../place.ts'
 import { PROGRAM, recordDirs, recordFile, type Active, type Program } from '../program.ts'
-import { born, markSession, readPlaces } from '../record.ts'
+import { born, flushRecord, markSession, readPlaces } from '../record.ts'
 import { decide } from '../src/view/places.ts'
 
 /**
@@ -138,6 +138,8 @@ export class ClaudeWorld implements PlacesWorld {
   async leftAsLastOpen(space: string, title: string): Promise<void> {
     /* The file as a release before this one wrote it: the conversation the place last had open, named as such. */
     const file = join(this.project, '.kehikot', 'claude', 'places.json')
+    /* What the module holds is on disk first: the record is written in the background. */
+    await flushRecord()
     const raw = JSON.parse(readFileSync(file, 'utf8')) as { places: Record<string, { current?: string }> }
     raw.places[this.key(space)]!.current = this.id(title)
     writeFileSync(file, JSON.stringify(raw, null, 2))
