@@ -21,8 +21,7 @@ export class ProgramWorld {
   }
 }
 
-export const programSteps = defineSteps<ProgramWorld>(step => {
-
+const launchSteps = defineSteps<ProgramWorld>(step => {
   // Start and resume the selected conversation
   step("a new Claude Code conversation", w => {
     w.id = PROGRAM.newId()
@@ -95,7 +94,9 @@ export const programSteps = defineSteps<ProgramWorld>(step => {
   step("I can choose kehikot-here", w => {
     expect(w.args).toContain('kehikot-here')
   })
+})
 
+const menuSteps = defineSteps<ProgramWorld>(step => {
   // Choose another conversation and control context
   step("the introduction is open beside a build conversation", w => {
     w.controls = rows[0]!
@@ -141,6 +142,8 @@ export const programSteps = defineSteps<ProgramWorld>(step => {
     expect(w.args).toEqual(expect.arrayContaining(["install-log", "try-again"]))
   })
 })
+
+export const programSteps = [...launchSteps, ...menuSteps]
 
 const auth = { epic: 'auth', parts: [], kehikko: { key: 'k1a2b3c4' }, kehikkoName: 'Development' }
 
