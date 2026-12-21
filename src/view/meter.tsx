@@ -161,15 +161,7 @@ function Breakdown({ context, ready, id }: { context: Context | null; ready: str
  * `onCommand` sends one through the session's own socket and says whether it went; the server
  * answers whether it was typed (`answer`).
  */
-export function ContextLine({
-  context,
-  ready,
-  onCommand,
-  answer = null,
-  armedMs = ARMED_MS,
-  limits = null,
-  now,
-}: {
+type ContextLineProps = {
   context: Context | null
   ready: string | null
   onCommand: (which: Command) => boolean
@@ -180,7 +172,9 @@ export function ContextLine({
   limits?: Limits | null
   /** The clock the usage meter reads, for tests. */
   now?: number
-}) {
+}
+
+function useContextControls({ ready, onCommand, answer = null, armedMs = ARMED_MS }: ContextLineProps) {
   const [open, setOpen] = useState(false)
   const [armed, setArmed] = useState(false)
   const [said, setSaid] = useState<{ text: string; at: number } | null>(null)
@@ -228,7 +222,6 @@ export function ContextLine({
     }
   }, [open, armed])
 
-  const words = context ? contextWords(context) : null
   const press = (which: Command) => {
     if (ready) {
       setArmed(false)
@@ -245,6 +238,13 @@ export function ContextLine({
   }
 
   const message = armed ? CLEAR_ARMED : said?.text ?? null
+  return { open, setOpen, armed, setArmed, panel, trigger, box, message, press }
+}
+
+export function ContextLine(props: ContextLineProps) {
+  const { context, ready, limits = null, now } = props
+  const { open, setOpen, armed, setArmed, panel, trigger, box, message, press } = useContextControls(props)
+  const words = context ? contextWords(context) : null
   return (
     <div ref={box} className="@container relative border-t text-[11px]" data-context-line data-ready={ready ? 'no' : 'yes'}>
       {open ? (

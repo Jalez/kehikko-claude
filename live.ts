@@ -893,6 +893,52 @@ export function rememberPlaced(token: string, projectPath: string): void {
  * keeps the epic and the kehikko.
  */
 export function activityRows(runs: Iterable<Run>, project: string | null = null, unviewed: Iterable<Unviewed> = [], more: Iterable<ActivityRow> = [], titles: ReadonlyMap<string, string> = new Map(), branches: ReadonlyMap<string, string> = new Map(), asking: ReadonlyMap<string, Waiting> = new Map()): ActivityRow[] {
+  const rows = liveActivity(runs, project, titles, branches, asking)
+  /* The background sessions of the project's places that no run here is a view of (`Unviewed`).
+     One row per session: a run holding the same session is the one that says it. */
+  const said = new Set(rows.map((row) => row.id))
+  for (const one of unviewed) {
+    if (!one.state || said.has(one.session)) continue
+    /* No turn yet, or a question seen before: not news (`needsYou`). */
+    if (one.state === 'needs-you' && (!one.turned || one.seen)) continue
+    if (project !== null && one.projectPath !== project) continue
+    said.add(one.session)
+    const placed = activityPlace(one.at)
+    const place: NonNullable<ActivityRow['place']> = placed ?? {}
+    /* What it waits for, as its plugin's hook said it (`asking`); without one, that it can't tell. */
+    const waiting = one.state === 'needs-you' ? (asking.get(one.session) ?? null) : null
+    const waits = waiting ? needsYouQuestion(waiting, { module: ID, session: one.session }) : null
+    rows.push({
+      id: one.session,
+      state: ACTIVITY_STATE[one.state],
+      label: clip(saidName({ label: one.label, projectPath: one.projectPath, id: one.session, words: titles.get(one.session), branch: branches.get(one.session), started: one.started }), ACTIVITY_LABEL),
+      ...(Object.keys(place).length > 0 ? { place } : {}),
+      ...(one.state === 'needs-you' ? { group: WAITING } : {}),
+      since: one.since,
+      /* A background session nobody views: its program says only that it waits; its plugin's hook may say for what. */
+      detail: clip(one.state === 'needs-you' ? needsYouDetail(waiting, placed) : one.state === 'finished' ? 'turn ended' : 'working', ACTIVITY_DETAIL),
+      ...(waits ? { question: waits } : {}),
+      project: one.projectPath,
+    })
+  }
+  /* What the conversations' records say besides their state: work a restart cut off, one woken after it (`recover`). */
+  for (const row of more) {
+    if (project !== null && row.project !== project) continue
+    /* What a conversation said its finished turn was (`tellAdopted`, #748) stands for the plain finished line its state makes. */
+    const plain = said.has(row.id) && row.state === 'done' && row.session === row.id ? rows.findIndex((one) => one.id === row.id && one.state === 'done' && !one.event) : -1
+    if (plain >= 0) {
+      rows[plain] = row
+      continue
+    }
+    if (said.has(row.id)) continue
+    said.add(row.id)
+    rows.push(row)
+  }
+  rows.sort((a, b) => ACTIVITY_ORDER[a.state] - ACTIVITY_ORDER[b.state] || b.since - a.since || a.id.localeCompare(b.id))
+  return rows.slice(0, ACTIVITY_ITEMS)
+}
+
+function liveActivity(runs: Iterable<Run>, project: string | null, titles: ReadonlyMap<string, string>, branches: ReadonlyMap<string, string>, asking: ReadonlyMap<string, Waiting>): ActivityRow[] {
   const rows: ActivityRow[] = []
   for (const run of runs) {
     if (run.what !== 'session' || run.ended) continue
@@ -902,41 +948,13 @@ export function activityRows(runs: Iterable<Run>, project: string | null = null,
     /* Its place, always (the kit's `activityPlace`): the space by its whole path, and the kehikko. */
     const placed = activityPlace(run.at)
     const place: NonNullable<ActivityRow['place']> = placed ?? {}
-    /* Its subagents' finished research (research.ts): an item each, until the person opens the session. */
-    for (const one of run.found ?? []) {
-      rows.push({
-        id: `${run.settled ?? run.id}:agent:${one.agent}`,
-        state: 'done',
-        label: clip(one.label.replace(/\s+/g, ' ').trim() || 'Research', ACTIVITY_LABEL),
-        ...(Object.keys(place).length > 0 ? { place: { ...place, ...(place.parts ? { parts: [...place.parts] } : {}) } } : {}),
-        since: one.at,
-        detail: 'a subagent finished',
-        event: one.event,
-        project: run.projectPath,
-      })
-    }
+    appendResearch(rows, run, place)
     /* How its last turn ended (protocol 2.55.0), once it has: a finished session's item is this. */
     const end = run.state === 'finished' ? endOf(run) : null
     /* An action auto mode refused (`PermissionDenied`): the specific ask, an item of its own until the
        person answers — unless the turn's own item already is that ask. */
     const to = { module: ID, session: run.settled ?? run.id }
-    if (run.refused && end?.event !== REFUSED_EVENT) {
-      const refused = refusalEnd(run.refused, run.cwd || run.projectPath)
-      const question = turnQuestion(refused, to)
-      rows.push({
-        id: `${run.settled ?? run.id}:refused`,
-        state: 'attention',
-        label: clip(refused.label ?? '', ACTIVITY_LABEL),
-        ...(Object.keys(place).length > 0 ? { place: { ...place, ...(place.parts ? { parts: [...place.parts] } : {}) } } : {}),
-        since: run.refused.at,
-        detail: clip(refused.detail, ACTIVITY_DETAIL),
-        event: REFUSED_EVENT,
-        /* Its words (protocol 2.55.0), answered in this session (2.120.0): the Inbox notifies and Go to it lands here. */
-        ...(question && run.settled ? { question } : {}),
-        session: run.settled ?? run.id,
-        project: run.projectPath,
-      })
-    }
+    if (end?.event !== REFUSED_EVENT) appendRefusal(rows, run, place, to)
     /* A decision it asked for and the person has not answered (`decision`): an item of its own, kept
        whatever its later turns ended with, and while it works on one. */
     if (run.decision) {
@@ -987,48 +1005,42 @@ export function activityRows(runs: Iterable<Run>, project: string | null = null,
       project: run.projectPath,
     })
   }
-  /* The background sessions of the project's places that no run here is a view of (`Unviewed`).
-     One row per session: a run holding the same session is the one that says it. */
-  const said = new Set(rows.map((row) => row.id))
-  for (const one of unviewed) {
-    if (!one.state || said.has(one.session)) continue
-    /* No turn yet, or a question seen before: not news (`needsYou`). */
-    if (one.state === 'needs-you' && (!one.turned || one.seen)) continue
-    if (project !== null && one.projectPath !== project) continue
-    said.add(one.session)
-    const placed = activityPlace(one.at)
-    const place: NonNullable<ActivityRow['place']> = placed ?? {}
-    /* What it waits for, as its plugin's hook said it (`asking`); without one, that it can't tell. */
-    const waiting = one.state === 'needs-you' ? (asking.get(one.session) ?? null) : null
-    const waits = waiting ? needsYouQuestion(waiting, { module: ID, session: one.session }) : null
+  return rows
+}
+
+function appendRefusal(rows: ActivityRow[], run: Run, place: NonNullable<ActivityRow['place']>, to: { module: string; session: string }) {
+  if (!run.refused) return
+  const refused = refusalEnd(run.refused, run.cwd || run.projectPath)
+  const question = turnQuestion(refused, to)
+  rows.push({
+    id: `${run.settled ?? run.id}:refused`,
+    state: 'attention',
+    label: clip(refused.label ?? '', ACTIVITY_LABEL),
+    ...(Object.keys(place).length > 0 ? { place: { ...place, ...(place.parts ? { parts: [...place.parts] } : {}) } } : {}),
+    since: run.refused.at,
+    detail: clip(refused.detail, ACTIVITY_DETAIL),
+    event: REFUSED_EVENT,
+    /* Its words (protocol 2.55.0), answered in this session (2.120.0): the Inbox notifies and Go to it lands here. */
+    ...(question && run.settled ? { question } : {}),
+    session: run.settled ?? run.id,
+    project: run.projectPath,
+  })
+}
+
+function appendResearch(rows: ActivityRow[], run: Run, place: NonNullable<ActivityRow['place']>) {
+  /* Its subagents' finished research (research.ts): an item each, until the person opens the session. */
+  for (const one of run.found ?? []) {
     rows.push({
-      id: one.session,
-      state: ACTIVITY_STATE[one.state],
-      label: clip(saidName({ label: one.label, projectPath: one.projectPath, id: one.session, words: titles.get(one.session), branch: branches.get(one.session), started: one.started }), ACTIVITY_LABEL),
-      ...(Object.keys(place).length > 0 ? { place } : {}),
-      ...(one.state === 'needs-you' ? { group: WAITING } : {}),
-      since: one.since,
-      /* A background session nobody views: its program says only that it waits; its plugin's hook may say for what. */
-      detail: clip(one.state === 'needs-you' ? needsYouDetail(waiting, placed) : one.state === 'finished' ? 'turn ended' : 'working', ACTIVITY_DETAIL),
-      ...(waits ? { question: waits } : {}),
-      project: one.projectPath,
+      id: `${run.settled ?? run.id}:agent:${one.agent}`,
+      state: 'done',
+      label: clip(one.label.replace(/\s+/g, ' ').trim() || 'Research', ACTIVITY_LABEL),
+      ...(Object.keys(place).length > 0 ? { place: { ...place, ...(place.parts ? { parts: [...place.parts] } : {}) } } : {}),
+      since: one.at,
+      detail: 'a subagent finished',
+      event: one.event,
+      project: run.projectPath,
     })
   }
-  /* What the conversations' records say besides their state: work a restart cut off, one woken after it (`recover`). */
-  for (const row of more) {
-    if (project !== null && row.project !== project) continue
-    /* What a conversation said its finished turn was (`tellAdopted`, #748) stands for the plain finished line its state makes. */
-    const plain = said.has(row.id) && row.state === 'done' && row.session === row.id ? rows.findIndex((one) => one.id === row.id && one.state === 'done' && !one.event) : -1
-    if (plain >= 0) {
-      rows[plain] = row
-      continue
-    }
-    if (said.has(row.id)) continue
-    said.add(row.id)
-    rows.push(row)
-  }
-  rows.sort((a, b) => ACTIVITY_ORDER[a.state] - ACTIVITY_ORDER[b.state] || b.since - a.since || a.id.localeCompare(b.id))
-  return rows.slice(0, ACTIVITY_ITEMS)
 }
 
 /**
@@ -4631,7 +4643,18 @@ export class Runs {
       this.log(`claude: the installer could not be started — ${error instanceof Error ? error.message : String(error)}`)
       return { code: CLOSED.failed, why: 'the installer could not be started on this machine' }
     }
-    const run: Run = {
+    const run = this.installRun(pty, screen)
+    this.runs.set(INSTALL, run)
+    this.installs.set(run, { line, output: '' })
+    this.log(`claude: installing, on a press in the page — ${line}`)
+    run.screen.write(`$ ${line}\r\n`)
+    this.follow(run)
+    this.attach(run, viewer, asked.cols, asked.rows, 'install')
+    return run
+  }
+
+  private installRun(pty: Pty, screen: Screen): Run {
+    return {
       what: 'install',
       id: INSTALL,
       settled: null,
@@ -4688,13 +4711,6 @@ export class Runs {
       idleAt: 0,
       prompt: emptyPrompt(),
     }
-    this.runs.set(INSTALL, run)
-    this.installs.set(run, { line, output: '' })
-    this.log(`claude: installing, on a press in the page — ${line}`)
-    run.screen.write(`$ ${line}\r\n`)
-    this.follow(run)
-    this.attach(run, viewer, asked.cols, asked.rows, 'install')
-    return run
   }
 
   /**
@@ -5146,29 +5162,7 @@ function hold(ws: Connection, runs: Runs, log: (line: string) => void): Held {
       return
     }
 
-    /* Every frame after the first is an envelope: `d` is what the emulator
-       sent (typing, and its own replies), `r` a resize, `w` whether the view
-       is the one on screen, `c` a person's press of Compact or Clear (one of
-       two words, typed only when the session is at its prompt), and anything
-       else is dropped rather than typed into somebody's session. */
-    let said: unknown
-    try {
-      said = JSON.parse(text)
-    } catch {
-      return
-    }
-    if (typeof said !== 'object' || said === null) return
-    const frame = said as Record<string, unknown>
-    if (typeof frame.d === 'string') return runs.type(run, frame.d)
-    if (typeof frame.w === 'boolean') return runs.look(run, viewer, frame.w)
-    if (frame.c === 'compact' || frame.c === 'clear') {
-      const done = runs.command(run, frame.c)
-      return viewer.say({ commanded: { which: frame.c, ok: done === true, ...(done === true ? {} : { why: done }) } })
-    }
-    if (typeof frame.r === 'object' && frame.r !== null) {
-      const asked = frame.r as { cols?: unknown; rows?: unknown }
-      runs.resize(run, size(asked.cols, 20, 500, 80), size(asked.rows, 5, 200, 24))
-    }
+    return handleFrame(text, runs, run, viewer)
   }
 
   const gone = () => {
@@ -5177,4 +5171,30 @@ function hold(ws: Connection, runs: Runs, log: (line: string) => void): Held {
     if (run) runs.detach(run, viewer)
   }
   return { heard, gone }
+}
+
+function handleFrame(text: string, runs: Runs, run: Run, viewer: Viewer) {
+  /* Every frame after the first is an envelope: `d` is what the emulator
+     sent (typing, and its own replies), `r` a resize, `w` whether the view
+     is the one on screen, `c` a person's press of Compact or Clear (one of
+     two words, typed only when the session is at its prompt), and anything
+     else is dropped rather than typed into somebody's session. */
+  let said: unknown
+  try {
+    said = JSON.parse(text)
+  } catch {
+    return
+  }
+  if (typeof said !== 'object' || said === null) return
+  const frame = said as Record<string, unknown>
+  if (typeof frame.d === 'string') return runs.type(run, frame.d)
+  if (typeof frame.w === 'boolean') return runs.look(run, viewer, frame.w)
+  if (frame.c === 'compact' || frame.c === 'clear') {
+    const done = runs.command(run, frame.c)
+    return viewer.say({ commanded: { which: frame.c, ok: done === true, ...(done === true ? {} : { why: done }) } })
+  }
+  if (typeof frame.r === 'object' && frame.r !== null) {
+    const asked = frame.r as { cols?: unknown; rows?: unknown }
+    runs.resize(run, size(asked.cols, 20, 500, 80), size(asked.rows, 5, 200, 24))
+  }
 }
