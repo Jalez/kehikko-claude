@@ -34,7 +34,7 @@ export const HELP = {
       title: 'What agents can do',
       points: [
         'sessions lists which sessions belong to which place, and whether each is working, waiting for you or finished.',
-        'tell_finished says how a turn ended: done, research, or a decision for you, asked in its reply; the Inbox tells you, and you answer in the session.',
+        'tell_finished says how a turn ended: done, research, or a decision for you, asked in its reply; answer each question in the Inbox or in the session.',
         'send_message and read_messages let the sessions in a project write to each other. A message is typed into the receiving session, quoted as its sender’s.',
       ],
     },

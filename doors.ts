@@ -201,7 +201,9 @@ async function answerAt(
     if (method !== 'POST') return bad('this door takes POST', 405)
     const event = query.get('event') ?? ''
     /* At PermissionRequest the hook's payload is the body: a few words of the tool and its command are kept (`waitingOf`). */
-    const said = await theRuns().context(event, (query.get('session') ?? '').slice(0, 64), ticket, event === 'PermissionRequest' ? body : undefined)
+    const session = (query.get('session') ?? '').slice(0, 64)
+    const prompt = body?.session_id === session && !body.agent_id && typeof body.prompt === 'string' ? body.prompt : undefined
+    const said = await theRuns().context(event, session, ticket, event === 'PermissionRequest' ? body : prompt)
     return said ? { status: 200, body: null, raw: { bytes: JSON.stringify(said), type: 'application/json' } } : { status: 204, body: null }
   }
 
@@ -335,7 +337,7 @@ async function answerAt(
     if (!PROGRAM.isId(id)) return bad('that is not a session id')
     if (!place) return bad('that is not a place')
     const names = (typeof body?.names === 'object' && body.names !== null ? body.names : {}) as { kehikko?: unknown }
-    const written = assign(typeof body?.projectPath === 'string' ? body.projectPath : null, { ...place, ...(typeof names.kehikko === 'string' ? { kehikkoName: names.kehikko.slice(0, 120) } : {}) }, id, { own: body?.own === true })
+    const written = assign(typeof body?.projectPath === 'string' ? body.projectPath : null, { ...place, ...(typeof names.kehikko === 'string' ? { kehikkoName: names.kehikko.slice(0, 120) } : {}) }, id, { own: body?.own === true, ...(Array.isArray(body?.replace) ? { replace: body.replace } : {}) })
     if (written.ok) theRuns().recorded()
     return written.ok ? ok({ ok: true }) : bad(written.error)
   }

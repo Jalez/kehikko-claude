@@ -13,7 +13,7 @@ import { Runs, deliveryOf, headless, theRuns } from '../live.ts'
 import { ID, MANIFEST } from '../manifest.ts'
 import { placeKey } from '../place.ts'
 import { PROGRAM, type Active, type Program } from '../program.ts'
-import { assign, tokenFor } from '../record.ts'
+import { assign, flushRecord, tokenFor } from '../record.ts'
 
 /**
  * The shared agent-module conformance (protocol 2.96.0): messaging is the host's, and this module
@@ -178,7 +178,8 @@ export const conformanceSteps = agentConformanceSteps(async () => {
     project,
     adopt: async () => ({ said: await here(OUTSIDE, '', needs), conversation: OUTSIDE }),
     launched: async (host) => {
-      assign(project, WRITING, LAUNCHED, { own: false })
+      const placed = assign(project, { ...WRITING, epic: 'launched' }, LAUNCHED, { own: false })
+      if (!placed.ok) throw new Error(placed.error)
       const token = tokenFor(project, LAUNCHED, freshToken)!
       host.issued.set(token, { module: ID, project })
       return { token }
@@ -195,7 +196,8 @@ export const conformanceSteps = agentConformanceSteps(async () => {
       const real = theRuns().delivery
       real?.stop?.()
       const id = '66666666-6666-4666-8666-666666666666'
-      assign(project, WRITING, id, { own: false })
+      const placed = assign(project, { ...WRITING, epic: 'idle' }, id, { own: false })
+      if (!placed.ok) throw new Error(placed.error)
       const token = tokenFor(project, id, freshToken)!
       host.issued.set(token, { module: ID, project })
       const delivery = deliveryOf(runs, () => {}, () => [{ key: id, token, own: true, state: 'idle', wake: true, act: false }])
@@ -238,7 +240,9 @@ export const conformanceSteps = agentConformanceSteps(async () => {
 
 /** What the conformance's run needs around it: the folders it made go, and this module's doors on a port (when it has any). */
 export function conformanceHooks(): void {
-  afterAll(() => {
+  afterAll(async () => {
+    await Promise.all(made.map(project => theRuns().recovered(project)))
+    await flushRecord()
     for (const one of made) rmSync(one, { recursive: true, force: true })
   })
 }
