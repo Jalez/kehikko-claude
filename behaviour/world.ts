@@ -178,6 +178,65 @@ export class ClaudeWorld implements PlacesWorld {
     if (JSON.stringify(calls) !== '[true,true]') throw new Error('Failed launch prevented a retry')
   }
 
+  async switchTerminal(space: string, mode: string): Promise<void> {
+    const place = this.place(space)
+    const previous = this.listedNow(space)[0]!
+    const next = this.conversation('Unrelated')
+    const foreign = mode === 'another space'
+    if (foreign) this.must(born(this.project, this.place('Elsewhere'), next, 'b'.repeat(43)))
+    const claims: string[] = []
+    const writes: string[] = []
+    let closed = false
+    const waiting = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let delay = false
+    const runs = new Runs({
+      program: this.program_, screen: headless, every: null, watchEvery: null, meterEvery: null,
+      port: () => 9, doors: async () => [], place: async () => {
+        if (delay) {
+          waiting.resolve()
+          await release.promise
+        }
+        return null
+      },
+      spawn: () => ({ pid: 0, write(text) { writes.push(text) }, resize() {}, kill() {}, onData() {}, onExit() {} }),
+    })
+    const open = () => runs.open({ what: 'session', projectPath: this.project, place, session: previous, cols: 80, rows: 24 },
+      { say(data) { if (typeof data.session === 'string') claims.push(data.session) }, output() {}, close() { closed = true } })
+    const run = await open()
+    if ('code' in run) throw new Error(run.why)
+    const token = run.token!
+    if (!runs.deliverySessions().some(row => row.own && row.key === previous && row.token === token)) throw new Error('Missing original delivery')
+    if (mode === 'replacement') {
+      this.must(assign(this.project, place, next, { own: true, replace: [previous] }))
+    } else {
+      const input = { tool_name: 'Bash', tool_input: { command: 'bun test' } }
+      runs['keepGuards'](token, [{ module: 'kehikot.queue', name: 'Queue', guard: {
+        id: 'queue', tool: 'shell', match: { commands: ['bun test'] }, action: 'rewrite',
+        rewrite: 'KEHIKOT_PLACE=original queue {command}', why: 'Queue tests',
+      } }])
+      if (!JSON.stringify(await runs.guard(previous, token, input, false)).includes('KEHIKOT_PLACE=original')) throw new Error('Missing cached rewrite before switch')
+      delay = true
+      const late = runs.context('SessionStart', previous, token)
+      await waiting.promise
+      await runs.context('SessionStart', next, token)
+      release.resolve()
+      if (await late) throw new Error('Late context reached the switched chat')
+      const blocked = await runs.guard(next, token, input, false)
+      if (!blocked || typeof blocked !== 'object' || !('hookSpecificOutput' in blocked) ||
+          !('permissionDecision' in blocked.hookSpecificOutput) || blocked.hookSpecificOutput.permissionDecision !== 'deny') throw new Error('Switched chat inherited a guard')
+      if (!closed || runs.find(previous) || runs.find(next) || claims.includes(next)) throw new Error('Viewer followed a different conversation')
+      if (!('code' in await open())) throw new Error('Reopening the original exposed a switched terminal')
+    }
+    const before = writes.length
+    if (runs.deliverySessions().some(row => row.token === token && row.own) ||
+        runs.deliver(previous, 'old') || runs.deliver(next, 'new') || writes.length !== before ||
+        (await runs.recordedPlace(token, this.project)).place) throw new Error('Old token still routes to a conversation')
+    const read = readPlaces(this.project)
+    if (!read.ok) throw new Error(read.error)
+    if (read.value.sessions[next]?.token !== (foreign ? 'b'.repeat(43) : undefined)) throw new Error('Token crossed conversations')
+  }
+
   async continueDuringWrite(space: string): Promise<void> {
     const key = this.key(space)
     const previous = this.listedNow(space)[0]!

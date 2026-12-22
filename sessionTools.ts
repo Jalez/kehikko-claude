@@ -243,6 +243,8 @@ export async function mcp(rpc: Rpc, token: string | null = null): Promise<Reply>
   if (rpc.method === 'tools/call') {
     try {
       const name = String(rpc.params?.name ?? '')
+      const caller = callToken(token, rpc.params?.arguments ?? {})
+      if (caller && theRuns().isolatedToken(caller)) return text('The terminal switched conversations. Reopen the intended chat.', true)
       /* send_message and read_messages: a thin adapter over the host's messages (protocol 2.41.0). */
       const messaged = await answerMessageTool(name, rpc.params?.arguments ?? {}, { module: ID, token, act, adopt: ADOPT, onRead: (key, data) => theRuns().received(key, data.messages) })
       if (messaged) {

@@ -90,3 +90,18 @@ Feature: One conversation per space
     Given the space "Auth" whose own conversation is "Plan the login"
     When Claude continues the chat in "Auth" while a question is being saved
     Then "Auth" lists only "Continued"
+
+  Scenario: An unrelated resume has no access to the original chat
+    Given the space "Auth" whose own conversation is "Plan the login"
+    When the terminal in "Auth" changes to "an unassigned chat" without sharing its token or viewer
+    Then "Auth" lists only "Plan the login"
+
+  Scenario: An unrelated resume cannot use another space's chat
+    Given the space "Auth" whose own conversation is "Plan the login"
+    When the terminal in "Auth" changes to "another space" without sharing its token or viewer
+    Then "Elsewhere" lists only "Unrelated"
+
+  Scenario: Confirmed replacement retires the old delivery address
+    Given the space "Auth" whose own conversation is "Plan the login"
+    When the terminal in "Auth" changes to "replacement" without sharing its token or viewer
+    Then "Auth" lists only "Unrelated"

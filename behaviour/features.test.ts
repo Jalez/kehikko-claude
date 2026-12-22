@@ -32,6 +32,7 @@ const features = readdirSync(import.meta.dir)
 type World = ClaudeWorld | SecurityWorld | ProgramWorld
 const steps = [...placesSteps<ClaudeWorld>(), ...defineSteps<ClaudeWorld>((define) => {
   define('the person replaces the owner of {string} beside a multi-space history', (w, space) => w.scopedReplacement(String(space)))
+  define('the terminal in {string} changes to {string} without sharing its token or viewer', (w, space, mode) => w.switchTerminal(String(space), String(mode)))
   define('Claude continues the chat in {string} while a question is being saved', (w, space) => w.continueDuringWrite(String(space)))
   define('an old window tries to disconnect the moved chat from {string}', (w, space) => w.staleDetach(String(space)))
   define('two windows retry {string} after a storage failure and a failed launch', (w, space) => w.failedStart(String(space)))

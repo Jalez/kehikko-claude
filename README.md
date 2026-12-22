@@ -41,26 +41,15 @@ A **place** is the exact combination *project + space + kehikko* (a space is wha
 and Methods with Results are different places; nothing picked is a place too (the whole space); the
 order sub-spaces were picked in does not matter.
 
-Opening the module on a place always shows **Claude Code's own UI** — the program itself, in a
-terminal — and never a list of the project's conversations to pick from:
+**One chat per space.** Opening the module resumes the attached conversation. When
+several older conversations could own a space, choose which one to keep. The others
+retain their history. A space without an attachment can start a new conversation.
 
-- **conversations are connected to it** — one of them, at once: the one this page was showing there,
-  else the one last open there (`current`), else the place's own, else the most recently active.
-  Resumed, or — when Claude Code is already running it somewhere else — attached to or asked about
-  (see [A session that is already running](#a-session-that-is-already-running-somewhere-else));
-- **none is** — a new conversation starts in the project's folder, and a bar above it says that
-  nothing is connected (see [No conversation connected](#no-conversation-connected-the-bar)).
-
-The rest of the project's conversations are never offered here. The person picks among this
-kehikko's own in the header's **View** menu (see [What is on screen](#what-is-on-screen)), starts
-another with Claude Code's own `/clear`, goes to an older one with its own `/resume`, and connects
-one that runs elsewhere by typing `/kehikot-here` in it.
-
-**What is open at a place is what opens there next.** Every open makes that session the place's
-`current` one, and so does the terminal moving on by itself: Claude Code carrying the conversation on
-under a new id, or a person running `/resume` or `/clear` in it. The module asks Claude Code which
-conversation its own process is showing (`claude agents --json`, by pid, every ten seconds while the
-program prints) and records that one. There is nothing to press to remember a conversation.
+When Claude continues a conversation under a new ID, the module verifies the link
+before moving the attachment and unanswered questions. If `/resume` or `/clear`
+switches to an unrelated conversation, the view closes and message delivery pauses.
+The original conversation keeps its place. Once the switched terminal exits, reopen
+the intended conversation or explicitly connect a different one.
 
 **A session is named after its place** — `garden-shop · order-page · Reel · main`: the
 project's folder, the space, the kehikko — with `--name`, so that
@@ -77,9 +66,8 @@ Exactly two things put it there, and neither is a guess:
 
 - **`/kehikot-here`**, typed by the person in that conversation (see
   [below](#assigning-a-conversation-from-inside-it-kehikot-here));
-- **it was started here**: the new conversation this container opened, which is written at its place
-  once Claude Code has a record of it — when the person first says something in it — and so is a
-  conversation the container's terminal moves on to (`/resume`, `/clear` in it).
+- **It was started here.** The module reserves the space before launch and records
+  the conversation when Claude supplies its ID.
 
 Why the second is not a guess: the person is typing into it in this kehikko's container. Leaving it
 unrecorded would lose it — the next visit would start yet another — and its Kehikot doors, which find
