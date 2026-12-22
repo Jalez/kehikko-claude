@@ -521,11 +521,17 @@ the person is the protocol's rule (`turnEnd`), applied at `Stop`:
 
 | the turn ended… | Inbox item |
 |---|---|
-| with `tell_finished({ event: "needs-decision", label })`, the question asked in the reply | `attention`, "Needs your decision", the question's words and the session on the item (protocol 2.120.0); the person answers in the session |
+| with `tell_finished({ event: "needs-decision", label })`, the question asked in the reply | `attention`, "Needs your decision", the question and its choices, answerable in the Inbox or in chat |
 | with `tell_finished({ event: "done" })` or `"research-complete"` | `done` |
 | after auto mode refused an action (`PermissionDenied`), with nothing declared | `attention`, "Action refused": "Allow Bash: git push --force?", why, and what granting it means |
 | with background tasks or scheduled wake-ups still pending (`background_tasks`, `session_crons` in `Stop`) | `done`, "turn ended; N background tasks still running" |
 | any other way | `attention`, "Stopped without finishing" (plain `done` when the person watched it stop) |
+
+Each decision has its own address. New tasks, wake-ups and restarts leave it open.
+Answer from its Inbox item or type `reply CODE answer` using the code above the chat.
+Use `cancel CODE` to withdraw a question or `supersede OLD NEW` to confirm that a
+later open question replaces it. The local hook forwards only these commands at
+prompt submission. The session record keeps the questions, choices and answers.
 
 A refusal is an item of its own the moment it happens (`<session>:refused`), until the next prompt.
 The person answers in the session itself (since protocol 2.120.0 the Inbox notifies and does not

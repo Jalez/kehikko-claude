@@ -10,6 +10,7 @@ import { conformanceHooks, conformanceSteps } from './conformance.ts'
 import { connectionSteps, ProgramWorld, programSteps } from './program-steps.ts'
 import { securitySteps } from './security-steps.ts'
 import { SecurityWorld } from './security-world.ts'
+import { decisionSteps } from './decision-steps.ts'
 import { ClaudeWorld } from './world.ts'
 
 /**
@@ -34,7 +35,7 @@ const steps = [...placesSteps<ClaudeWorld>(), ...defineSteps<ClaudeWorld>((defin
   define('an old window tries to disconnect the moved chat from {string}', (w, space) => w.staleDetach(String(space)))
   define('two windows reopen {string} together after a restart', (w, space) => w.reopenTogether(String(space)))
   define('the person keeps {string} in {string}', (w, title, space) => w.choose(String(space), String(title)))
-}), ...securitySteps, ...connectionSteps, ...programSteps] as unknown as StepDefinition<World>[]
+}), ...decisionSteps, ...securitySteps, ...connectionSteps, ...programSteps] as unknown as StepDefinition<World>[]
 const catalogue = readFileSync(join(import.meta.dir, '../docs/use-cases.md'), 'utf8')
 const known = Array.from(catalogue.matchAll(/^## (UC-[A-Z0-9-]+) /gm), match => match[1]!)
 runFeatures<World>({ features, steps, useCases: { known, uncovered: [] }, world: async () => new ClaudeWorld(), worlds: { program: async () => new ProgramWorld(), security: async () => new SecurityWorld() }, runner: { describe, test } })
