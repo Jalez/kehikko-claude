@@ -13,7 +13,7 @@ import { Runs, deliveryOf, headless, theRuns } from '../live.ts'
 import { ID, MANIFEST } from '../manifest.ts'
 import { placeKey } from '../place.ts'
 import { PROGRAM, type Active, type Program } from '../program.ts'
-import { assign, tokenFor } from '../record.ts'
+import { assign, flushRecord, tokenFor } from '../record.ts'
 
 /**
  * The shared agent-module conformance (protocol 2.96.0): messaging is the host's, and this module
@@ -240,7 +240,9 @@ export const conformanceSteps = agentConformanceSteps(async () => {
 
 /** What the conformance's run needs around it: the folders it made go, and this module's doors on a port (when it has any). */
 export function conformanceHooks(): void {
-  afterAll(() => {
+  afterAll(async () => {
+    await Promise.all(made.map(project => theRuns().recovered(project)))
+    await flushRecord()
     for (const one of made) rmSync(one, { recursive: true, force: true })
   })
 }

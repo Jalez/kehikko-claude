@@ -1355,7 +1355,7 @@ export class Runs {
   private readonly now: () => number
   private readonly log: (line: string) => void
   /** Opens in flight, by id, so two viewers arriving together get one run and not two. */
-  private readonly resolving = new Map<string, Promise<Top | null>>()
+  private readonly resolving = new Map<string, Promise<Top | Refusal | null>>()
   private readonly launches = new SessionStarts<Run | Refusal>()
   private readonly starting = new Map<string, Promise<Run | Refusal>>()
   /** Pages following along (see `subscribe`). */
@@ -1765,7 +1765,7 @@ export class Runs {
     where: { cwd: string; env: Readonly<Record<string, string>> } = { cwd: projectPath, env: {} },
     permits: readonly string[] = [],
     reservedToken?: string,
-  ): Promise<{ ok: true; active: Active; session: string; kept: string; token: string; doors: SessionDoor[]; folders: string[] } | { ok: false; why: string; unsure?: true }> {
+  ): Promise<{ ok: true; active: Active; session: string; kept: string; token: string; doors: SessionDoor[]; folders: string[] } | { ok: false; why: string; unsure?: true; handoffFailed?: true }> {
     const program = this.program
     if (!program.background || !program.backgroundArgs) return { ok: false, why: `this ${program.name} cannot run a session in the background` }
     const read = settled ? readPlaces(projectPath) : null
@@ -1822,7 +1822,7 @@ export class Runs {
     if (settled && session !== settled) {
       this.log(`claude: ${settled} was carried on in the background as ${session} — the record follows it`)
       const moved = follow(projectPath, settled, session)
-      if (!moved.ok) this.log(`claude: ${moved.error}`)
+      if (!moved.ok) return { ok: false, why: moved.error, handoffFailed: true }
     }
     this.markBackground(projectPath, session, folders)
     return { ok: true, active: woke.active, session, kept, token, doors, folders }
@@ -2785,6 +2785,7 @@ export class Runs {
       const top = await lookup.finally(() => {
         if (this.resolving.get(key) === lookup) this.resolving.delete(key)
       })
+      if (top && 'code' in top) return top
       if (top && 'orphan' in top) return { code: CLOSED.orphaned, why: ORPHANED }
       if (top && top.id !== asked.session) {
         viewer.say({ session: top.id })
@@ -3279,7 +3280,7 @@ export class Runs {
    * sub-agent's — the conversation that spawned it, which then takes its place wherever the record names it
    * (`follow`). `orphan` when that conversation is not on this computer.
    */
-  private async topOf(projectPath: string, id: string): Promise<Top | null> {
+  private async topOf(projectPath: string, id: string): Promise<Top | Refusal | null> {
     const top = await this.program.topOf(projectPath, id).catch(() => null)
     if (!top || 'orphan' in top) {
       if (top) this.log(`claude: ${id} is a sub-agent's conversation and the one that spawned it is not on this computer — nothing was started`)
@@ -3288,7 +3289,7 @@ export class Runs {
     if (top.id === id) return top
     const known = (await this.program.sessions(projectPath, [top.id])).find((one) => one.id === top.id)
     const moved = follow(projectPath, id, top.id, { label: nameKept(known, this.givenTo(top.id)), lastActive: known?.lastActive })
-    if (!moved.ok) this.log(`claude: ${moved.error}`)
+    if (!moved.ok) return { code: CLOSED.refused, why: moved.error }
     this.log(`claude: ${id} is a sub-agent's conversation — opened as the one that spawned it, ${top.id}, which the record now names in its place`)
     return top
   }
@@ -3354,23 +3355,23 @@ export class Runs {
     const was = run.settled ?? run.id
     const continued = (await this.head(run.projectPath, was, running)) === now
     if (run.ended || now === run.settled) return
+    const known = (await this.program.sessions(run.projectPath, [now])).find((one) => one.id === now)
+    if (run.ended || (run.settled ?? run.id) !== was) return
+    if (continued) {
+      const moved = follow(run.projectPath, was, now, { label: nameKept(known, this.givenTo(was)), lastActive: known?.lastActive })
+      if (!moved.ok) return this.log(`claude: ${moved.error}`)
+    }
     /* Switched: the question is the conversation's it left, whose record keeps it. */
     if (run.settled && !continued) run.decision = null
     run.settled = now
     if (run.joined) run.joined = { ...run.joined, session: now }
     this.log(`claude: the process behind ${run.id} is now on ${now} (${continued ? 'carried on from' : 'switched from'} ${was}) — recorded as its place's session`)
-    const known = (await this.program.sessions(run.projectPath, [now])).find((one) => one.id === now)
     this.learn(known)
     this.heardSaid(run, known)
     /* A new conversation is called what it is called, which may be nothing yet: never the old one's name. */
     if (continued) this.give(now, this.givenTo(was))
     const label = nameKept(known, this.givenTo(now))
     run.label = label || (continued ? run.label : '')
-    /* Carried on: the old id is the same conversation a step behind, and is replaced wherever it is. */
-    if (continued) {
-      const moved = follow(run.projectPath, was, now, { label, lastActive: known?.lastActive })
-      if (!moved.ok) this.log(`claude: ${moved.error}`)
-    }
     /* Disconnected by a person: the conversation goes on disconnected under its new id, never listed again at `run.at`. */
     const kept = stayDetached(run.projectPath, was, now)
     if (run.at && !(kept.ok && isDetached(kept.value, now))) {
@@ -3449,7 +3450,7 @@ export class Runs {
       if (head !== settled) {
         this.log(`claude: ${settled} was carried on as ${head} — opening that, and the record follows it`)
         const moved = follow(projectPath, settled, head)
-        if (!moved.ok) this.log(`claude: ${moved.error}`)
+        if (!moved.ok) return { code: CLOSED.refused, why: moved.error }
         settled = head
       }
       const { background, open } = this.others(running, settled)
@@ -3513,6 +3514,9 @@ export class Runs {
         woken = { token: woke.token, doors: woke.doors, folders: woke.folders }
         if (settled) settled = woke.session
         else id = woke.session
+      } else if (woke.handoffFailed) {
+        // The background process already started. Never launch another copy after a refused handoff.
+        return { code: CLOSED.refused, why: woke.why }
       } else if (woke.unsure && asked.line && !settled) {
         /* It may be running there with the brief: started here too, the work would be done twice. */
         return { code: CLOSED.failed, why: `${this.program.name} did not say whether it took the task (${woke.why.replace(/\.$/, '')}). Look among this project's Claude conversations before starting it again.` }

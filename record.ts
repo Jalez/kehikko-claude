@@ -1,5 +1,5 @@
 import { pendingDecisions, readDecisions } from 'kehikot-agent-kit/run/decisions'
-import { attachedIds, assertAvailable, AttachmentConflict } from 'kehikot-agent-kit/record/belong'
+import { ambiguousHome, attachedIds, assertAvailable, AttachmentConflict } from 'kehikot-agent-kit/record/belong'
 import { type SpaceStep } from './spaces.ts'
 import { currentAt, listedAt } from 'kehikot-agent-kit/record/reads'
 import { restartOf } from 'kehikot-agent-kit/record/restart'
@@ -46,7 +46,7 @@ export function attach(
        place's own: that is a person's say (`assign`). */
     kit.listAt(places, place, id)
     describe(places, id, about, now)
-  })
+  }, true)
 }
 
 /**
@@ -83,7 +83,7 @@ export function follow(projectPath: string | null | undefined, from: string, to:
     return isDetached(read.value, from) ? stayDetached(projectPath, from, to) : read
   }
   return change(projectPath, (places) => {
-    if (isDetached(places, from) || isDetached(places, to)) return false
+    if (isDetached(places, from) || isDetached(places, to) || ambiguousHome(places, from) || ambiguousHome(places, to)) throw new AttachmentConflict()
     const source = homeOf(places, from)
     const target = homeOf(places, to)
     if (target && source !== target) throw new AttachmentConflict()
@@ -101,7 +101,10 @@ export function follow(projectPath: string | null | undefined, from: string, to:
     describe(places, to, { label: about.label || was?.label, lastActive: about.lastActive })
     /* The conversation goes on under `to`: where it belongs and its token go with it. */
     const now = places.sessions[to]!
-    if (was?.home && !now.home) now.home = was.home
+    if (was?.home) {
+      now.home = was.home
+      delete was.home
+    }
     if (was?.token && !now.token) now.token = was.token
     if (was?.step && !now.step) now.step = was.step
     /* A copy of a conversation that only read still only reads. */
@@ -120,8 +123,8 @@ export function follow(projectPath: string | null | undefined, from: string, to:
       delete was.decisions
     }
     /* One token, one conversation: the step behind it gives it up. */
-    if (was?.token && now.token === was.token) delete was.token
-  })
+    if (was?.token) delete was.token
+  }, true)
 }
 
 /**
@@ -143,7 +146,7 @@ export function stayDetached(projectPath: string | null | undefined, from: strin
       places.sessions[to]!.token = was.token
       delete was.token
     }
-  })
+  }, true)
 }
 
 /**
@@ -163,7 +166,7 @@ export function passToken(projectPath: string | null | undefined, from: string, 
   return change(projectPath, (places) => {
     places.sessions[to]!.token = places.sessions[from]!.token
     delete places.sessions[from]!.token
-  })
+  }, true)
 }
 
 /* ------------------------------------------------------------------------ *

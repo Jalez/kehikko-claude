@@ -85,3 +85,8 @@ Feature: One conversation per space
     Given the space "Auth" whose own conversation is "Plan the login"
     When two windows retry "Docs" after a storage failure and a failed launch
     Then "Auth" lists only "Plan the login"
+
+  Scenario: A continuation keeps its owner and question through an older background write
+    Given the space "Auth" whose own conversation is "Plan the login"
+    When Claude continues the chat in "Auth" while a question is being saved
+    Then "Auth" lists only "Continued"

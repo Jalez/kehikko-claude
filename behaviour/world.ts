@@ -8,10 +8,10 @@ import type { PlacesWorld } from 'kehikot-agent-kit/behaviour/places-steps'
 
 import { answer, type Listing } from '../doors.ts'
 import { here, type HereNeeds } from '../here.ts'
-import { placeEntryFor, Runs, TICKET, headless, recordRows } from '../live.ts'
+import { placeEntryFor, Runs, theRuns, TICKET, headless, recordRows } from '../live.ts'
 import { placeKey } from '../place.ts'
 import { PROGRAM, recordDirs, recordFile, type Active, type Program } from '../program.ts'
-import { assign, homeOf, born, flushRecord, markSession, readPlaces } from '../record.ts'
+import { assign, byToken, follow, homeOf, born, flushRecord, markSession, readPlaces } from '../record.ts'
 import { decide } from '../src/view/places.ts'
 
 /**
@@ -178,6 +178,41 @@ export class ClaudeWorld implements PlacesWorld {
     if (JSON.stringify(calls) !== '[true,true]') throw new Error('Failed launch prevented a retry')
   }
 
+  async continueDuringWrite(space: string): Promise<void> {
+    const key = this.key(space)
+    const previous = this.listedNow(space)[0]!
+    const next = this.conversation('Continued')
+    const other = this.conversation('Another owner')
+    const token = 'q'.repeat(43)
+    this.must(born(this.project, this.place('Elsewhere'), other, null))
+    const file = join(this.project, '.kehikot', 'claude', 'places.json')
+    this.must(markSession(this.project, previous, entry => {
+      entry.token = token
+      entry.decision = { at: 123, text: 'Proceed?', choices: ['Yes', 'No'] }
+      return true
+    }))
+    // Start the queued metadata write and yield to its first filesystem await.
+    const pending = flushRecord()
+    await Promise.resolve()
+    try {
+      if (follow(this.project, previous, other).ok) throw new Error('Continuation took another space’s owner')
+      this.must(follow(this.project, previous, next))
+      const disk = JSON.parse(readFileSync(file, 'utf8'))
+      if (disk.places[key].own !== next || disk.sessions[previous].home || disk.sessions[next].decision?.text !== 'Proceed?') {
+        throw new Error('Continuation returned before ownership and the question moved on disk')
+      }
+    } finally {
+      await pending
+    }
+    const disk = JSON.parse(readFileSync(file, 'utf8'))
+    if (homeOf(disk, previous) || placeEntryFor(disk, previous) || byToken(disk, token)?.id !== next ||
+        homeOf(disk, next) !== key || homeOf(disk, other) !== this.key('Elsewhere') ||
+        disk.places[this.key('Elsewhere')].own !== other || disk.sessions[previous].decision ||
+        disk.places[key].own !== next || disk.sessions[next].decision?.text !== 'Proceed?') {
+      throw new Error('An older metadata write replaced the new owner or question')
+    }
+  }
+
   async staleDetach(space: string): Promise<void> {
     const id = this.listedNow(space)[0]!
     this.must(assign(this.project, this.place('Elsewhere'), id, { own: true }))
@@ -339,6 +374,9 @@ export class ClaudeWorld implements PlacesWorld {
   }
 
   async end(): Promise<void> {
+    // Listing a place starts recovery on the door's Runs. Its transcript scan
+    // can enqueue record edits after the listing itself has returned.
+    await Promise.all([theRuns().recovered(this.project), this.runs.recovered(this.project)])
     await flushRecord()
     for (const one of this.undo.reverse()) one()
     for (const one of this.made) if (existsSync(one)) rmSync(one, { recursive: true, force: true })

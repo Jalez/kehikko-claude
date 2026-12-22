@@ -65,6 +65,7 @@ async function questions(w: ClaudeWorld) {
       await rereadRecord(project)
       runs = make()
       runs.know(project)
+      await runs.recovered(project)
       const question = (await pending()).find(row => row.question?.text === 'Which branch?')!
       expect(question.question?.choices).toEqual(['Main', 'Release'])
       const choice = question.question!.choices![1]!
@@ -98,6 +99,7 @@ async function questions(w: ClaudeWorld) {
       await rereadRecord(project)
       runs = make()
       runs.know(project)
+      await runs.recovered(project)
     },
     async restored() {
       runs.received(token, [message])
@@ -189,6 +191,7 @@ export const decisionSteps = defineSteps<ClaudeWorld>(step => {
   step('Claude asks another question after restart', async w => {
     const runs = new Runs({ program: PROGRAM, spawn: () => { throw new Error('unexpected launch') }, screen: headless, every: null, watchEvery: null })
     runs.know(w.project)
+    await runs.recovered(w.project)
     expect(runs.tellAdopted('a'.repeat(43), 'needs-decision', 'Proceed?')).toBeTruthy()
     await flushRecord()
     await rereadRecord(w.project)
