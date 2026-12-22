@@ -178,7 +178,8 @@ export const conformanceSteps = agentConformanceSteps(async () => {
     project,
     adopt: async () => ({ said: await here(OUTSIDE, '', needs), conversation: OUTSIDE }),
     launched: async (host) => {
-      assign(project, WRITING, LAUNCHED, { own: false })
+      const placed = assign(project, { ...WRITING, epic: 'launched' }, LAUNCHED, { own: false })
+      if (!placed.ok) throw new Error(placed.error)
       const token = tokenFor(project, LAUNCHED, freshToken)!
       host.issued.set(token, { module: ID, project })
       return { token }
@@ -195,7 +196,8 @@ export const conformanceSteps = agentConformanceSteps(async () => {
       const real = theRuns().delivery
       real?.stop?.()
       const id = '66666666-6666-4666-8666-666666666666'
-      assign(project, WRITING, id, { own: false })
+      const placed = assign(project, { ...WRITING, epic: 'idle' }, id, { own: false })
+      if (!placed.ok) throw new Error(placed.error)
       const token = tokenFor(project, id, freshToken)!
       host.issued.set(token, { module: ID, project })
       const delivery = deliveryOf(runs, () => {}, () => [{ key: id, token, own: true, state: 'idle', wake: true, act: false }])
