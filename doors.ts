@@ -335,7 +335,7 @@ async function answerAt(
     if (!PROGRAM.isId(id)) return bad('that is not a session id')
     if (!place) return bad('that is not a place')
     const names = (typeof body?.names === 'object' && body.names !== null ? body.names : {}) as { kehikko?: unknown }
-    const written = assign(typeof body?.projectPath === 'string' ? body.projectPath : null, { ...place, ...(typeof names.kehikko === 'string' ? { kehikkoName: names.kehikko.slice(0, 120) } : {}) }, id, { own: body?.own === true })
+    const written = assign(typeof body?.projectPath === 'string' ? body.projectPath : null, { ...place, ...(typeof names.kehikko === 'string' ? { kehikkoName: names.kehikko.slice(0, 120) } : {}) }, id, { own: body?.own === true, ...(Array.isArray(body?.replace) ? { replace: body.replace } : {}) })
     if (written.ok) theRuns().recorded()
     return written.ok ? ok({ ok: true }) : bad(written.error)
   }

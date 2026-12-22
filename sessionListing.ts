@@ -1,3 +1,4 @@
+import { attachedIds } from 'kehikot-agent-kit/record/belong'
 import { elsewhereOf, nameKept, sameProject, theRuns, type Elsewhere, type Run, type Runs } from './live.ts'
 import { readPlaceKey, spaceKeyOf } from './place.ts'
 import { PROGRAM, headOf, home, type Program, type Recorded, type Running, type State } from './program.ts'
@@ -102,6 +103,7 @@ export interface Listing {
   /** The one last open here, which opens directly. Null, or absent, when the place has none. */
   current?: string | null
   /** This place's OWN conversation: the one its frame names as its own. Null when it has none. */
+  attached?: string[]
   own?: string | null
   /** Where each listed conversation belongs, by id, when it belongs to another place: that place in a few words. */
   homes?: Record<string, string>
@@ -349,6 +351,7 @@ async function renderListing(data: ListingData): Promise<Listing> {
       const entry = Object.hasOwn(read.value.places, key) ? read.value.places[key] : undefined
       return entry?.current && here.includes(entry.current) ? entry.current : null
     })(),
+    attached: attachedIds(read.value, key),
     own: (() => {
       const own = ownOf(read.value, key)
       return own && here.includes(own) ? own : null
