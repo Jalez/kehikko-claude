@@ -1,3 +1,5 @@
+import { reserveStart, releaseStart } from 'kehikot-agent-kit/record/attachment'
+import { change as changeAttachment } from './recordStorage.ts'
 import { ambiguousHome, attachedIds, SessionStarts, AttachmentConflict } from 'kehikot-agent-kit/record/belong'
 import { decisionItem, type DecisionRecord } from 'kehikot-agent-kit/run/decisions'
 import type { AgentMessage } from 'kehikot-module-protocol'
@@ -1762,6 +1764,7 @@ export class Runs {
     prepare = false,
     where: { cwd: string; env: Readonly<Record<string, string>> } = { cwd: projectPath, env: {} },
     permits: readonly string[] = [],
+    reservedToken?: string,
   ): Promise<{ ok: true; active: Active; session: string; kept: string; token: string; doors: SessionDoor[]; folders: string[] } | { ok: false; why: string; unsure?: true }> {
     const program = this.program
     if (!program.background || !program.backgroundArgs) return { ok: false, why: `this ${program.name} cannot run a session in the background` }
@@ -1769,7 +1772,7 @@ export class Runs {
     const entry = settled && read?.ok && Object.hasOwn(read.value.sessions, settled) ? read.value.sessions[settled] : undefined
     /* The project's other folders now (folders.ts). A session whose saved options hold other ones is carried on with these: a flag given is what changes them. */
     const folders = extraFolders(readSettings(projectPath).folders, projectPath)
-    const token = (settled ? tokenFor(projectPath, settled, freshToken) : null) ?? freshToken()
+    const token = (settled ? tokenFor(projectPath, settled, freshToken) : reservedToken) ?? freshToken()
     /* A conversation started before 2.95.0 was kept in a folder named by its token alone, which its saved options name: claimed for this host when it is this host's (`claimLegacy`). */
     await this.claimLegacy(token, projectPath)
     const kept = keptDirOf(token, this.options.configBase, this.host())
@@ -2569,7 +2572,7 @@ export class Runs {
     if (this.tasks.size > 256) this.tasks.delete(this.tasks.keys().next().value!)
     this.give(session, title)
     /* Filed under its place at once, with its title, before its program has recorded it. */
-    const written = born(project, place, session, run.token, { label: title, title, ...(step ? { step } : {}), ...(prepare ? { prepare: true } : {}), task: true, ...(placeless ? { placeless: true } : {}), folder: run.folder ?? null })
+    const written = born(project, place, session, run.token, { handle: run.id, label: title, title, ...(step ? { step } : {}), ...(prepare ? { prepare: true } : {}), task: true, ...(placeless ? { placeless: true } : {}), folder: run.folder ?? null })
     if (!written.ok) this.log(`claude: ${written.error}`)
     this.changed()
     this.log(`claude: a task started ${session} in ${project} with its brief as its first prompt`)
@@ -3386,7 +3389,7 @@ export class Runs {
   }
 
   private async start(projectPath: string, id: string, asked: Extract<Opening, { what: 'session' }>): Promise<Run | Refusal> {
-    const launch = () => this.launchSession(projectPath, id, asked)
+    const launch = (reservedToken?: string) => this.launchSession(projectPath, id, reservedToken, asked)
     if (asked.placeless) return launch()
     const key = placeKey(asked.place)
     const task = Boolean(asked.task)
@@ -3403,11 +3406,22 @@ export class Runs {
         if (!run.settled) return task || asked.session ? refused() : run
         if (asked.session === run.settled) return run
       }
-      return launch()
+      if (asked.session) return launch()
+      const reservedToken = freshToken()
+      const saved = changeAttachment(projectPath, (record) => reserveStart(record, key, id, reservedToken), true)
+      if (!saved.ok) return { code: CLOSED.refused, why: saved.error }
+      let started = false
+      try {
+        const run = await launch(reservedToken)
+        started = !('code' in run)
+        return run
+      } finally {
+        if (!started) changeAttachment(projectPath, (record) => releaseStart(record, key, id), true)
+      }
     }, refused)
   }
 
-  private async launchSession(projectPath: string, id: string, asked: Extract<Opening, { what: 'session' }>): Promise<Run | Refusal> {
+  private async launchSession(projectPath: string, id: string, reservedToken: string | undefined, asked: Extract<Opening, { what: 'session' }>): Promise<Run | Refusal> {
     const found = await this.program.find()
     if (!found.file) return { code: CLOSED.missing, why: `${this.program.name} is not installed.` }
     /* The look at what a restart cut off goes first: it may be waking this very conversation. */
@@ -3490,7 +3504,7 @@ export class Runs {
     const permits = !joined && !prepare && (asked.task === true || startedForSpace(projectPath, settled)) ? this.spaceRunFlags(projectPath, able) : []
     let lined = false
     if (!joined && !copyOf && !unchecked && able.backgrounds && able.lists) {
-      const woke = await this.launch(found.file, able, projectPath, asked.projectId ?? (await projectIdAt(projectPath)), settled, asked.place, asked.line, prepare, where, permits)
+      const woke = await this.launch(found.file, able, projectPath, asked.projectId ?? (await projectIdAt(projectPath)), settled, asked.place, asked.line, prepare, where, permits, reservedToken)
       if (woke.ok) {
         lined = Boolean(asked.line)
         joined = woke.active
@@ -3525,7 +3539,7 @@ export class Runs {
     let config: string | null = null
     let kehikkoSkills: KehikkoSkill[] | null = null
     if (!joined && (await this.program.supports(found.file)).configures) {
-      token = (settled ? tokenFor(projectPath, settled, freshToken) : null) ?? freshToken()
+      token = (settled ? tokenFor(projectPath, settled, freshToken) : reservedToken) ?? freshToken()
       this.issue(token, { projectPath, projectId, place: asked.place, ...(asked.placeless && !settled ? { placeless: true as const } : {}) })
       const kehikko = asked.place.kehikko && 'key' in asked.place.kehikko ? asked.place.kehikko.key : null
       const started = await this.startPlace({ projectPath, projectId, token, kehikko })
@@ -3875,7 +3889,7 @@ export class Runs {
       const before = readPlaces(run.projectPath)
       const homeless = before.ok && !homeOf(before.value, run.settled) && !isDetached(before.value, run.settled)
       const hadOwn = before.ok && Boolean(ownOf(before.value, placeKey(run.place)))
-      const written = born(run.projectPath, run.place, run.settled, run.token, { label, lastActive: known?.lastActive, ...(run.placeless || (before.ok && isPlaceless(before.value, run.settled)) ? { placeless: true } : {}) })
+      const written = born(run.projectPath, run.place, run.settled, run.token, { handle: run.id, label, lastActive: known?.lastActive, ...(run.placeless || (before.ok && isPlaceless(before.value, run.settled)) ? { placeless: true } : {}) })
       if (!written.ok) this.log(`claude: ${written.error}`)
       else if (homeless) this.log(`claude: ${run.settled} filed under the place it was started at${hadOwn ? '' : ', as its kehikko’s own (it had none)'} — no /kehikot-here needed`)
       run.place = null
@@ -3911,6 +3925,7 @@ export class Runs {
       this.log(`claude: the view of background session ${run.id} closed (${exitCode})${still ? '; the session runs on' : ''}`)
     } else {
       await this.settle(run).catch(() => {})
+      if (run.key && !run.placeless && !run.settled) changeAttachment(run.projectPath, (record) => releaseStart(record, run.key!, run.id), true)
       this.log(`claude: session ${run.settled ?? run.id} ended (${exitCode})`)
     }
     for (const viewer of [...run.viewers, ...run.joining.keys()]) viewer.close(code, why)

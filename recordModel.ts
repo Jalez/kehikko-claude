@@ -1,3 +1,4 @@
+import { readStarting, type Starting } from 'kehikot-agent-kit/record/attachment'
 import { readDecisions, type DecisionRecord } from 'kehikot-agent-kit/run/decisions'
 export type { KeptDecision } from 'kehikot-agent-kit/run/decisions'
 import { KEHIKOT_DIR, taskStepSchema } from 'kehikot-module-protocol'
@@ -274,6 +275,7 @@ export interface Settings extends AgentSettings {
 }
 
 export interface Places {
+  starting?: Starting
   version: 1
   places: Record<string, PlaceEntry>
   sessions: Record<string, SessionEntry>
@@ -367,7 +369,7 @@ export function tidy(raw: unknown): Places {
     }
   }
   /* A place is its space's instance (protocol 2.133.0): older entries are found under their space, nothing rewritten. */
-  return { version: 1, ...foldPlaces(out, { spaceKeyOf }, (lead, sessions) => ({ ...lead, sessions })) }
+  return { version: 1, ...readStarting(raw, readPlaceKey), ...foldPlaces(out, { spaceKeyOf }, (lead, sessions) => ({ ...lead, sessions })) }
 }
 
 function readPlaceEntries(places: unknown, out: Places) {
