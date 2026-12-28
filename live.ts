@@ -3352,17 +3352,17 @@ export class Runs {
 
   // The attach pty can exit before the daemon answers stop. Keep the viewer open until
   // we know whether to request a resume. A second press cannot start a second stop.
-  private readonly recovering = new WeakMap<Run, Promise<true | string>>()
+  private readonly keyRestarts = new WeakMap<Run, Promise<true | string>>()
 
   async recoverKey(id: string, project: string, key: string): Promise<true | string> {
     const run = this.find(id)
-    if (!run || this.recovering.has(run)) return 'That conversation is unavailable or already restarting.'
+    if (!run || this.keyRestarts.has(run)) return 'That conversation is unavailable or already restarting.'
     const pending = this.restartWithKey(run, id, project, key)
-    this.recovering.set(run, pending)
+    this.keyRestarts.set(run, pending)
     try {
       return await pending
     } finally {
-      this.recovering.delete(run)
+      this.keyRestarts.delete(run)
     }
   }
 
@@ -4122,7 +4122,7 @@ export class Runs {
   }
 
   private async finish(run: Run, exitCode: number): Promise<void> {
-    const recovery = this.recovering.get(run)
+    const recovery = this.keyRestarts.get(run)
     if (recovery) await recovery.catch(() => {})
     let code: number = run.restarting ? CLOSED.moved : run.rested ? CLOSED.rested : CLOSED.ended
     let why = run.restarting ? 'restarting in the new folder' : run.rested ? 'put away while it was quiet' : `the session ended (${exitCode})`
