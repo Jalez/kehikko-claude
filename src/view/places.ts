@@ -66,9 +66,8 @@ export async function keepConversation(
   at: { projectPath: string; key: string; kehikkoName?: string },
   attached: readonly string[] | undefined,
   session: string,
-  approve: (ids: readonly string[], id: string) => boolean,
 ): Promise<void> {
   const snapshot = attached?.slice()
-  if (!api.assign || !approve(snapshot ?? [], session)) return
+  if (!api.assign) throw new Error('Assignment unavailable.')
   await api.assign(at.projectPath, at.key, session, true, at.kehikkoName, snapshot)
 }

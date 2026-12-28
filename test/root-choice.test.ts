@@ -1,5 +1,3 @@
-import { AttachmentChoices } from 'kehikot-agent-kit/page/others-here'
-import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test } from 'bun:test'
 import { ClaudeWorld } from '../behaviour/world.ts'
 import { answer, type Listing } from '../doors.ts'
@@ -11,7 +9,7 @@ import { change } from '../recordStorage.ts'
 import { decide, keepConversation } from '../src/view/places.ts'
 import type { Api } from '../src/api.ts'
 
-test('Root keeps its current parent only on confirmation and refuses the stale task choice', async () => {
+test('Root restores its personal owner alongside a historic task and refuses stale replacements', async () => {
   const world = new ClaudeWorld()
   try {
     const projectPath = world.project
@@ -34,19 +32,21 @@ test('Root keeps its current parent only on confirmation and refuses the stale t
       const result = await answer('GET', '/api/place', new URLSearchParams({ projectPath, key }), null, TICKET)
       return result?.body as Listing
     }
+    const automatic = await readListing()
+    expect(automatic.attached).toEqual([b])
+    expect(decide(automatic, a)).toEqual({ do: 'open', session: b })
+    const keep = (ids: readonly string[], id: string) => keepConversation(api, { projectPath, key }, ids, id)
+    // An explicitly kept task makes this a real conflict.
+    expect(change(projectPath, places => { places.sessions[a]!.kept = true }, true).ok).toBe(true)
+    await expect(keep([b], b)).rejects.toThrow('Review again')
     const listing = await readListing()
     const attached = listing.attached
     expect(new Set(attached)).toEqual(new Set([a, b]))
     expect(listing.current).toBe(b)
     expect(listing.own).toBe(b)
-    const chooser = renderToStaticMarkup(AttachmentChoices({ listing, keep: () => { throw new Error('Unexpected takeover') } }))
-    expect(chooser).toContain('Current · Own')
-    expect(chooser).toContain('Task')
     expect(decide(listing, b).do).toBe('unavailable')
-    const keep = (id: string, yes: boolean) => keepConversation(api, { projectPath, key }, attached, id, () => yes)
-    await keep(a, false)
-    await keep(b, true)
-    await expect(keep(a, true)).rejects.toThrow('Review again')
+    await keep(attached!, b)
+    await expect(keep(attached!, b)).rejects.toThrow('Review again')
     const saved = readPlaces(projectPath)
     if (!saved.ok) throw new Error(saved.error)
     expect(saved.value.places[key]).toMatchObject({ own: b, sessions: [b] })

@@ -1,6 +1,6 @@
 import { footerPress, headerPress } from 'kehikot-agent-kit/page/sessions-press'
 import { DoorsRow, FoldersRow, InstallFailedRow, MovedRow } from 'kehikot-agent-kit/page/sessions-rows'
-import { confirmReplacement } from 'kehikot-agent-kit/page/open-step'
+import { useRecovery } from 'kehikot-agent-kit/page/recovery'
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { NOT_COVERED, type Covered, type FindCount } from 'kehikot-module-protocol/client'
 import { showIsNews, tileItemOf, type ActivityItem, type BoxSize, type FooterItemInput, type HeaderItemInput, type SharedShow } from 'kehikot-module-protocol'
@@ -672,11 +672,6 @@ export function Sessions({
       .then((told) => setToldOpen((was) => (was?.session === session ? { session, told, error: null } : was)))
       .catch((error: unknown) => setToldOpen((was) => (was?.session === session ? { session, told: null, error: error instanceof Error ? error.message : String(error) } : was)))
   }
-  const makeOwn = (session: string) => {
-    if (!at || !here) return
-    void keepConversation(api, at, here.attached, session, confirmReplacement)
-      .catch(error => window.alert(String(error))).finally(() => setAgain(n => n + 1))
-  }
   const detach = at && id !== null ? detachmentFor(at, api.detach.bind(api), session => {
     const saved = remembered.at(projectOf(at))
     if (saved.read(at.key) === session) saved.keep(at.key, null)
@@ -686,6 +681,19 @@ export function Sessions({
     if (!view || view.session === session) setFarewell({ place: id, title: worded.find(one => one.id === session)?.label || session })
     setAgain(n => n + 1)
   }) : null
+  const scope = JSON.stringify([at?.projectPath, at?.key, id, cover, view?.session, here?.attached, here?.own, here?.current,
+    here?.sessions.map(one => [one.id, one.missing, one.task])])
+  const { ask, prompt } = useRecovery(scope, here?.attached ?? (here?.own ? [here.own] : []), async (action, session) => {
+    if (!at || !here || !detach) throw new Error('Refresh the conversation list.')
+    if (action === 'Detach') return detach(session)
+    try {
+      await keepConversation(api, at, here.attached, session)
+    } finally {
+      setAgain(n => n + 1)
+    }
+  })
+  const makeOwn = (session: string) => ask('Keep', session)
+  const requestDetach = (session: string) => ask('Detach', session)
   if (hosted) {
     hosted.presses.current = ({ item, value, place, carried }) => {
       if (place === 'footer') return pressFooter(item, value, carried)
@@ -694,7 +702,7 @@ export function Sessions({
       /* Disconnect, from the chooser: off the record, then off the screen. Unconfirmed: it is kept. */
       const disconnect = (): PressAnswer => {
         if (!session || !on || !detach) return 'There is no connected conversation on screen.'
-        void detach(session).catch(error => window.alert(String(error)))
+        requestDetach(session)
         return true
       }
       if (item === WORKING_ELSEWHERE) {
@@ -736,7 +744,8 @@ export function Sessions({
 
       {toldOpen && toldOpen.session === (view?.session ?? null) && <ToldPanel told={toldOpen.told} error={toldOpen.error} onClose={() => setToldOpen(null)} />}
 
-      {!cover && here && detach && <DetachRows key={id} recovery={recovery} listing={here} Button={Button} detach={detach} />}
+      {prompt}
+      {!cover && here && detach && <DetachRows key={id} recovery={recovery} listing={here} Button={Button} detach={detach} requestDetach={requestDetach} />}
       {!cover && at && refusal && !view && (trying ? (
         <Cover state="loading" name={NAME} detail={refusal}>
           {TRYING}
@@ -758,7 +767,7 @@ export function Sessions({
       )}
       {unconnected && !(drawsFooter && hostCopies) && <NoConversationBar started={startedHere} />}
       {/* The place's other conversations, besides the one it opens: each with a Delete that asks once (the agent kit's). */}
-      {at && here && api.assign && <AttachmentChoices listing={here} keep={makeOwn} />}
+      {at && here && api.assign && <AttachmentChoices listing={here} keep={makeOwn} requestKeep={makeOwn} />}
       {at && here && (here.attached?.length ?? 0) <= 1 && others.length > 0 && (
         <OthersHere
           others={others}
