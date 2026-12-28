@@ -32,6 +32,12 @@ async function questions(w: ClaudeWorld) {
   const ask = () => {
     signal('UserPromptSubmit')
     expect(runs.tellFinished(token, 'needs-decision', 'Proceed?', ['Yes', 'No'])).toBeTruthy()
+    // The model resumes after tell_finished to write the same turn's closing reply (#1191).
+    time += 1
+    signal('PostToolUse')
+    expect(live.state).toBe('working')
+    expect(live.told?.event).toBe('needs-decision')
+    time += 4000
     signal('Stop')
     return live.decision!.id
   }
