@@ -481,6 +481,8 @@ export function Sessions({
   const terminal = Boolean(at && view && !installing)
   const label = view ? brief((view.session && (labels[view.session] || here?.sessions.find((one) => one.id === view.session)?.label)) || '') : ''
   /* What the session on screen is besides this module's own: a view of a background one, a copy, or unchecked. */
+  const [keyError, setKeyError] = useState<string | null>(null)
+  useEffect(() => setKeyError(null), [view?.n])
   const how = view ? standingWords(hows[view.n], here?.program.name ?? 'Claude Code', Date.now()) : null
   const doing = (view?.session && Object.hasOwn(states, view.session) ? states[view.session] : undefined) ?? null
   /* The session on screen runs in a folder its project has left: the line saying so, until dismissed. */
@@ -916,6 +918,17 @@ export function Sessions({
               }
             }}
           />
+        </div>
+      )}
+
+      {terminal && !tiled && !cover && !ended && view?.session && at && hows[view.n]?.background && (
+        <div className="flex items-center gap-2 px-2 py-1 text-xs">
+          <span role="status">{keyError ?? 'No verified conversation key. Restarting stops the idle background job and resumes this conversation with Kehikot tools.'}</span>
+          <button type="button" className="shrink-0 underline disabled:opacity-50" disabled={working || !api.recoverKey}
+            onClick={() => {
+              setKeyError(null)
+              void api.recoverKey?.(view.session!, at.projectPath, at.key).catch((error: unknown) => setKeyError(error instanceof Error ? error.message : String(error)))
+            }}>Restart with key</button>
         </div>
       )}
 

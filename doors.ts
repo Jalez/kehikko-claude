@@ -323,6 +323,11 @@ async function answerAt(
   if (path === '/api/restart' && method === 'POST') {
     const id = typeof body?.session === 'string' ? body.session : ''
     if (!PROGRAM.isId(id)) return bad('that is not a session id')
+    if (body?.why === 'key') {
+      if (typeof body.project !== 'string' || typeof body.key !== 'string') return bad('Choose a project and space.')
+      const result = await theRuns().recoverKey(id, body.project, body.key)
+      return result === true ? ok({ ok: true }) : bad(result, 409)
+    }
     const done = theRuns().restartIn(id, body?.why === 'doors' ? 'doors' : body?.why === 'folders' ? 'folders' : 'moved')
     return done === true ? ok({ ok: true }) : bad(done, 409)
   }

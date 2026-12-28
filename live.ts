@@ -11,6 +11,7 @@ import type { IncomingMessage } from 'node:http'
 import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
 
+import { recoveryTarget, retainedKey } from './recovery.ts'
 import { PREPARE_SAYS, PROJECT_ID, projectFile, readProjectFile, type DoorPlace } from 'kehikot-module-protocol'
 import type { RunSockets } from 'kehikot-module-protocol/run'
 import { workFactsOf, WAKE_EVERY_MS, askHost, hostPlace as placeFromHost, HOST_DOOR_MODULE, isStableDoor, messageDelivery, mintTicket, pasted, sameTicket, startingHost, toolReporter, watchKnownProjects, type DeliverySession, type KnownProjects, type KnownProjectsOptions, type ToolReporter } from 'kehikot-module-protocol/serve'
@@ -3349,6 +3350,64 @@ export class Runs {
     this.restarts.settingsSaved(projectPath)
   }
 
+  // The attach pty can exit before the daemon answers stop. Keep the viewer open until
+  // we know whether to request a resume. A second press cannot start a second stop.
+  private readonly recovering = new WeakMap<Run, Promise<true | string>>()
+
+  async recoverKey(id: string, project: string, key: string): Promise<true | string> {
+    const run = this.find(id)
+    if (!run || this.recovering.has(run)) return 'That conversation is unavailable or already restarting.'
+    const pending = this.restartWithKey(run, id, project, key)
+    this.recovering.set(run, pending)
+    try {
+      return await pending
+    } finally {
+      this.recovering.delete(run)
+    }
+  }
+
+  /** Ticketed page action. Only a fresh launch receives credentials, never the attached process. */
+  private async restartWithKey(run: Run, id: string, project: string, key: string): Promise<true | string> {
+    const handle = run.joined?.handle
+    const viewers = [...run.looking]
+    const refused = 'Open the assigned background conversation here and wait until it is idle.'
+    const current = () => !run.owned && !run.restarting && run.projectPath === project && run.key === key &&
+      run.settled === id && run.joined?.session === id && run.joined.handle === handle &&
+      viewers.some(viewer => run.looking.has(viewer)) && run.state !== 'working' && run.state !== 'needs-you' &&
+      !this.permissionAsks.has(id) && !this.tailAsks.has(id)
+    if (!handle || !current()) return refused
+    const file = (await this.program.find()).file
+    if (!file || !this.program.stop || !(await this.program.supports(file)).configures) return 'Claude Code cannot restart with conversation keys.'
+    const running = await this.running(file)
+    const read = readPlaces(project)
+    if (!read.ok || !running.known || run.ended || this.find(id) !== run || !current()) return refused
+    const target = recoveryTarget(read.value, project, key, id, handle, running.active)
+    if (!target) return refused
+    const before = JSON.stringify(read.value.sessions[id])
+    try {
+      if (!await this.program.stop(file, handle)) return 'Claude Code could not stop this background conversation.'
+    } catch {
+      return 'Claude Code could not stop this background conversation.'
+    }
+    const after = await this.program.active(file).catch(() => null)
+    const latest = readPlaces(project)
+    const live = this.find(id)
+    if (!current() || (live && live !== run) || !after?.known || after.active.some(one => one.session === id || one.handle === handle) ||
+        !latest.ok || JSON.stringify(latest.value.sessions[id]) !== before || homeOf(latest.value, id) !== key) {
+      return 'The conversation changed. Reopen it to check its current state.'
+    }
+    const saved = markSession(project, id, entry => {
+      if (target.folder) entry.folder = target.folder
+      // Force fresh flags even if an old daemon config went missing.
+      delete entry.background
+      return true
+    })
+    if (!saved.ok) return saved.error
+    run.restarting = true
+    if (!run.ended) kill(run.pty)
+    return true
+  }
+
   /** End a session to be resumed, on a person's press and never while it is working (the kit's `restartIn`). A sentence when it is not done. */
   restartIn(id: string, why: 'moved' | 'doors' | 'folders' = 'moved'): true | string {
     return this.restarts.restartIn(id, why)
@@ -3622,10 +3681,15 @@ export class Runs {
       const entry = read.ok && Object.hasOwn(read.value.sessions, settled) ? read.value.sessions[settled] : undefined
       owned = Boolean(entry?.background)
       /* Attached to again after a restart: its token, the doors its kept file gave it, for "Restart to load …", and the folders its saved options hold. */
-      const token = owned ? tokenFor(projectPath, settled, freshToken) : null
+      const token = owned ? entry?.token : null
       if (token) {
         kept = keptDirOf(token, this.options.configBase, this.host())
-        woken = { token, doors: keptDoors(kept), folders: entry?.folders ?? [] }
+        const savedDoors = keptDoors(kept)
+        if (retainedKey(token, savedDoors)) woken = { token, doors: savedDoors, folders: entry?.folders ?? [] }
+      }
+      if (!woken) {
+        owned = false
+        kept = null
       }
     }
     /* Started now, and not one that is running already: it was given its folders when it was started. */
@@ -4058,6 +4122,8 @@ export class Runs {
   }
 
   private async finish(run: Run, exitCode: number): Promise<void> {
+    const recovery = this.recovering.get(run)
+    if (recovery) await recovery.catch(() => {})
     let code: number = run.restarting ? CLOSED.moved : run.rested ? CLOSED.rested : CLOSED.ended
     let why = run.restarting ? 'restarting in the new folder' : run.rested ? 'put away while it was quiet' : `the session ended (${exitCode})`
     if (run.what === 'install') {

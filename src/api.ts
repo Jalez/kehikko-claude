@@ -28,6 +28,8 @@ export interface Api {
    * its key. Asked once per kehikko, before the first read of a place on it.
    */
   rekey(projectPath: string, kehikko: { key: string; name: string; id?: number }): Promise<void>
+  /** Resume a verified idle daemon job with a private MCP configuration. */
+  recoverKey?(session: string, project: string, key: string): Promise<void>
   /** End a running session, because a person chose that one. */
   end(session: string): Promise<void>
   /**
@@ -101,6 +103,9 @@ export const api: Api = {
   },
   async end(session) {
     answered(await ask('./api/end', { body: { session } }))
+  },
+  async recoverKey(session, project, key) {
+    answered(await ask('./api/restart', { body: { session, project, key, why: 'key' } }))
   },
   async restart(session, why = 'moved') {
     answered(await ask('./api/restart', { body: { session, why } }))

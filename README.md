@@ -813,12 +813,19 @@ skill (or another program has its port). Update Claude from Kehikot's Updates me
 **What the door believes.** `/api/here` takes no ticket — the conversation has none — so anything on
 this machine can call it, and the id is a claim. It is believed only for a conversation Claude Code
 itself lists as **running** (`claude agents --json`), and the project is the folder Claude Code
-reports for it, which must be a project the host holds. When the program cannot be asked (a copy too
+reports for it. The host must hold that project. For a linked worktree, the module checks Git’s
+registration in both directions and requires one known project that the host still holds. When the program cannot be asked (a copy too
 old to list), the conversation's record has to be in the Claude Code folder of exactly one project
 this server knows. An id nothing has seen is refused, and so is a folder the host does not hold. Its
 worst use is what *Assign here* does — filing one running conversation of that project under one of
 its places — and it is undone the same way. A model could run the same `curl` from inside a
 conversation; the door cannot tell its call from the skill's, and the answer says what was done.
+
+**Background access.** Open the assigned conversation at its own space, including Root. If it
+has no verified key, press **Restart with key** when idle. This stops the background job and resumes
+the conversation in its verified checkout. Claude Code may give the resumed conversation a new id.
+The module passes the key through that conversation’s private MCP configuration. A replacement
+process can reuse it. The assignment response never returns a background conversation’s key.
 
 **Where it goes.** Never guessed. Each page of this module says what it has on screen
 (`POST /api/showing`, ticketed: its project, its place, and whether the open kehikko has a Claude
