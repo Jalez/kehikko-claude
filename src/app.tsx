@@ -1,6 +1,6 @@
 import { footerPress, headerPress } from 'kehikot-agent-kit/page/sessions-press'
 import { DoorsRow, FoldersRow, InstallFailedRow, MovedRow } from 'kehikot-agent-kit/page/sessions-rows'
-import { confirmReplacement } from 'kehikot-agent-kit/page/open-step'
+import { useRecovery } from 'kehikot-agent-kit/page/recovery'
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { NOT_COVERED, type Covered, type FindCount } from 'kehikot-module-protocol/client'
 import { showIsNews, tileItemOf, type ActivityItem, type BoxSize, type FooterItemInput, type HeaderItemInput, type SharedShow } from 'kehikot-module-protocol'
@@ -16,7 +16,7 @@ import { ID, NOTICES } from '../ids.ts'
 import type { State } from '../program.ts'
 import { api as realApi, type Api } from './api.ts'
 import { NoConversationBar } from './view/bar.tsx'
-import { OthersHere, type OtherHere } from 'kehikot-agent-kit/page/others-here'
+import { AttachmentChoices, DetachRows, detachmentFor, OthersHere, type OtherHere } from 'kehikot-agent-kit/page/others-here'
 import { ToldPanel } from './view/told.tsx'
 import type { Told } from './api.ts'
 import { DISCONNECT, MAKE_OWN, NOT_CONNECTED, NOT_OPENED, RESUME, TOLD, VIEW, asksLive, connected, disconnectedLine, optionDetail, itemSession, landingStep, resumeToggle, showStep, STATUS_LINE, statusLineToggle, viewHeader, NEW, UNTITLED } from './view/conversations.ts'
@@ -39,7 +39,7 @@ import {
   stillAnswered,
   SETTLE_MS,
   brief,
-  decide,
+  decide, keepConversation,
   noticeLine,
   placeId,
   projectOf,
@@ -437,7 +437,7 @@ export function Sessions({
   }, [size.tile])
   /* The page's state, and what keeps it: the agent kit's (`page/sessions-core`), the same in every agent module. */
   const {
-    views, standings, labels, states, setListing, refusal, blocked, setBlocked, hows, moves, dismissed, setDismissed, notMoved,
+    views, standings, labels, states, setListing, recovery, refusal, blocked, setBlocked, hows, moves, dismissed, setDismissed, notMoved,
     setNotMoved, log, setLog, installing, setInstalling, setAgain, contexts, readies, commanded, commands, typer, doings,
     refolded, setRefolded, trying, count, id, here, view, drop, tryAgain, open, copyHere, stood, said,
   } = useSessionsCore<Types, ActivityItem, Notice>(
@@ -465,7 +465,7 @@ export function Sessions({
   const review = useRef<{ session: string; snapshot?: string } | null>(null)
   const others: OtherHere[] = here
     ? connected(here)
-        .filter((one) => one.id !== (opens?.do === 'open' ? opens.session : null))
+        .filter((one) => one.id !== (opens?.do === 'open' ? opens.session : here.attached?.[0] ?? here.own))
         .map((one) => ({
           id: one.id,
           title: one.label,
@@ -475,7 +475,7 @@ export function Sessions({
     : []
 
   /* Drawn without a terminal (protocol 2.70.0): what is on screen is words, not a session to wait for. */
-  const wordsOnly = Boolean((cover && cover !== 'waiting' && !(view || installing)) || (!cover && at && refusal && !view) || wanting || questioning || leftAlone)
+  const wordsOnly = Boolean((cover && cover !== 'waiting' && !(view || installing)) || (!cover && at && refusal && !view) || wanting || questioning || leftAlone || (here?.attached?.length ?? 0) > 1)
   useEffect(() => {
     if (wordsOnly) onDrawn?.()
   }, [wordsOnly, onDrawn])
@@ -672,6 +672,28 @@ export function Sessions({
       .then((told) => setToldOpen((was) => (was?.session === session ? { session, told, error: null } : was)))
       .catch((error: unknown) => setToldOpen((was) => (was?.session === session ? { session, told: null, error: error instanceof Error ? error.message : String(error) } : was)))
   }
+  const detach = at && id !== null ? detachmentFor(at, api.detach.bind(api), session => {
+    const saved = remembered.at(projectOf(at))
+    if (saved.read(at.key) === session) saved.keep(at.key, null)
+    if (view?.session === session) drop(view.n)
+    setListing(current => current?.id === id ? null : current)
+    setBlocked(current => current?.place === id && current.session === session ? null : current)
+    if (!view || view.session === session) setFarewell({ place: id, title: worded.find(one => one.id === session)?.label || session })
+    setAgain(n => n + 1)
+  }) : null
+  const scope = JSON.stringify([at?.projectPath, at?.key, id, cover, view?.session, here?.attached, here?.own, here?.current,
+    here?.sessions.map(one => [one.id, one.missing, one.task])])
+  const { ask, prompt } = useRecovery(scope, here?.attached ?? (here?.own ? [here.own] : []), async (action, session) => {
+    if (!at || !here || !detach) throw new Error('Refresh the conversation list.')
+    if (action === 'Detach') return detach(session)
+    try {
+      await keepConversation(api, at, here.attached, session)
+    } finally {
+      setAgain(n => n + 1)
+    }
+  })
+  const makeOwn = (session: string) => ask('Keep', session)
+  const requestDetach = (session: string) => ask('Detach', session)
   if (hosted) {
     hosted.presses.current = ({ item, value, place, carried }) => {
       if (place === 'footer') return pressFooter(item, value, carried)
@@ -679,20 +701,8 @@ export function Sessions({
       const on = session !== null && rows.some((one) => one.id === session)
       /* Disconnect, from the chooser: off the record, then off the screen. Unconfirmed: it is kept. */
       const disconnect = (): PressAnswer => {
-        if (!session || !on || !at || !view || id === null) return 'There is no conversation of this kehikko’s on screen to disconnect.'
-        const gone = view.n
-        const place = id
-        const title = worded.find((one) => one.id === session)?.label || label
-        if (remembered.at(projectOf(at)).read(at.key) === session) remembered.at(projectOf(at)).keep(at.key, null)
-        /* Taken off the record, then off the screen: the place opens what it opens now — another of its
-           conversations, or a new one with the bar — from the list read after the record changed. The
-           conversation itself is not ended; typing the command in it connects it again. */
-        void api.detach(at.projectPath, at.key, session).finally(() => {
-          setListing(null)
-          drop(gone)
-          setFarewell({ place, title })
-          setAgain((n) => n + 1)
-        })
+        if (!session || !on || !detach) return 'There is no connected conversation on screen.'
+        requestDetach(session)
         return true
       }
       if (item === WORKING_ELSEWHERE) {
@@ -720,11 +730,7 @@ export function Sessions({
             .then((said) => setSettings({ project, resumeCutOff: said.resumeCutOff, statusLine: said.statusLine }))
             .catch(() => {})
         },
-        makeOwn: (session) => {
-          if (!at || !api.assign || !confirmReplacement(here?.attached ?? [], session)) return
-          void api.assign(at.projectPath, at.key, session, true, at.kehikkoName, here?.attached)
-            .catch((error) => window.alert(String(error))).finally(() => setAgain((n) => n + 1))
-        },
+        makeOwn,
       })
     }
   }
@@ -738,6 +744,8 @@ export function Sessions({
 
       {toldOpen && toldOpen.session === (view?.session ?? null) && <ToldPanel told={toldOpen.told} error={toldOpen.error} onClose={() => setToldOpen(null)} />}
 
+      {prompt}
+      {!cover && here && detach && <DetachRows key={id} recovery={recovery} listing={here} Button={Button} detach={detach} requestDetach={requestDetach} />}
       {!cover && at && refusal && !view && (trying ? (
         <Cover state="loading" name={NAME} detail={refusal}>
           {TRYING}
@@ -759,20 +767,7 @@ export function Sessions({
       )}
       {unconnected && !(drawsFooter && hostCopies) && <NoConversationBar started={startedHere} />}
       {/* The place's other conversations, besides the one it opens: each with a Delete that asks once (the agent kit's). */}
-      {at && here?.attached && here.attached.length > 1 && api.assign && (
-        <div role="group" aria-label="Choose the attached conversation" className="flex flex-col gap-2 overflow-auto p-3">
-          Several conversations are attached. Choose one to keep. All histories will remain available.
-          {here.attached.map((session) => (
-            <button type="button" className="border p-2 text-left" key={session} onClick={() => {
-              if (!confirmReplacement(here.attached!, session)) return
-              void api.assign!(at.projectPath, at.key, session, true, at.kehikkoName, here.attached)
-                .catch((error) => window.alert(String(error))).finally(() => setAgain((n) => n + 1))
-            }}>
-              {here.sessions.find((one) => one.id === session)?.label} {session}
-            </button>
-          ))}
-        </div>
-      )}
+      {at && here && api.assign && <AttachmentChoices listing={here} keep={makeOwn} requestKeep={makeOwn} />}
       {at && here && (here.attached?.length ?? 0) <= 1 && others.length > 0 && (
         <OthersHere
           others={others}

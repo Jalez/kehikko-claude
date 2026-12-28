@@ -28,6 +28,7 @@ const { answer: answerAt, stream } = dispatch({
   ID, VERSION, WHERE, TICKET, PLACE_TOKEN, DELIVER_PATH, settings, skillAt, mcp,
   theRuns, saidVars, listing, isKehikkoKey, rekey, readSettings, projectRoot,
   isId: id => PROGRAM.isId(id), readPlaceKey, assign, detach,
+  validateReplacement: true, refreshOnDetach: true,
   primePlaces, deleteConversation,
 
   here: hereDoor({ program: PROGRAM, here, theRuns, hostCheck }),
