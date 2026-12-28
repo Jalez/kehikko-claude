@@ -1,3 +1,5 @@
+import { conformanceRepository } from './repositories.ts'
+import { shownProject, taskDoor, conformanceOptions, writingPlace as WRITING, outsideProgram } from 'kehikot-agent-kit/behaviour/conformance'
 import { afterAll } from 'bun:test'
 import { copyFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -12,7 +14,7 @@ import { here, type HereNeeds } from '../here.ts'
 import { Runs, deliveryOf, headless, theRuns } from '../live.ts'
 import { ID, MANIFEST } from '../manifest.ts'
 import { placeKey } from '../place.ts'
-import { PROGRAM, type Active, type Program } from '../program.ts'
+import { PROGRAM, type Program } from '../program.ts'
 import { assign, flushRecord, tokenFor } from '../record.ts'
 
 /**
@@ -105,13 +107,6 @@ function asleep(conversation: string): void {
   }
 }
 
-/** git in the test project only: no config of the person's, a test's own name. */
-const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid' }
-function git(cwd: string, ...args: string[]): void {
-  const done = Bun.spawnSync(['git', ...args], { cwd, env: GIT_ENV })
-  if (done.exitCode !== 0) throw new Error(`git ${args.join(' ')}: ${done.stderr.toString()}`)
-}
-
 /** Run the program again for a conversation started here once its process is gone, as opening it does: or why it would not. */
 async function resumeAsleep(conversation: string): Promise<{ ok: true } | { ok: false; why: string }> {
   asleep(conversation)
@@ -134,59 +129,26 @@ async function resumeAsleep(conversation: string): Promise<{ ok: true } | { ok: 
 }
 
 /** A request from the host to `start`, through this module's real door. */
-async function startThroughTheDoor(body: unknown, headers: Record<string, string>): Promise<{ status: number; body: unknown }> {
-  const url = new URL(`http://127.0.0.1:1${START_PATH}`)
-  const said = await HOST_DOOR(new Request(url, { method: 'POST', headers, body: JSON.stringify(body) }), { url } as never)
-  if (!said) return { status: 404, body: null }
-  return { status: said.status, body: await said.json().catch(() => null) }
-}
+const startThroughTheDoor = taskDoor(START_PATH, (request, url) => HOST_DOOR(request, { url } as never))
 
 const OUTSIDE = '44444444-4444-4444-8444-444444444444'
 const LAUNCHED = '55555555-5555-4555-8555-555555555555'
-const WRITING = { epic: 'thesis', parts: [], kehikko: { key: 'k1a2b3c4' }, kehikkoName: 'writing' }
 
 /**
  * The shared conformance's steps (`agent-conformance.feature`, protocol 2.200.0), with the options this module's
  * conformance test passed `expectAgentConformance`. Nothing is made until the first scenario needs it.
  */
 export const conformanceSteps = agentConformanceSteps(async () => {
-  const project = dir()
-  /* A repository, for the worktrees a task is sent to (protocol 2.117.0). */
-  git(project, 'init', '-q', '-b', 'main')
-  git(project, 'commit', '-q', '--allow-empty', '-m', 'start')
-  let worktrees = 0
-  const running: Active[] = [{ session: OUTSIDE, kind: 'interactive', called: 'interactive', handle: null, pid: 4242, cwd: project, startedAt: 1, name: '' }]
-  const program: Program = {
-    ...PROGRAM,
-    find: () => ({ file: '/fake/bin/claude', looked: ['/fake/bin'], usual: [] }),
-    supports: async () => ({ ok: true, missing: null, tells: false, lists: true, names: false, configures: false, plugins: false }),
-    active: async () => ({ known: true, active: running }),
-  }
+  const { project, worktree } = conformanceRepository(dir)
+  const program: Program = { ...PROGRAM, ...outsideProgram(project, OUTSIDE, '/fake/bin/claude') }
   const runs = new Runs({ program, spawn: () => { throw new Error('nothing is started here') }, screen: headless, every: null, watchEvery: null })
-  runs.feeds('page-conformance')
-  runs.show('page-conformance', { projectPath: project, key: placeKey(WRITING), place: WRITING, onScreen: true })
-  const needs: HereNeeds = {
-    program,
-    showingIn: (path) => runs.showingIn(path),
-    knownProjects: () => [project],
-    hostHas: async (folder) => folder === project,
-    told: (path, assigned) => runs.told(path, assigned),
-  }
-  return {
-    manifest: MANIFEST,
-    door: (method, path, query, body) => answer(method, path, query, body, null),
-    project,
-    adopt: async () => ({ said: await here(OUTSIDE, '', needs), conversation: OUTSIDE }),
-    launched: async (host) => {
-      const placed = assign(project, { ...WRITING, epic: 'launched' }, LAUNCHED, { own: false })
-      if (!placed.ok) throw new Error(placed.error)
-      const token = tokenFor(project, LAUNCHED, freshToken)!
-      host.issued.set(token, { module: ID, project })
-      return { token }
-    },
-    /* An idle module asks the host nothing on a clock (protocol 2.103.0): the module's own delivery loop, on its own
-       timer, with one own idle session and no message waiting; after its first look, the host is asked no more. */
-    idle: async (host) => {
+  const needs: HereNeeds = shownProject(project, program, placeKey(WRITING), runs)
+  const { tasks, ...options } = conformanceOptions({
+    manifest: MANIFEST, answer, project, outside: OUTSIDE, module: ID, launched: LAUNCHED, assign,
+    adopt: () => here(OUTSIDE, '', needs),
+    token: id => tokenFor(project, id, freshToken)!,
+    delivery: sessions => deliveryOf(runs, () => {}, sessions),
+    pause: () => {
       /*
        * The module's own loop (`theRuns` starts it) is paused for the window. It still lists the conversations the earlier
        * steps started, whose keys this stand-in host never answers, and asks about them on the protocol's retry backoff
@@ -195,47 +157,13 @@ export const conformanceSteps = agentConformanceSteps(async () => {
        */
       const real = theRuns().delivery
       real?.stop?.()
-      const id = '66666666-6666-4666-8666-666666666666'
-      const placed = assign(project, { ...WRITING, epic: 'idle' }, id, { own: false })
-      if (!placed.ok) throw new Error(placed.error)
-      const token = tokenFor(project, id, freshToken)!
-      host.issued.set(token, { module: ID, project })
-      const delivery = deliveryOf(runs, () => {}, () => [{ key: id, token, own: true, state: 'idle', wake: true, act: false }])
-      await delivery.look()
-      delivery.start()
-      return () => {
-        delivery.stop()
-        real?.start?.()
-      }
+      return () => real?.start?.()
     },
-    tasks: {
-      start: startThroughTheDoor,
-      program: async (behaviour) => standIn(behaviour),
-      /* Protocol 2.126.0: a conversation that only reads is run in plan mode with the changing tools refused, started or resumed. */
-      prepare: {
-        held: () => runLines().map(heldToReading),
-        resume: resumeAsleep,
-      },
-      /* Protocol 2.117.0: run in the worktree it is sent, with git kept there, started and resumed. */
-      folder: {
-        worktree: async (where) => {
-          worktrees += 1
-          const branch = `space-${worktrees}`
-          const folder = where === 'inside' ? join(project, `wt-${worktrees}`) : join(dir(), `wt-${worktrees}`)
-          git(project, 'worktree', 'add', '-q', '-b', branch, folder)
-          const real = realpathSync(folder)
-          /* Asked more than once (and after the folder is put back empty): its files go, and git forgets it. */
-          const remove = () => {
-            rmSync(real, { recursive: true, force: true })
-            git(project, 'worktree', 'prune')
-          }
-          return { folder: real, branch, remove }
-        },
-        ran,
-        resume: resumeAsleep,
-      },
-    },
-  }
+    start: startThroughTheDoor, worktree, ran, resume: resumeAsleep,
+    held: () => runLines().map(heldToReading),
+    program: async (behaviour) => standIn(behaviour),
+  })
+  return { ...options, tasks }
 })
 
 /** What the conformance's run needs around it: the folders it made go, and this module's doors on a port (when it has any). */

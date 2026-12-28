@@ -1,10 +1,11 @@
-import { type SpaceNode, NOTICE_LIMITS, type BoardTold, researchLine, type NotesTold, type PlacedGuard, type WorkQueue } from 'kehikot-module-protocol'
+import { type Started, type Said, type Told, readHistory } from 'kehikot-agent-kit/record/context-history'
+export { type Started, type Told, type Said, SAID_CHANGES, boardToldOf } from 'kehikot-agent-kit/record/context-history'
+import { type SpaceNode, researchLine, type PlacedGuard, type WorkQueue } from 'kehikot-module-protocol'
 import { type BetweenTools } from 'kehikot-agent-kit/serve/between-tools'
 import { keepLater, readKept } from './keptTexts.ts'
 import { type DoorsAsked, type HostPlace } from './doorConfig.ts'
 import { ID } from './manifest.ts'
 import { type Program } from './program.ts'
-import { type NamedPlace } from './record.ts'
 
 /**
  * What a session this module started is told of where it is, without anybody typing anything:
@@ -48,15 +49,6 @@ import { type NamedPlace } from './record.ts'
  * put it — nor one a person took off its place (`detached`) or said is not a Kehikot one
  * (`ignored`).
  */
-
-/** Where a token's conversation was started, as this module gave it out. */
-export interface Started {
-  projectPath: string
-  projectId: string | null
-  place: NamedPlace
-  /** A task started with no place (Jalez/kehikko#827): filed as listed there, with no home and not as its own. */
-  placeless?: true
-}
 
 export interface ContextNeeds {
   /** Still addressed to this conversation after asynchronous work. */
@@ -105,35 +97,10 @@ export interface ContextNeeds {
  * asked only when it knocked for the project since the session was last told, or once a minute (the agent kit's
  * `betweenTools`).
  */
-export type ContextEvent = 'SessionStart' | 'UserPromptSubmit' | 'SubagentStart' | 'PostToolUse'
-export const EVENTS: readonly ContextEvent[] = ['SessionStart', 'UserPromptSubmit', 'SubagentStart', 'PostToolUse']
-
-/** What a hook prints for Claude Code to add to the model's context. */
-export interface HookAnswer {
-  hookSpecificOutput: { hookEventName: ContextEvent; additionalContext: string }
-}
-
-/**
- * What a conversation was last told (the protocol's `NotesTold`: its place by key, the modules on it
- * and the installed ones absent from it), and the words themselves: the last full notes and what
- * was added at prompts since, which the page shows the person ("What this conversation was told").
- */
-export interface Told extends NotesTold {
-  said?: Said
-}
-
-/** The words a conversation was told: the last full notes, and each change told at a prompt after them. */
-export interface Said {
-  start: { at: number; text: string }
-  changes: { at: number; text: string }[]
-}
-
-/** How many changes after the last full notes are kept to show. */
-export const SAID_CHANGES = 20
+export { type ContextEvent, EVENTS, type HookAnswer } from 'kehikot-agent-kit/record/context-history'
 
 /** How often, and how far apart, a filing waits for Claude Code's record of a prompt just sent. */
-export const FILE_TRIES = 10
-export const FILE_EVERY = 500
+export { FILE_TRIES, FILE_EVERY } from 'kehikot-agent-kit/record/context-history'
 
 /**
  * This module, as the notes name it: it is not listed among the modules around its own session, and
@@ -149,60 +116,7 @@ export const SELF = { module: ID, name: 'Claude', door: 'kehikko-claude' } as co
 export const RESEARCH_LINE = researchLine(SELF)
 
 export function readTold(file: string): Told | null {
-  try {
-    /* From memory once read (keptTexts.ts): asked at every prompt and between tool calls. */
-    const said = JSON.parse(readKept(file) ?? '') as { key?: unknown; version?: unknown; modules?: unknown; absent?: unknown; names?: unknown; said?: unknown; kehikkoSkills?: unknown; lines?: unknown; act?: unknown; versions?: unknown; host?: unknown; board?: unknown }
-    const ids = (list: unknown): string[] | null => (Array.isArray(list) ? list.filter((one): one is string => typeof one === 'string') : null)
-    const names = said.names && typeof said.names === 'object' && !Array.isArray(said.names) ? Object.fromEntries(Object.entries(said.names).filter((pair): pair is [string, string] => typeof pair[1] === 'string')) : undefined
-    return {
-      key: typeof said.key === 'string' ? said.key : null,
-      /* A record kept before the notes had a version has none: the protocol reads that as the old wording, so the full new notes are said once. */
-      ...(typeof said.version === 'number' && Number.isFinite(said.version) ? { version: said.version } : {}),
-      modules: ids(said.modules),
-      ...(said.absent !== undefined ? { absent: ids(said.absent) } : {}),
-      ...(names ? { names } : {}),
-      ...(marks(said.kehikkoSkills) ? { kehikkoSkills: marks(said.kehikkoSkills)! } : {}),
-      /* What each module said to agents, and the versions told (protocol 2.50.0, 2.62.0): kept, or a reworded line or an update is never told. */
-      ...(marks(said.lines) ? { lines: marks(said.lines)! } : {}),
-      ...(typeof said.act === 'boolean' ? { act: said.act } : {}),
-      ...(marks(said.versions) ? { versions: marks(said.versions)! } : {}),
-      ...(typeof said.host === 'string' ? { host: said.host } : {}),
-      /* What it was told of the notice board (protocol 2.114.0): kept, or the whole board is said again at every prompt. */
-      ...(boardToldOf(said.board) ? { board: boardToldOf(said.board)! } : {}),
-      ...(saidOf(said.said) ? { said: saidOf(said.said)! } : {}),
-    }
-  } catch {
-    return null
-  }
-}
-
-/** The kehikko's skills a conversation was told of, by name with each text's mark (protocol 2.53.0); null when none were kept. */
-function marks(raw: unknown): Record<string, string> | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-  return Object.fromEntries(Object.entries(raw).filter((pair): pair is [string, string] => typeof pair[1] === 'string').slice(0, 64))
-}
-
-/** What a conversation was told of the notice board (the protocol's `BoardTold`): each notice's `rev` by id, the overlaps, the notices it was warned of. Null when none was kept. */
-export function boardToldOf(raw: unknown): BoardTold | null {
-  const it = raw as { notices?: unknown; overlaps?: unknown; warned?: unknown } | null
-  if (!it || typeof it !== 'object' || !it.notices || typeof it.notices !== 'object' || Array.isArray(it.notices)) return null
-  return {
-    notices: Object.fromEntries(Object.entries(it.notices).filter((pair): pair is [string, number] => Number.isInteger(pair[1]))),
-    overlaps: Array.isArray(it.overlaps) ? it.overlaps.filter((one): one is string => typeof one === 'string') : [],
-    warned: Array.isArray(it.warned) ? it.warned.filter((one): one is number => Number.isInteger(one) && one >= 1).slice(-NOTICE_LIMITS.WARNED) : [],
-  }
-}
-
-const text = (one: unknown): { at: number; text: string } | null => {
-  const it = one as { at?: unknown; text?: unknown } | null
-  return it && typeof it.at === 'number' && typeof it.text === 'string' ? { at: it.at, text: it.text } : null
-}
-
-function saidOf(raw: unknown): Said | null {
-  const it = raw as { start?: unknown; changes?: unknown } | null
-  const start = it ? text(it.start) : null
-  if (!start) return null
-  return { start, changes: Array.isArray(it!.changes) ? it!.changes.flatMap((one) => text(one) ?? []).slice(-SAID_CHANGES) : [] }
+  return readHistory(() => readKept(file) ?? '')
 }
 
 /** What the conversation behind a token was last told, in words, to show the person; null when nothing is kept. */

@@ -1,3 +1,4 @@
+import { spaceRunField } from 'kehikot-agent-kit/serve/settings-reader'
 import { SETUP_FIELDS } from './setupFields.ts'
 import { agentSettingFields } from 'kehikot-agent-kit/serve/settings'
 import { KEHIKOT_DIR, settingsDeclarationSchema, type SettingField } from 'kehikot-module-protocol'
@@ -58,20 +59,16 @@ export const SETTINGS: SettingField[] = agentSettingFields(
   [
     /* After the kit's own, before the machine's: the mode a run Kehikot starts for a space is run in. */
     ...settingsDeclarationSchema.parse([
-      {
-        key: 'spaceRunMode',
-        label: 'Permission mode for runs that spaces start',
+      spaceRunField({
         description:
           'For conversations Kehikot starts in the background for a space, never for ones you open. Nobody is watching those, so a permission question stops one until it gives up. A run that only reads stays read-only whatever this says. Applies when a run starts or wakes.',
-        type: 'choice',
         choices: [
           { value: SPACE_RUN_YOURS, label: 'Your default: asks as your Claude Code settings say, so it usually stalls' },
           { value: 'auto', label: 'Auto: edits and runs commands without asking; a check refuses risky ones' },
           { value: 'acceptEdits', label: 'Accept edits: edits files freely; asks before shell commands, so it stalls' },
         ],
         default: 'auto',
-        personOnly: true,
-      },
+      }),
     ]),
     /* "Use every module's tools and skills in Claude Code outside Kehikot too" (protocol 2.91.0): machine settings. See `setup.ts`. */
     ...SETUP_FIELDS,

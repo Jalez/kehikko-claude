@@ -1,3 +1,4 @@
+import { installerOutput } from 'kehikot-agent-kit/serve/installer-output'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -52,15 +53,7 @@ function install(env: NodeJS.ProcessEnv = process.env): Install {
 /* eslint-disable-next-line no-control-regex */
 const ESCAPES = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g
 
-/** Terminal output as plain text. */
-export function plain(output: string): string {
-  return output.replace(ESCAPES, '').replace(/\r/g, '')
-}
-
-/** Whether the installer failed for lack of permission to write where it was asked to. */
-export function deniedWrite(output: string): boolean {
-  return /\bEACCES\b|permission denied/i.test(plain(output))
-}
+export const { plain, deniedWrite } = installerOutput(ESCAPES)
 
 /**
  * What the person is told when the installer ended and no binary was found: plain words and the

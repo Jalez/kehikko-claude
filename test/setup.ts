@@ -1,5 +1,6 @@
 /* The shared test preload (protocol 2.104.0): the running app's environment never reaches a test. */
 import 'kehikot-module-protocol/testing/setup'
+import { isolatedMachine, isolatedHome } from 'kehikot-agent-kit/behaviour/module-checks'
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -16,22 +17,8 @@ import { join } from 'node:path'
  * wants a `claude` puts the stand-in (`test/stand-in/claude`) on its PATH.
  */
 const SCRATCH = mkdtempSync(join(tmpdir(), 'kehikko-claude-test-'))
-const HOME = join(SCRATCH, 'home')
-const CONFIG = join(SCRATCH, 'claude-config')
-mkdirSync(HOME, { recursive: true })
-mkdirSync(CONFIG, { recursive: true })
-process.env.HOME = HOME
-process.env.CLAUDE_CONFIG_DIR = CONFIG
-process.env.KEHIKOT_MODULES_DIR = join(SCRATCH, 'modules')
-process.env.PATH = '/usr/bin:/bin'
-/* The places outside the home folder (Homebrew's prefixes) are looked for under an empty folder of the test's own: a Mac with this agent installed there finds nothing. */
-const MACHINE = join(SCRATCH, 'machine')
-mkdirSync(MACHINE, { recursive: true })
-process.env.KEHIKOT_CLAUDE_ROOT = MACHINE
-/* No host: a test that wants one stands one in. Port 9 refuses at once. */
-process.env.KEHIKOT_ORIGINS = 'http://127.0.0.1:9'
-delete process.env.KEHIKOT_CLAUDE_INSTALL_LINE
-delete process.env.KEHIKOT_CLAUDE_QUIET_MS
+isolatedHome(SCRATCH, process.env, join, mkdirSync, 'CLAUDE_CONFIG_DIR', 'claude-config')
+isolatedMachine(SCRATCH, process.env, join, mkdirSync, 'KEHIKOT_CLAUDE')
 
 /*
  * The temporary folder too. This module keeps each session's kept folder and plugin under the temporary folder

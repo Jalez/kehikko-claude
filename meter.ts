@@ -1,3 +1,6 @@
+import { type Context as MeterContext, meterWords, windowPercent as percentOf, count, timeOf, readTranscript, costSaid, type Compaction, type Usage } from 'kehikot-agent-kit/record/meter'
+export { tokensSaid, costSaid, type Compaction, type Usage } from 'kehikot-agent-kit/record/meter'
+
 /**
  * How full a conversation's context window is, and the rest of what Claude Code's own `/context`
  * and status line say about a session — read without anybody typing anything into it.
@@ -122,29 +125,11 @@ export function thresholds(window: number, model: string | null = null): { compa
 }
 
 /** The share of the window in use, as Claude Code's status line rounds it (`used_percentage`). */
-export const percentOf = (tokens: number, window: number): number => Math.min(100, Math.max(0, Math.round((tokens / window) * 100)))
+export { percentOf }
 
 /* ------------------------------------------------------------------------ *
  * What a transcript says
  * ------------------------------------------------------------------------ */
-
-/** One request's own numbers. `input` is what was sent new, `cacheRead` and `cacheWrite` what the prompt cache read and wrote. */
-export interface Usage {
-  input: number
-  cacheRead: number
-  cacheWrite: number
-  output: number
-}
-
-export interface Compaction {
-  /** Milliseconds; null when the row had no time. */
-  at: number | null
-  /** `manual` (`/compact`) or `auto`, as Claude Code wrote it. */
-  trigger: string
-  /** The tokens in use before and after, as Claude Code counted them. */
-  before: number | null
-  after: number | null
-}
 
 /** What the rows read so far say. Kept as it is between reads of a growing transcript. */
 export interface Gauge {
@@ -167,11 +152,6 @@ export const emptyGauge = (): Gauge => ({ model: null, usage: null, usageAt: nul
 /** The rows this reads. A cheap test of the raw line before anything is parsed. */
 const ROWS = /"type":"assistant"|"subtype":"compact_boundary"|"type":"cost-state"/
 
-const count = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0)
-const timeOf = (value: unknown): number | null => {
-  const at = typeof value === 'string' ? Date.parse(value) : NaN
-  return Number.isFinite(at) ? at : null
-}
 
 /**
  * A request's usage as Claude Code counts it (`xD`, `EQ` in 2.1.310): the last of its `iterations`
@@ -222,18 +202,7 @@ export function readRow(gauge: Gauge, row: Record<string, unknown>): Gauge {
 
 /** The gauge after some whole lines of a transcript. A line that is not one of `ROWS`, or is not JSON (a slice that began mid-line), is passed over. */
 export function readLines(text: string, gauge: Gauge = emptyGauge()): Gauge {
-  let now = gauge
-  for (const line of text.split('\n')) {
-    if (!ROWS.test(line)) continue
-    let row: unknown
-    try {
-      row = JSON.parse(line.trim())
-    } catch {
-      continue
-    }
-    if (row && typeof row === 'object' && !Array.isArray(row)) now = readRow(now, row as Record<string, unknown>)
-  }
-  return now
+  return readTranscript(text, gauge, ROWS, readRow)
 }
 
 /* ------------------------------------------------------------------------ *
@@ -296,36 +265,7 @@ export function modelName(id: string): string {
 }
 
 /** A session's context, whole: what the page draws, the list's rows carry and the MCP tool says. */
-export interface Context {
-  /** The tokens in the window now, or null when nothing has been sent yet. */
-  tokens: number | null
-  window: number
-  /** Whether Claude Code itself said the window (its status line), rather than the catalog. */
-  windowSure: boolean
-  percent: number | null
-  /** About where Claude Code compacts by itself, and where it starts warning. */
-  compactAt: number
-  warnAt: number
-  /**
-   * The window less the room Claude Code keeps for an answer: what its own warning under its prompt
-   * counts against ("91% context used" where the status line's share is 82%, measured on 2.1.310).
-   */
-  effective: number
-  /** In use is at or past the warning level: "compacts soon". */
-  soon: boolean
-  model: { id: string; name: string } | null
-  /** The session's cost so far, in US dollars: `live` from its status line, else the last one it wrote when it was cleared or ended. */
-  cost: { usd: number; live: boolean } | null
-  compacted: { times: number; last: Compaction } | null
-  /** `tokens` is the compaction's own "after" figure: no request has been made since. */
-  afterCompact: boolean
-  /** The last request's own numbers, or null when there is none to show. */
-  split: Usage | null
-  /** Where the figure came from. */
-  from: 'status' | 'transcript'
-  /** When the figure was last true: the request, or the status line's report. */
-  at: number | null
-}
+export type Context = MeterContext<'status' | 'transcript'>
 
 /**
  * What is shown for a session, from its transcript and — when it has one — its status line. The
@@ -366,34 +306,6 @@ export function contextOf(gauge: Gauge | null, status: Status | null = null): Co
   }
 }
 
-/** A number of tokens as a person reads it: 823, 12k, 182k, 1.0M. */
-export function tokensSaid(tokens: number): string {
-  if (tokens < 1_000) return String(tokens)
-  if (tokens < 999_500) return `${Math.round(tokens / 1_000)}k`
-  return `${(tokens / 1_000_000).toFixed(1)}M`
-}
-
-/** Dollars as a person reads them: $0.04, $3.20, $41. */
-export function costSaid(usd: number): string {
-  return usd >= 100 ? `$${Math.round(usd)}` : `$${usd.toFixed(2)}`
-}
-
-/**
- * A context in words: the share (`41%`), the line beside a meter (`82k of 200k · 41%`), and the
- * warning, in words and never by colour alone (`82% — compacts soon`). Null words where there is
- * nothing to say.
- */
-export function contextWords(context: Context): { percent: string; line: string; warning: string | null; title: string } {
-  const pct = context.percent === null ? '—' : `${context.percent}%`
-  const about = context.afterCompact ? 'about ' : ''
-  const line = context.tokens === null ? 'nothing sent yet' : `${about}${tokensSaid(context.tokens)} of ${tokensSaid(context.window)} · ${pct}`
-  const warning = context.soon ? (context.tokens !== null && context.tokens >= context.compactAt ? `${pct} — compacting` : `${pct} — compacts soon`) : null
-  const parts = [
-    context.tokens === null ? 'Context: nothing sent yet in this conversation' : `Context: ${about}${context.tokens.toLocaleString('en-US')} of ${context.window.toLocaleString('en-US')} tokens (${pct})${context.windowSure ? '' : ', window from the model'}`,
-    `compacts by itself at about ${percentOf(context.compactAt, context.window)}%`,
-    context.model ? context.model.name : '',
-    context.cost ? `${costSaid(context.cost.usd)}${context.cost.live ? ' so far' : ' when it last stopped'}` : '',
-    context.compacted ? `compacted ${context.compacted.times === 1 ? 'once' : `${context.compacted.times} times`}` : '',
-  ]
-  return { percent: pct, line, warning, title: parts.filter(Boolean).join(' · ') }
+export function contextWords(context: Context) {
+  return meterWords(context, { modelWindow: true, cost: context.cost ? `${costSaid(context.cost.usd)}${context.cost.live ? ' so far' : ' when it last stopped'}` : '' })
 }

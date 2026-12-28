@@ -1,4 +1,6 @@
-import { readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { getText } from 'kehikot-agent-kit/serve/skill-discovery'
+import { sweepSessionFolders } from 'kehikot-agent-kit/record/skill-files'
+import { readFileSync, rmSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { WELL_KNOWN, moduleSkillsSchema, skillPath, skillTextIssue, skillsThatLoad, type KehikkoSkill, type ProvidingManifest } from 'kehikot-module-protocol'
@@ -13,8 +15,6 @@ import { MARKER, skillDeclarations, skillText, PLUGIN_DIR, served } from './skil
 import { PluginFiles, shipped, STAMP_FILE, putFile } from './skillFiles.ts'
 export { PLUGIN_DIR, ORIGIN_SLOT, VERSION_SLOT, LAUNCH_KEY_SLOT, launchKeyFile, serveFrom, servedOrigin, skillTemplate, fill, skillText, skillDeclarations, skillAt, isSkillPath } from './skillTemplates.ts'
 export { STAMP_FILE } from './skillFiles.ts'
-
-const FETCH_MS = 1500
 
 /** What a session's skills were gathered with. */
 export interface GatherOptions {
@@ -49,19 +49,6 @@ async function installed(dir: string, name: string, version: string): Promise<bo
     return marker.version === version
   } catch {
     return false
-  }
-}
-
-async function getText(origin: string, path: string, options: GatherOptions): Promise<{ status: number; body: string } | null> {
-  const control = new AbortController()
-  const timer = setTimeout(() => control.abort(), options.timeoutMs ?? FETCH_MS)
-  try {
-    const response = await (options.fetch ?? fetch)(`${origin}${path}`, { signal: control.signal, headers: { accept: 'application/json, text/markdown, text/plain' } })
-    return { status: response.status, body: await response.text() }
-  } catch {
-    return null
-  } finally {
-    clearTimeout(timer)
   }
 }
 
@@ -411,53 +398,11 @@ export function removePlugin(dir: string | null): void {
   }
 }
 
-/** Whether a process by this id is running (and is this user's to ask about). */
-function alive(pid: number): boolean {
-  if (!Number.isSafeInteger(pid) || pid <= 1) return false
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as { code?: string }).code === 'EPERM'
-  }
-}
-
-/** How old a plugin folder with no process named in it must be before it is taken for left behind. */
-const UNCLAIMED = 60 * 60_000
-
 /**
  * Remove the plugin folders a process that stopped without ending its sessions left behind: those
  * whose `kehikot/pid` names no running process (or names none and are an hour old). Another
  * process's live folders are left alone. Returns how many went. Never throws.
  */
 export function sweepKits(base?: string): number {
-  const root = configDirOf(base)
-  let names: string[] = []
-  try {
-    names = readdirSync(root).filter((one) => one.startsWith('plugin-'))
-  } catch {
-    return 0
-  }
-  let gone = 0
-  for (const name of names) {
-    const dir = join(root, name)
-    let pid = NaN
-    try {
-      pid = Number(readFileSync(join(dir, 'kehikot', 'pid'), 'utf8').trim())
-    } catch {
-      /* None written. */
-    }
-    if (Number.isSafeInteger(pid) && pid > 1) {
-      if (alive(pid)) continue
-    } else {
-      try {
-        if (Date.now() - statSync(dir).mtimeMs < UNCLAIMED) continue
-      } catch {
-        continue
-      }
-    }
-    removePlugin(dir)
-    gone += 1
-  }
-  return gone
+  return sweepSessionFolders(configDirOf(base), 'plugin-', removePlugin)
 }

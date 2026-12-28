@@ -27,8 +27,7 @@ import { dirname, join } from 'node:path'
 export { EVENTS, EVENT_IDS, RESEARCH_EVENT } from './events.ts'
 
 /** The words that make a subagent's description research. */
-const RESEARCH_WORDS =
-  /\b(research\w*|investigat\w*|find(?:ing)? out|look(?:ing)? into|compar\w*|audit\w*|survey\w*|explor\w*|analy[sz]\w*|stud(?:y|ies|ying)|review\w*|evaluat\w*|assess\w*|read(?:ing)? up)\b/i
+import { RESEARCH_WORDS } from 'kehikot-agent-kit/serve/research'
 /** For a read-only search agent, finding and tracing are research too. */
 const SEARCH_WORDS = /\b(find\w*|search\w*|locat\w*|trac\w*|map(?:ping)?|understand\w*|learn\w*|where|how|which|why)\b/i
 /** The agent types whose work is reading, not writing: Claude Code's own. */
@@ -84,23 +83,4 @@ export function subagentMeta(sessionRecord: string, session: string, agent: stri
   return null
 }
 
-/** What the session's agent said it finished, waiting for the turn or a subagent to end. */
-export interface Told {
-  /** What was declared (protocol 2.55.0, `TURN_KINDS`): `done`, `needs-decision` or `research-complete`. */
-  event: string
-  label: string
-  /** A decision's choices; absent for none. */
-  choices?: string[]
-  at: number
-}
-
-/** A subagent's finished research, as an item of its own until the person opens the session. */
-export interface Found {
-  agent: string
-  event: string
-  label: string
-  at: number
-}
-
-/** How many subagent items one session keeps at most; the oldest go first. */
-export const FOUND_MOST = 8
+export { type Told, type Found, FOUND_MOST } from 'kehikot-agent-kit/serve/research'

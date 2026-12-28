@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
+import { hereSkill, launchKeyFile as keyFor } from 'kehikot-agent-kit/serve/skill-templates'
 import { join } from 'node:path'
-import { skillPath, skillTextIssue, type ModuleSkill } from 'kehikot-module-protocol'
-import { askedHosts, launchSecretFile, originFor, preferred } from 'kehikot-module-protocol/serve'
 import { PREFERRED_PORT } from './manifest.ts'
 import { shipped } from './skillFiles.ts'
 
@@ -34,88 +33,15 @@ import { shipped } from './skillFiles.ts'
 export const PLUGIN_DIR = join(import.meta.dirname, 'plugin')
 
 /** What a template says where the origin goes, and where its version goes. */
-export const ORIGIN_SLOT = '{{origin}}'
-export const VERSION_SLOT = '{{version}}'
-/**
- * Where the host's launch key file goes (protocol 2.153.0, `launchSecretFile`): `/kehikot-here`'s curl
- * reads the key from it into its `Authorization` header (`--variable`/`--expand-header`), so a
- * conversation Kehikot did not start can still reach this module's doors, and the key is never in the
- * skill, in argv, or printed. The file is the host's, 0600; nothing here reads or copies it.
- */
-export const LAUNCH_KEY_SLOT = '{{launchKey}}'
+export const launchKeyFile = (env: Record<string, string | undefined> = process.env) => keyFor(env)
+export { ORIGIN_SLOT, VERSION_SLOT, LAUNCH_KEY_SLOT } from 'kehikot-agent-kit/serve/skill-templates'
 
-/** The launch key file of the host this module answers to: the one that started it, else the first it would ask. */
-export function launchKeyFile(env: Record<string, string | undefined> = process.env): string {
-  const file = launchSecretFile(askedHosts(env)[0], env)
-  /* The path sits in single quotes in the skill: one that holds a quote is left out (curl then says it cannot read it). */
-  return file && !file.includes("'") ? file : ''
-}
-
-interface Offered {
-  name: string
-  /** One sentence for the person choosing, at most 200 characters. */
-  summary: string
-}
-
-const OFFERED: readonly Offered[] = [
-  {
-    name: 'kehikot-here',
-    summary: 'Type /kehikot-here in any Claude Code conversation to assign that conversation to the kehikko on screen in Kehikot.',
-  },
-]
-
-const LOOPBACK_ORIGIN = /^http:\/\/127\.0\.0\.1:\d{1,5}$/
-
-/** The origin this process serves on. Until it is listening, the port it will try first. */
-export let served = originFor(preferred(PREFERRED_PORT))
-
-/** Say the origin this process is really on (`http://127.0.0.1:<port>`). Refuses anything else. */
-export function serveFrom(origin: string): void {
-  if (!LOOPBACK_ORIGIN.test(origin)) throw new Error(`not a loopback origin: ${JSON.stringify(origin)}`)
-  served = origin
-}
-
-/** The origin the skills are written for now. */
-export const servedOrigin = (): string => served
-
-/** A skill's SKILL.md as kept here, unfilled. */
-export function skillTemplate(name: string): string | null {
-  if (!OFFERED.some((one) => one.name === name)) return null
-  return shipped(join(PLUGIN_DIR, 'skills', name, 'SKILL.md'))
-}
-
-const sha12 = (text: string): string => createHash('sha256').update(text).digest('hex').slice(0, 12)
-
-/** A template filled in for one origin: the text as served, and its version. */
-export function fill(template: string, origin: string, launchKey: string = launchKeyFile()): { text: string; version: string } {
-  const placed = template.replaceAll(ORIGIN_SLOT, origin).replaceAll(LAUNCH_KEY_SLOT, launchKey)
-  const version = sha12(placed)
-  return { text: placed.replaceAll(VERSION_SLOT, version), version }
-}
-
-/** A skill's SKILL.md as this module serves it, for `origin` (the one it is on, by default). */
-export function skillText(name: string, origin = served): string | null {
-  const template = skillTemplate(name)
-  return template === null ? null : fill(template, origin).text
-}
-
-/** What the manifest declares: name, summary and version of each, for `origin`. */
-export function skillDeclarations(origin = served): ModuleSkill[] {
-  return OFFERED.map((one) => ({ name: one.name, summary: one.summary, version: fill(skillTemplate(one.name)!, origin).version }))
-}
-
-/** The skill a path asks for (`skillPath(name)`), or null for a path that is not one of ours. */
-export function skillAt(path: string): { name: string; text: string } | null {
-  for (const one of OFFERED) {
-    if (skillPath(one.name) !== path) continue
-    const text = skillText(one.name)
-    if (text === null || skillTextIssue(text, one.name)) return null
-    return { name: one.name, text }
-  }
-  return null
-}
-
-/** Whether a path is one this module serves a skill on: what `doors()` hands to `answer`. */
-export const isSkillPath = (path: string): boolean => OFFERED.some((one) => skillPath(one.name) === path)
+export const { serveFrom, servedOrigin, skillTemplate, fill, skillText, skillDeclarations, skillAt, isSkillPath } = hereSkill(PREFERRED_PORT, 'Type /kehikot-here in any Claude Code conversation to assign that conversation to the kehikko on screen in Kehikot.', {
+  read: name => shipped(join(PLUGIN_DIR, 'skills', name, 'SKILL.md')),
+  sha256: text => createHash('sha256').update(text).digest('hex'),
+  onOrigin: origin => { served = origin },
+  launchKey: launchKeyFile,
+})
+export let served = servedOrigin()
 
 export const MARKER = '.kehikot-skill.json'
