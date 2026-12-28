@@ -37,7 +37,7 @@ export async function autoFile(projectPath: string, place: NamedPlace, session: 
   if (!read.ok) return false
   const entry = Object.hasOwn(read.value.sessions, session) ? read.value.sessions[session] : undefined
   if (homeOf(read.value, session) || entry?.ignored || entry?.detached || isPlaceless(read.value, session)) return false
-  if (!(await needs.program.settled(projectPath, session, 0))) return false
+  if (!(await needs.program.settled(projectPath, session, 0)) || needs.current?.() === false) return false
   /* One token, one conversation: a conversation cleared into a new one in the same process is filed without it. */
   const free = !byToken(read.value, token)
   const before = ownOfKey(read.value, placeKey(place))
@@ -67,7 +67,7 @@ const ownOfKey = (places: Places, key: string): string | null => (Object.hasOwn(
 
 /** File it now, or a moment later while Claude Code writes its record of the prompt just sent. */
 async function fileSoon(projectPath: string, place: NamedPlace, session: string, token: string, needs: ContextNeeds, left = FILE_TRIES, placeless = false): Promise<void> {
-  if (await autoFile(projectPath, place, session, token, needs, placeless)) return
+  if (await autoFile(projectPath, place, session, token, needs, placeless) || needs.current?.() === false) return
   const read = readPlaces(projectPath)
   const entry = read.ok && Object.hasOwn(read.value.sessions, session) ? read.value.sessions[session] : undefined
   if (left <= 1 || !needs.later || (read.ok && homeOf(read.value, session)) || entry?.ignored || entry?.detached) return
@@ -104,7 +104,9 @@ export async function context(asked: { event: string; session: string; token: st
   if (event === 'UserPromptSubmit') await fileSoon(projectPath, started.place, session, token, needs, FILE_TRIES, started.placeless === true)
   else if (event !== 'PostToolUse') await autoFile(projectPath, started.place, session, token, needs, started.placeless === true)
 
+  if (needs.current?.() === false) return null
   const { place, key, kehikko, answer, hostDoor } = await contextAt(projectPath, session, started, token, needs)
+  if (needs.current?.() === false) return null
 
   /* The words are the protocol's, the same for every agent module; this module only delivers them. */
   const file = needs.toldFile(token)
@@ -145,6 +147,7 @@ export async function context(asked: { event: string; session: string; token: st
     const subSpaces = subSpacesNote((await needs.spacesTree?.(projectPath).catch(() => null)) ?? null, spaceOf(place), hostDoor)
     if (subSpaces) text = `${text}\n${subSpaces}`
   }
+  if (needs.current?.() === false) return null
   const at = Date.now()
   const said: Said = notes.kind === 'start' || !told?.said ? { start: { at, text }, changes: [] } : { start: told.said.start, changes: [...told.said.changes, { at, text }].slice(-SAID_CHANGES) }
   writeTold(file, { ...notes.told, said })
@@ -168,7 +171,7 @@ async function contextAt(projectPath: string, session: string, started: Started,
   const answer = place ? await needs.host({ projectPath, projectId: started.projectId, token, kehikko, messages: true, notices: true }).catch(() => null) : null
   const hostDoor = answer?.doors.find((door) => door.module === 'kehikko')?.name ?? null
   /* The guards of the modules placed there (protocol 2.61.0), for the Bash hook: asked anyway, kept fresh at every prompt. */
-  if (answer) needs.keepGuards?.(token, answer.guards ?? [])
+  if (answer && needs.current?.() !== false) needs.keepGuards?.(token, answer.guards ?? [])
   /* What the host had for it is handed now; between tool calls it waits for a knock or the minute again. */
   if (answer) needs.between?.told(token)
   return { place, key, kehikko, answer, hostDoor }
@@ -210,7 +213,7 @@ async function subagentContext(session: string, token: string, needs: ContextNee
   if (!where) return null
   const { projectPath, started, place, kehikko } = where
   const answer = await needs.host({ projectPath, projectId: started.projectId, token, kehikko, messages: false, notices: true }).catch(() => null)
-  if (answer) needs.keepGuards?.(token, answer.guards ?? [])
+  if (answer && needs.current?.() !== false) needs.keepGuards?.(token, answer.guards ?? [])
   const unread = place.kehikko && !kehikko
   const text = subagentNotes(
     {

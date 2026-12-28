@@ -1,5 +1,5 @@
 import { renameSync, watch, writeFileSync, readFileSync, type FSWatcher } from 'node:fs'
-import { readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname } from 'node:path'
 
 /**
@@ -55,6 +55,7 @@ interface Held<V> {
   disk: string | null
   /** The file as it was after this process last read or wrote it: an event that finds it so is this process's own. */
   stamp: string | null
+  revision?: number
   dirty: boolean
   /** Why the last write failed; null once one has not. */
   failed: unknown
@@ -159,6 +160,26 @@ export class KeptFiles<V> {
     return this.adopt(file, text).kept
   }
 
+  /** Attachment changes are visible only after the rename has succeeded.
+   * Invalidate older asynchronous writes and reads before they can publish. */
+  commit(file: string, value: V): void {
+    const held = this.held.get(file) ?? this.adopt(file, null, false)
+    const text = this.ways.text(value)
+    if (text !== held.disk) {
+      this.ways.prepareSync(file)
+      const temporary = this.temporary(file)
+      writeFileSync(temporary, text, this.mode === undefined ? {} : { mode: this.mode })
+      renameSync(temporary, file)
+      this.writes += 1
+    }
+    held.revision = (held.revision ?? 0) + 1
+    held.disk = text
+    held.kept = { ok: true, value }
+    held.dirty = false
+    held.failed = null
+    if (!held.watcher) this.watch(file, held)
+  }
+
   /** Make `value` what `file` holds, now, and write it after a quiet. The file must have been read (`read`, `readSync`). */
   set(file: string, value: V): void {
     const held = this.held.get(file) ?? this.adopt(file, null, false)
@@ -251,10 +272,15 @@ export class KeptFiles<V> {
     /* No change, no write: a work machine's antivirus scans every file that changes. */
     if (text === held.disk) return
     const temporary = this.temporary(file)
+    const revision = held.revision
     try {
       await this.ways.prepare(file)
       await writeFile(temporary, text, this.mode === undefined ? {} : { mode: this.mode })
-      await rename(temporary, file)
+      if (revision !== held.revision) {
+        await unlink(temporary).catch(() => {})
+        return
+      }
+      renameSync(temporary, file)
       held.disk = text
       held.failed = null
       this.writes += 1
@@ -292,6 +318,7 @@ export class KeptFiles<V> {
 
   private async rereadNow(file: string, held: Held<V>): Promise<void> {
     if (this.held.get(file) !== held) return
+    const revision = held.revision
     let info: { ino: number; size: number; mtimeMs: number } | null
     try {
       info = await stat(file)
@@ -307,7 +334,7 @@ export class KeptFiles<V> {
     } catch {
       text = null
     }
-    if (this.held.get(file) !== held || held.dirty) return
+    if (this.held.get(file) !== held || held.dirty || revision !== held.revision) return
     held.stamp = info ? stampOf(info) : null
     if (text === held.disk && held.kept.ok) return
     held.disk = text

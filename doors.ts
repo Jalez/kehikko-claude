@@ -1,7 +1,6 @@
 import { HELD_PATH, PLACE_FACTS_PARAM, PROJECT_ID } from 'kehikot-module-protocol'
 import { deliveryReply, refuseTicket, sameTicket, type Reply, type Stream } from 'kehikot-module-protocol/serve'
 import { foldersIssue } from './folders.ts'
-import { deleteExtra } from 'kehikot-agent-kit/serve/delete-extra'
 import { NOWHERE, TICKET, placeOf, theRuns } from './live.ts'
 import { DELIVER_PATH, ID, VERSION } from './manifest.ts'
 import { isKehikkoKey, readPlaceKey } from './place.ts'
@@ -16,7 +15,7 @@ import { hostCheck, ok, bad } from './doorProtocol.ts'
 import { mcp, type Rpc } from './sessionTools.ts'
 import { listing } from './sessionListing.ts'
 import { settings } from './projectSettings.ts'
-import { deletePort } from './sessionDeletion.ts'
+import { deleteConversation } from './sessionDeletion.ts'
 export { type Row, type Listing, contextSaid, runOf, ordered, listing, lookedIn } from './sessionListing.ts'
 export { MANIFEST, servingAt, ours, MOST_READ, hostCheck, BUILD } from './doorProtocol.ts'
 export { deletePort } from './sessionDeletion.ts'
@@ -201,7 +200,9 @@ async function answerAt(
     if (method !== 'POST') return bad('this door takes POST', 405)
     const event = query.get('event') ?? ''
     /* At PermissionRequest the hook's payload is the body: a few words of the tool and its command are kept (`waitingOf`). */
-    const said = await theRuns().context(event, (query.get('session') ?? '').slice(0, 64), ticket, event === 'PermissionRequest' ? body : undefined)
+    const session = (query.get('session') ?? '').slice(0, 64)
+    const prompt = body?.session_id === session && !body.agent_id && typeof body.prompt === 'string' ? body.prompt : undefined
+    const said = await theRuns().context(event, session, ticket, event === 'PermissionRequest' ? body : prompt)
     return said ? { status: 200, body: null, raw: { bytes: JSON.stringify(said), type: 'application/json' } } : { status: 204, body: null }
   }
 
@@ -322,6 +323,11 @@ async function answerAt(
   if (path === '/api/restart' && method === 'POST') {
     const id = typeof body?.session === 'string' ? body.session : ''
     if (!PROGRAM.isId(id)) return bad('that is not a session id')
+    if (body?.why === 'key') {
+      if (typeof body.project !== 'string' || typeof body.key !== 'string') return bad('Choose a project and space.')
+      const result = await theRuns().recoverKey(id, body.project, body.key)
+      return result === true ? ok({ ok: true }) : bad(result, 409)
+    }
     const done = theRuns().restartIn(id, body?.why === 'doors' ? 'doors' : body?.why === 'folders' ? 'folders' : 'moved')
     return done === true ? ok({ ok: true }) : bad(done, 409)
   }
@@ -335,7 +341,7 @@ async function answerAt(
     if (!PROGRAM.isId(id)) return bad('that is not a session id')
     if (!place) return bad('that is not a place')
     const names = (typeof body?.names === 'object' && body.names !== null ? body.names : {}) as { kehikko?: unknown }
-    const written = assign(typeof body?.projectPath === 'string' ? body.projectPath : null, { ...place, ...(typeof names.kehikko === 'string' ? { kehikkoName: names.kehikko.slice(0, 120) } : {}) }, id, { own: body?.own === true })
+    const written = assign(typeof body?.projectPath === 'string' ? body.projectPath : null, { ...place, ...(typeof names.kehikko === 'string' ? { kehikkoName: names.kehikko.slice(0, 120) } : {}) }, id, { own: body?.own === true, ...(Array.isArray(body?.replace) ? { replace: body.replace } : {}) })
     if (written.ok) theRuns().recorded()
     return written.ok ? ok({ ok: true }) : bad(written.error)
   }
@@ -402,7 +408,7 @@ async function answerAt(
     if (!readPlaceKey(key)) return bad('that is not a place this module wrote')
     const root = projectRoot(typeof body?.projectPath === 'string' ? body.projectPath : null)
     if (!root.ok) return bad(root.error)
-    const answer = await deleteExtra(deletePort(), { projectPath: root.value, key, session: id, confirm: body?.confirm === true })
+    const answer = await deleteConversation(root.value, key, id, body?.confirm === true, typeof body?.reviewed === 'string' ? body.reviewed : undefined)
     if (answer.outcome === 'deleted') theRuns().told(root.value)
     return ok({ ok: true, ...answer })
   }

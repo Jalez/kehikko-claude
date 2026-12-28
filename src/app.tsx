@@ -1,3 +1,6 @@
+import { footerPress, headerPress } from 'kehikot-agent-kit/page/sessions-press'
+import { DoorsRow, FoldersRow, InstallFailedRow, MovedRow } from 'kehikot-agent-kit/page/sessions-rows'
+import { confirmReplacement } from 'kehikot-agent-kit/page/open-step'
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { NOT_COVERED, type Covered, type FindCount } from 'kehikot-module-protocol/client'
 import { showIsNews, tileItemOf, type ActivityItem, type BoxSize, type FooterItemInput, type HeaderItemInput, type SharedShow } from 'kehikot-module-protocol'
@@ -22,7 +25,7 @@ import { ElsewhereQuestion } from 'kehikot-agent-kit/page/elsewhere'
 import { answers as keptAnswers } from 'kehikot-agent-kit/page/answers'
 import { useSessionsCore, type SessionsTypes } from 'kehikot-agent-kit/page/sessions-core'
 import { WORKING_ELSEWHERE, workingItem, workingPress } from 'kehikot-agent-kit/page/working-elsewhere'
-import { FOOT, SAID_MS, USAGE_TICK_MS, WORKING, doorsWords, footerItems, type FooterState } from './view/footer.ts'
+import { FOOT, SAID_MS, USAGE_TICK_MS, footerItems, type FooterState } from './view/footer.ts'
 import { ContextLine } from './view/meter.tsx'
 import {
   COPY,
@@ -186,6 +189,7 @@ export function App() {
   const finder = useMemo(findSlot, [])
   /* What to show: the newest of the host's `context.show` and an item the person opened. */
   const openedSeq = useRef(0)
+  const [openedItem, setOpenedItem] = useState<string | null>(null)
   const [shown, setShown] = useState<SharedShow | null>(null)
   /* Go to it (protocol 2.120.0): what lands on the question in the view on screen (`TerminalView`), and
      what the page and the Inbox's item last said, read when the conversation has come on screen. */
@@ -207,6 +211,7 @@ export function App() {
        2.35.0): that conversation is put on screen, as an ask to show it is — which is them looking at
        it, and its "needs you" goes (`saw` in live.ts). One of another place is left alone. */
     onOpened: ({ item, go, land }) => {
+      setOpenedItem(item)
       const session = itemSession(item)
       if (session) setShown({ subject: 'agent-session', id: session, at: `opened-${Date.now()}-${++openedSeq.current}` })
       /* Go to it (protocol 2.120.0): once that conversation is on screen, the question is landed on where
@@ -218,9 +223,9 @@ export function App() {
         land('none', NOT_OPENED)
         return
       }
-      const question = doingsNow.current.find((one) => one.id === item)?.question?.text ?? null
       const started = Date.now()
       landingTimer.current = setInterval(() => {
+        const question = doingsNow.current.find((one) => one.id === item)?.question?.text ?? null
         const landed = viewNow.current === session && lander.current ? lander.current(question, asksLive(item)) : null
         const said = landingStep(landed, Date.now() - started)
         if (!said) return
@@ -281,7 +286,7 @@ export function App() {
   )
   /* The modules on this kehikko, as one steady string: a change is what offers "Restart to load …". */
   const containers = host.containers.map((one) => one.module).sort().join(',')
-  return <Sessions theme={host.theme} at={at} cover={cover} hosted={hosted} canvasEpic={epic} containers={containers} show={shown} covered={host.covered} visible={host.visible} finder={finder} onFound={host.findResult} onDrawn={host.ready} goTo={goTo} />
+  return <Sessions openedItem={openedItem} theme={host.theme} at={at} cover={cover} hosted={hosted} canvasEpic={epic} containers={containers} show={shown} covered={host.covered} visible={host.visible} finder={finder} onFound={host.findResult} onDrawn={host.ready} goTo={goTo} />
 }
 
 /**
@@ -374,11 +379,13 @@ export function Sessions({
   onFound,
   onDrawn,
   goTo,
+  openedItem,
 }: {
   /**
    * Go to it from the Inbox (protocol 2.120.0): where the view on screen puts what lands on a question,
    * and where this tells the page which conversation is on screen and what the sessions are doing.
    */
+  openedItem?: string | null
   goTo?: GoTo
   /**
    * The page is drawn (protocol 2.70.0, the host's `ready()`): the first of a session's bytes on
@@ -438,6 +445,10 @@ export function Sessions({
     { ...PARTS, onSaid: (heard) => heard.meter?.limits !== undefined && setLimits(heard.meter.limits) },
   )
 
+  const tileItem = tileItemOf(doings.filter(one => view?.session && itemSession(one.id) === view.session && !(one.state === 'done' && one.id.includes(':decision:'))))
+  const decisions = doings
+    .filter(item => view?.session && item.id.startsWith(`${view.session}:decision:`) && item.question)
+    .sort((a, b) => Number(b.id === openedItem) - Number(a.id === openedItem))
   const step = here && !view ? decide(here, null) : null
   const standingNow = view ? standings[view.n] : undefined
   const ended = standingNow?.at === 'closed' ? standingNow : null
@@ -451,14 +462,15 @@ export function Sessions({
   const wanting = Boolean(at && here && !installing && !view && step?.do === 'install')
   /* What the place opens, and the others it lists: the ones the strip offers to delete. */
   const opens = here ? decide(here) : null
+  const review = useRef<{ session: string; snapshot?: string } | null>(null)
   const others: OtherHere[] = here
     ? connected(here)
         .filter((one) => one.id !== (opens?.do === 'open' ? opens.session : null))
         .map((one) => ({
           id: one.id,
           title: one.label,
-          detail: optionDetail(one, Date.now()),
-          busy: one.state === 'working' ? 'Working — delete it once it has finished' : one.state === 'needs-you' ? 'Waiting for you — answer it first' : null,
+          detail: [one.origin, optionDetail(one, Date.now())].filter(Boolean).join(" · "),
+          busy: null,
         }))
     : []
 
@@ -471,6 +483,8 @@ export function Sessions({
   const terminal = Boolean(at && view && !installing)
   const label = view ? brief((view.session && (labels[view.session] || here?.sessions.find((one) => one.id === view.session)?.label)) || '') : ''
   /* What the session on screen is besides this module's own: a view of a background one, a copy, or unchecked. */
+  const [keyError, setKeyError] = useState<string | null>(null)
+  useEffect(() => setKeyError(null), [view?.n])
   const how = view ? standingWords(hows[view.n], here?.program.name ?? 'Claude Code', Date.now()) : null
   const doing = (view?.session && Object.hasOwn(states, view.session) ? states[view.session] : undefined) ?? null
   /* The session on screen runs in a folder its project has left: the line saying so, until dismissed. */
@@ -625,70 +639,29 @@ export function Sessions({
     if (footer) hosted?.footer?.(footer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hosted, footerSaid])
-  const pressFooter = (item: string, value?: string | boolean, carried?: string): PressAnswer => {
-    if (item === FOOT.COPY_HERE) {
-      if (!footState.unconnected) return 'A conversation is connected here already.'
-      setCopied(carried === 'copy' ? 'yes' : 'failed')
-      return true
-    }
-    if (item === FOOT.DISMISS_DISCONNECTED) {
-      if (!footState.disconnected) return 'There is nothing to dismiss.'
-      setFarewell(null)
-      return true
-    }
-    if (item === FOOT.COMPACT || item === FOOT.CLEAR) {
-      const which: Command = item === FOOT.COMPACT ? 'compact' : 'clear'
-      if (!footState.line || !view) return 'There is no session on screen.'
-      if (footReady) return `${which === 'compact' ? 'Compact' : 'Clear'} waits: ${footReady}`
-      if (!(commands.current?.(which) ?? false)) return 'The session’s connection is not open; nothing was sent.'
-      setFootSaid({ n: view.n, text: which === 'compact' ? 'Compact sent: Claude Code is compacting the conversation.' : 'Clear sent: a new conversation starts here.' })
-      return true
-    }
-    if (item === FOOT.RESTART_MOVED) {
-      if (!footState.moved) return 'The folder is not renamed any more.'
-      if (working) return WORKING
-      if (!view?.session || !api.restart) return 'There is no session here to restart.'
-      restartHere()
-      return true
-    }
-    if (item === FOOT.DISMISS_MOVED) {
-      const was = view ? moves[view.n] : null
-      if (!view || !was) return 'There is nothing to dismiss.'
-      setDismissed((all) => ({ ...all, [view.n]: was }))
-      return true
-    }
-    if (item === FOOT.RESTART_FOLDERS) {
-      if (!footState.folders) return 'The session has the folders set now already.'
-      if (working) return WORKING
-      restartForFolders()
-      return true
-    }
-    if (item === FOOT.RESTART_DOORS) {
-      if (!footState.doors) return 'The kehikko’s modules are the session’s already.'
-      if (working) return WORKING
-      restartForDoors()
-      return true
-    }
-    if (item === FOOT.RESUME) {
-      if (!footState.ended || !view) return 'There is no ended session to resume.'
-      open(view.session)
-      return true
-    }
-    if (item === FOOT.TRY_AGAIN) {
-      if (!footState.installFailed) return 'There is no failed install to try again.'
-      setInstalling(null)
-      setLog(false)
-      setAgain((n) => n + 1)
-      return true
-    }
-    if (item === FOOT.INSTALL_LOG) {
-      if (!footState.installFailed) return 'There is no failed install whose log to show.'
-      if (typeof value !== 'boolean') return 'Say whether to show the log.'
-      setLog(value)
-      return true
-    }
-    return 'That is not something here.'
+  const dismissMoved = () => {
+    const was = view ? moves[view.n] : null
+    if (!view || !was) return false
+    setDismissed((all) => ({ ...all, [view.n]: was }))
+    return true
   }
+  const retryInstall = () => {
+    setInstalling(null)
+    setLog(false)
+    setAgain((n) => n + 1)
+  }
+  const pressFooter = (item: string, value?: string | boolean, carried?: string): PressAnswer =>
+    footerPress(item, value, carried, {
+      state: footState, view: Boolean(view), ready: footReady, working,
+      canRestart: Boolean(view?.session && api.restart),
+      copied: setCopied, dismissDisconnected: () => setFarewell(null),
+      command: (which) => commands.current?.(which) ?? false,
+      said: (text) => { if (view) setFootSaid({ n: view.n, text }) },
+      compactSent: 'Compact sent: Claude Code is compacting the conversation.',
+      restartMoved: restartHere, dismissMoved, restartFolders: restartForFolders, restartDoors: restartForDoors,
+      resume: () => { if (view) open(view.session) },
+      startNew: () => open(null, false, true), tryAgain: retryInstall, showLog: setLog,
+    })
   /* "What this conversation was told": the panel over the terminal, for the session it was asked about. */
   const [toldOpen, setToldOpen] = useState<{ session: string; told: Told | null | undefined; error: string | null } | null>(null)
   const showTold = (session: string) => {
@@ -722,33 +695,6 @@ export function Sessions({
         })
         return true
       }
-      if (item === VIEW && value === NEW) {
-        if (session === null) return true
-        open(null, false, true)
-        return true
-      }
-      if (item === VIEW && value === DISCONNECT) return disconnect()
-      if (item === VIEW) {
-        if (typeof value !== 'string') return 'Choose one of this kehikko’s conversations.'
-        if (value === session || (value === NOT_CONNECTED && session === null)) return true
-        if (!rows.some((one) => one.id === value)) return 'That conversation is no longer connected to this kehikko.'
-        open(value)
-        return true
-      }
-      if (item === RESUME || item === STATUS_LINE) {
-        if (typeof value !== 'boolean' || !at || !api.setSetting) return item === RESUME ? 'Say whether conversations cut off by a restart are resumed.' : 'Say whether sessions started here show the status line.'
-        const project = at.projectPath
-        void api
-          .setSetting(project, item === RESUME ? { resumeCutOff: value } : { statusLine: value })
-          .then((said) => setSettings({ project, resumeCutOff: said.resumeCutOff, statusLine: said.statusLine }))
-          .catch(() => {})
-        return true
-      }
-      if (item === TOLD) {
-        if (!session || !on || !at || !api.told) return 'There is no conversation of this kehikko’s on screen.'
-        showTold(session)
-        return true
-      }
       if (item === WORKING_ELSEWHERE) {
         /* Another conversation of this place is working (the kit's `page/working-elsewhere`): put on screen the one
            working now, at the press. What was on screen stays until this press. */
@@ -757,12 +703,29 @@ export function Sessions({
         open(to.open)
         return true
       }
-      if (item === MAKE_OWN) {
-        if (!session || !on || !at || !api.assign) return 'There is no conversation of this kehikko’s on screen to make its own.'
-        void api.assign(at.projectPath, at.key, session, true, at.kehikkoName).finally(() => setAgain((n) => n + 1))
-        return true
-      }
-      return 'That is not something here.'
+      return headerPress(item, value, {
+        ids: { view: VIEW, fresh: NEW, disconnect: DISCONNECT, notConnected: NOT_CONNECTED, told: TOLD, makeOwn: MAKE_OWN },
+        session, rows, placed: Boolean(at && view && id !== null), at: Boolean(at),
+        toggles: [
+          { id: RESUME, ask: 'Say whether conversations cut off by a restart are resumed.' },
+          { id: STATUS_LINE, ask: 'Say whether sessions started here show the status line.' },
+        ],
+        canSet: Boolean(api.setSetting), canTell: Boolean(api.told), canAssign: Boolean(api.assign),
+        open: (session) => open(session), openNew: () => open(null, false, true),
+        disconnect, tell: showTold,
+        set: (key, value) => {
+          if (!at || !api.setSetting) return
+          const project = at.projectPath
+          void api.setSetting(project, key === RESUME ? { resumeCutOff: value } : { statusLine: value })
+            .then((said) => setSettings({ project, resumeCutOff: said.resumeCutOff, statusLine: said.statusLine }))
+            .catch(() => {})
+        },
+        makeOwn: (session) => {
+          if (!at || !api.assign || !confirmReplacement(here?.attached ?? [], session)) return
+          void api.assign(at.projectPath, at.key, session, true, at.kehikkoName, here?.attached)
+            .catch((error) => window.alert(String(error))).finally(() => setAgain((n) => n + 1))
+        },
+      })
     }
   }
 
@@ -796,11 +759,32 @@ export function Sessions({
       )}
       {unconnected && !(drawsFooter && hostCopies) && <NoConversationBar started={startedHere} />}
       {/* The place's other conversations, besides the one it opens: each with a Delete that asks once (the agent kit's). */}
-      {at && here && others.length > 0 && (
+      {at && here?.attached && here.attached.length > 1 && api.assign && (
+        <div role="group" aria-label="Choose the attached conversation" className="flex flex-col gap-2 overflow-auto p-3">
+          Several conversations are attached. Choose one to keep. All histories will remain available.
+          {here.attached.map((session) => (
+            <button type="button" className="border p-2 text-left" key={session} onClick={() => {
+              if (!confirmReplacement(here.attached!, session)) return
+              void api.assign!(at.projectPath, at.key, session, true, at.kehikkoName, here.attached)
+                .catch((error) => window.alert(String(error))).finally(() => setAgain((n) => n + 1))
+            }}>
+              {here.sessions.find((one) => one.id === session)?.label} {session}
+            </button>
+          ))}
+        </div>
+      )}
+      {at && here && (here.attached?.length ?? 0) <= 1 && others.length > 0 && (
         <OthersHere
           others={others}
           Button={Button}
-          ask={(session, confirm) => api.deleteOther(at.projectPath, at.key, session, confirm).finally(() => confirm && setAgain((n) => n + 1))}
+          onOpen={session => open(session)}
+          ask={async (session, confirm) => {
+            const snapshot = confirm && review.current?.session === session ? review.current.snapshot : undefined
+            const answer = await api.deleteOther(at.projectPath, at.key, session, confirm, snapshot)
+            review.current = answer.outcome === 'ask' ? { session, snapshot: answer.reviewed } : null
+            if (answer.outcome === 'deleted') setAgain(n => n + 1)
+            return answer
+          }}
         />
       )}
 
@@ -887,6 +871,17 @@ export function Sessions({
         </div>
       )}
 
+      {terminal && !tiled && !cover && !ended && view?.session && at && hows[view.n]?.background && (
+        <div className="flex items-center gap-2 px-2 py-1 text-xs">
+          <span role="status">{keyError ?? 'No verified conversation key. Restarting stops the idle background job and resumes this conversation with Kehikot tools.'}</span>
+          <button type="button" className="shrink-0 underline disabled:opacity-50" disabled={working || !api.recoverKey}
+            onClick={() => {
+              setKeyError(null)
+              void api.recoverKey?.(view.session!, at.projectPath, at.key).catch((error: unknown) => setKeyError(error instanceof Error ? error.message : String(error)))
+            }}>Restart with key</button>
+        </div>
+      )}
+
       {/* Too small for a terminal (protocol 2.58.0): the tile, over everything. The terminal stays
           mounted under it, `hidden`, so it measures nothing and no size is sent while it is a tile. */}
       {tiled && view && (
@@ -895,16 +890,30 @@ export function Sessions({
             name={NAME}
             icon={ICON}
             title={label}
-            item={tileItemOf(doings.filter((one) => view.session !== null && itemSession(one.id) === view.session))}
+            item={tileItem}
+            key={tileItem?.id}
             size={size}
             onExpand={hosted?.expand ? () => hosted.expand?.().catch(() => undefined) : () => setInPlace(true)}
             expandWord={hosted?.expand ? undefined : 'Show here'}
-            onAnswer={(text) => typer.current?.(text) ?? false}
+            onAnswer={(text) => {
+              const command = tileItem?.detail?.match(/^In chat, type (reply [\w.-]+) /)?.[1]
+              return typer.current?.(command ? `${command} ${text}` : text) ?? false
+            }}
             {...(footState.line ? { onCompact: () => void pressFooter(FOOT.COMPACT), onClear: () => void pressFooter(FOOT.CLEAR) } : {})}
           />
         </div>
       )}
 
+      {terminal && !tiled && decisions.length > 0 && (
+        <div key={openedItem} className="max-h-24 shrink-0 overflow-auto border-b px-3 py-1 text-xs" aria-label="Pending decisions">
+          {decisions.map(item => (
+            <div key={item.id} aria-current={item.id === openedItem} className="flex flex-wrap gap-x-2 py-1 aria-[current=true]:font-semibold">
+              <code className="shrink-0 select-text">{item.detail?.replace('In chat, type ', '')}</code>
+              <span className="min-w-0 break-words">{item.question?.text}</span>
+            </div>
+          ))}
+        </div>
+      )}
       <div className="flex min-h-0 flex-1" hidden={!terminal || tiled}>
         <div className="relative h-full min-w-0 flex-1">
         {views.map((one) => {
@@ -962,75 +971,11 @@ export function Sessions({
         />
       )}
 
-      {/* The project's folder was renamed while this session ran. It goes on working there, under the
-          old name; restarting it in the new folder is the person's to press, never done by itself. */}
-      {!drawsFooter && terminal && view && movedTo && !ended && !cover && (
-        <div className="flex items-center justify-between gap-2 border-t px-2 py-1" role="status" data-moved={movedTo}>
-          <span className="text-muted-foreground min-w-0 text-[11px]">
-            This folder was renamed to {movedTo}. Claude still uses the old path; restart in the new folder when it's idle.
-            {notMoved ? ` ${notMoved}` : ''}
-          </span>
-          <span className="flex shrink-0 gap-1">
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-6 px-2 text-xs"
-              disabled={working || !view.session || !api.restart}
-              title={working ? 'It is working. Restart it when it is idle.' : 'Ends this session and resumes it in the new folder'}
-              onClick={restartHere}
-            >
-              Restart in the new folder
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-6 px-2 text-xs"
-              onClick={() => {
-                const was = moves[view.n]
-                if (was) setDismissed((all) => ({ ...all, [view.n]: was }))
-              }}
-            >
-              Dismiss
-            </Button>
-          </span>
-        </div>
-      )}
-
-      {/* The kehikko's modules changed while this session ran: its tools are the old ones until it restarts. */}
-      {!drawsFooter && terminal && view && doorsLine && !ended && !cover && (
-        <div className="flex items-center justify-between gap-2 border-t px-2 py-1" role="status" data-doors>
-          <span className="text-muted-foreground min-w-0 text-[11px]">
-            {doorsWords(doorsLine.added, doorsLine.removed, doorsLine.moved)}
-          </span>
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-6 shrink-0 px-2 text-xs"
-            disabled={working}
-            title={working ? 'It is working. Restart it when it is idle.' : 'Ends this session and resumes it with the doors of this kehikko now'}
-            onClick={restartForDoors}
-          >
-            Restart
-          </Button>
-        </div>
-      )}
-
-      {/* The person changed the project's other folders while this session ran: it has the old ones until it restarts. */}
-      {!drawsFooter && terminal && view && foldersLine && !ended && !cover && (
-        <div className="flex items-center justify-between gap-2 border-t px-2 py-1" role="status" data-folders>
-          <span className="text-muted-foreground min-w-0 text-[11px]">The folders sessions may work in changed. That applies when the session restarts.</span>
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-6 shrink-0 px-2 text-xs"
-            disabled={working}
-            title={working ? 'It is working. Restart it when it is idle.' : 'Ends this session and resumes it with the folders set now'}
-            onClick={restartForFolders}
-          >
-            Restart
-          </Button>
-        </div>
-      )}
+      {!drawsFooter && terminal && view && !ended && !cover && <>
+        {movedTo && <MovedRow Button={Button} runs="Claude" to={movedTo} notMoved={notMoved} working={working} canRestart={Boolean(view.session && api.restart)} onRestart={restartHere} onDismiss={dismissMoved} />}
+        {doorsLine && <DoorsRow Button={Button} {...doorsLine} working={working} onRestart={restartForDoors} />}
+        {foldersLine && <FoldersRow Button={Button} working={working} onRestart={restartForFolders} />}
+      </>}
 
       {!drawsFooter && terminal && ended && !cover && view && (
         <div className="flex items-center justify-between gap-2 border-t px-2 py-1" data-ended>
@@ -1044,26 +989,7 @@ export function Sessions({
       )}
 
       {!drawsFooter && installing?.failed && !cover && here && (
-        <div className="flex items-center justify-between gap-2 border-t px-2 py-1" data-install-failed>
-          <span className="text-muted-foreground min-w-0 text-[11px]" data-install-why>
-            {installing.failed}
-          </span>
-          <Button size="sm" variant="ghost" className="h-6 shrink-0 px-2 text-xs" onClick={() => setLog((on) => !on)}>
-            {log ? 'Hide the log' : 'See the log'}
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-6 shrink-0 px-2 text-xs"
-            onClick={() => {
-              setInstalling(null)
-              setLog(false)
-              setAgain((n) => n + 1)
-            }}
-          >
-            Try again
-          </Button>
-        </div>
+        <InstallFailedRow Button={Button} failed={installing.failed} log={log} onLog={() => setLog((on) => !on)} onTryAgain={retryInstall} />
       )}
     </div>
   )

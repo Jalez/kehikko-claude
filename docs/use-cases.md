@@ -14,6 +14,8 @@ Run `bun test` as in module CI. Each scenario below names a journey in its linke
 - A run waiting for the person stays until it is answered
 - Another conversation of the space is said in the Inbox, and deleted after one question
 - Delete is refused while the conversation is working
+- Switching to another chat or replacing the owner cuts off delivery through the old terminal
+- A continued chat keeps its ownership and pending question during a background write
 
 ## UC-CLAUDE-2 [Keep edits in the right checkout](../behaviour/edit-guards.feature)
 
@@ -68,3 +70,8 @@ Run `bun test` as in module CI. Each scenario below names a journey in its linke
 ## UC-CLAUDE-12 [Retry a failed installation](../behaviour/program.feature)
 
 - Inspect a failed installation and retry
+
+## UC-CLAUDE-13 [Answer a specific decision](../behaviour/decisions.feature)
+
+- Keep separate questions open across unrelated prompts, wake-ups and restarts.
+- Reply in chat or the Inbox, cancel a question or confirm which later question replaces it.

@@ -28,6 +28,8 @@ export interface Api {
    * its key. Asked once per kehikko, before the first read of a place on it.
    */
   rekey(projectPath: string, kehikko: { key: string; name: string; id?: number }): Promise<void>
+  /** Resume a verified idle daemon job with a private MCP configuration. */
+  recoverKey?(session: string, project: string, key: string): Promise<void>
   /** End a running session, because a person chose that one. */
   end(session: string): Promise<void>
   /**
@@ -36,7 +38,7 @@ export interface Api {
    */
   restart?(session: string, why?: 'moved' | 'doors' | 'folders'): Promise<void>
   /** A person's say: make the conversation on screen this place's own (`own`). Rewrites the record. */
-  assign?(projectPath: string, key: string, session: string, own: boolean, kehikkoName?: string): Promise<void>
+  assign?(projectPath: string, key: string, session: string, own: boolean, kehikkoName?: string, replace?: readonly string[]): Promise<void>
   /** Which doors a running session would be given now that it was not; null when not known. */
   doors?(session: string): Promise<{ added: string[]; removed: string[]; moved?: string[] } | null>
   /**
@@ -47,7 +49,7 @@ export interface Api {
   /** Take a session off a place ("Disconnect this conversation"). The session itself is kept. */
   detach(projectPath: string, key: string, session: string): Promise<void>
   /** Delete one of the place's other conversations (the agent kit's `deleteExtra`): without `confirm`, only what would be lost. */
-  deleteOther(projectPath: string, key: string, session: string, confirm: boolean): Promise<{ outcome: 'ask'; lost: string } | { outcome: 'deleted'; said: string } | { outcome: 'refused'; why: string }>
+  deleteOther(projectPath: string, key: string, session: string, confirm: boolean, reviewed?: string): Promise<{ outcome: 'ask'; reviewed?: string; lost: string } | { outcome: 'deleted'; said: string } | { outcome: 'refused'; why: string }>
   /**
    * What a conversation of this project was last told by its hooks (its place, the modules around it
    * and the installed ones absent from it), and each change told since: "What this conversation was
@@ -102,11 +104,14 @@ export const api: Api = {
   async end(session) {
     answered(await ask('./api/end', { body: { session } }))
   },
+  async recoverKey(session, project, key) {
+    answered(await ask('./api/restart', { body: { session, project, key, why: 'key' } }))
+  },
   async restart(session, why = 'moved') {
     answered(await ask('./api/restart', { body: { session, why } }))
   },
-  async assign(projectPath, key, session, own, kehikkoName) {
-    answered(await ask('./api/assign', { body: { projectPath, key, session, own, ...(kehikkoName ? { names: { kehikko: kehikkoName } } : {}) } }))
+  async assign(projectPath, key, session, own, kehikkoName, replace) {
+    answered(await ask('./api/assign', { body: { projectPath, key, session, own, replace, ...(kehikkoName ? { names: { kehikko: kehikkoName } } : {}) } }))
   },
   async doors(session) {
     return answered(await ask<{ ok: true; changed: { added: string[]; removed: string[]; moved?: string[] } | null }>('./api/doors', { query: { session }, ticket: true })).changed
@@ -117,8 +122,8 @@ export const api: Api = {
   async detach(projectPath, key, session) {
     answered(await ask('./api/detach', { body: { projectPath, key, session } }))
   },
-  async deleteOther(projectPath, key, session, confirm) {
-    return answered(await ask<{ ok: true } & ({ outcome: 'ask'; lost: string } | { outcome: 'deleted'; said: string } | { outcome: 'refused'; why: string })>('./api/delete-other', { body: { projectPath, key, session, confirm } }))
+  async deleteOther(projectPath, key, session, confirm, reviewed) {
+    return answered(await ask<{ ok: true } & ({ outcome: 'ask'; lost: string } | { outcome: 'deleted'; said: string } | { outcome: 'refused'; why: string })>('./api/delete-other', { body: { projectPath, key, session, confirm, reviewed } }))
   },
   async told(projectPath, session) {
     return answered(await ask<{ ok: true; told: Told | null }>('./api/told', { query: { projectPath, session }, ticket: true })).told

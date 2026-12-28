@@ -19,9 +19,7 @@
 # so unlike tell.sh this one prints — and only the answer of this module's own
 # server, only when it is that answer.
 #
-#   - Of what Claude Code hands it, one thing leaves this script: the session's
-#     id, checked for its exact spelling. The prompt is never read out of it,
-#     sent, stored or shown.
+#   - At prompts only the session id and explicit decision commands go to the local module.
 #   - Except at PermissionRequest (a permission question is up, and in a
 #     background run nobody sees it): then the payload goes as it is, at most
 #     60 KiB, in the request's body to this module's own server, which keeps a
@@ -70,8 +68,36 @@ config() {
   [ -z "$launch" ] || printf 'header = "authorization: Bearer %s"\n' "$launch"
 }
 
+# Decode only possible commands, and send just the two fields the door needs.
+# A note quoting a reply, a subagent hook or incomplete JSON cannot supply one.
+decision=
+if [ "$event" = UserPromptSubmit ]; then
+  case $input in
+    *'"reply '*|*'"cancel '*|*'"supersede '*)
+      decision=$(printf '%s' "$input" | /usr/bin/perl -T -MJSON::PP -e '
+        my $hook = decode_json(<STDIN>);
+        exit if exists $hook->{agent_id} || $hook->{session_id} ne $ARGV[0];
+        my $code = qr/(?:[0-9a-f]{8}(?:-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})?|legacy-[0-9]{1,16})/;
+        my $text = $hook->{prompt};
+        exit if ref($text) || $text !~ /\A(?:reply $code \s*\S.*|cancel $code|supersede $code $code)\s*\z/s;
+        print encode_json({ session_id => $ARGV[0], prompt => $text });
+      ' "$session" 2>/dev/null)
+      ;;
+  esac
+fi
+
 ask() {
   case $1 in http://127.0.0.1:[0-9]*) ;; *) return 1 ;; esac
+  if [ -n "$decision" ]; then
+    printf '%s' "$decision" | {
+      config |
+        "$curl" -q --config - --silent --fail --max-time 4 --connect-timeout 1 --noproxy '*' \
+          --header 'content-type: application/json' --data-binary @/dev/fd/3 \
+          --request POST "$1/api/context?event=$event&session=$session" 2>/dev/null
+    } 3<&0
+    return $?
+  fi
+
   # The payload on descriptor 3, a pipe, never a file or an argument; the token on standard input as always.
   if [ "$event" = PermissionRequest ]; then
     printf '%s' "$input" | /usr/bin/head -c 61440 | {

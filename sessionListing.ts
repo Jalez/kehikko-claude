@@ -1,3 +1,4 @@
+import { attachedIds } from 'kehikot-agent-kit/record/belong'
 import { elsewhereOf, nameKept, sameProject, theRuns, type Elsewhere, type Run, type Runs } from './live.ts'
 import { readPlaceKey, spaceKeyOf } from './place.ts'
 import { PROGRAM, headOf, home, type Program, type Recorded, type Running, type State } from './program.ts'
@@ -12,6 +13,7 @@ export const FOLDERED = inRecordedFolders(PROGRAM)
 
 /** One session, as a row in a list. */
 export interface Row {
+  origin?: string
   id: string
   /** What it is called: its name, else Claude Code's title for it, else its first prompt. `''` when it has none yet. */
   label: string
@@ -102,6 +104,7 @@ export interface Listing {
   /** The one last open here, which opens directly. Null, or absent, when the place has none. */
   current?: string | null
   /** This place's OWN conversation: the one its frame names as its own. Null when it has none. */
+  attached?: string[]
   own?: string | null
   /** Where each listed conversation belongs, by id, when it belongs to another place: that place in a few words. */
   homes?: Record<string, string>
@@ -341,6 +344,8 @@ async function renderListing(data: ListingData): Promise<Listing> {
     sessions: await Promise.all(
       here.map(async (id) => {
         const one = row(id)
+        const entry = read.value.sessions[id]
+        if (entry) one.origin = (entry.task || entry.startedBy === 'space' ? 'Space run' : entry.startedBy === 'person' ? 'Started by you' : entry.seen ? 'Connected from Claude Code' : 'Origin unknown') + ' · recorded ' + entry.added
         const context = one.missing ? null : await runs.contextOf(root.value, id).catch(() => null)
         return context ? { ...one, context } : one
       }),
@@ -349,6 +354,7 @@ async function renderListing(data: ListingData): Promise<Listing> {
       const entry = Object.hasOwn(read.value.places, key) ? read.value.places[key] : undefined
       return entry?.current && here.includes(entry.current) ? entry.current : null
     })(),
+    attached: attachedIds(read.value, key),
     own: (() => {
       const own = ownOf(read.value, key)
       return own && here.includes(own) ? own : null

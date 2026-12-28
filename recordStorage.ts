@@ -1,3 +1,4 @@
+import { AttachmentConflict } from 'kehikot-agent-kit/record/belong'
 import { mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { mkdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
@@ -153,7 +154,7 @@ export const recordWrites = {
  * Read, change — with no `await` anywhere between, on purpose (see the essay above). The change is the record in
  * memory at once; the file is written after (`kept`).
  */
-export function change(projectPath: string | null | undefined, edit: (places: Places) => void | boolean): Result<Places> {
+export function change(projectPath: string | null | undefined, edit: (places: Places) => void | boolean, durable = false): Result<Places> {
   const at = located(projectPath, FILE)
   if (!at.ok) return at
   const read = kept.readSync(at.value)
@@ -161,11 +162,23 @@ export function change(projectPath: string | null | undefined, edit: (places: Pl
   const mine = structuredClone(read.value) as Places
   /* An edit that answers false found nothing to do, and nothing is written — unless runs that ended done leave
      their places now (the agent kit's `sweepRuns`: a run is never a place's own or last open, and goes once done). */
-  const declined = edit(mine) === false
+  let declined: boolean
+  try {
+    declined = edit(mine) === false
+  } catch (error) {
+    if (error instanceof AttachmentConflict) return { ok: false, error: error.message }
+    throw error
+  }
   const swept = sweepRuns(mine)
   if (declined && !swept) return { ok: true, value: mine }
   const value = frozen(mine)
-  kept.set(at.value, value)
+  if (durable) {
+    try {
+      kept.commit(at.value, value)
+    } catch {
+      return { ok: false, error: 'Could not save the attachment. Check the project folder and retry.' }
+    }
+  } else kept.set(at.value, value)
   return { ok: true, value }
 }
 

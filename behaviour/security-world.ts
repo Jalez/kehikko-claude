@@ -11,7 +11,7 @@ import { freshToken, writeConfig, type SessionDoor } from '../doorConfig.ts'
 import { BUILD, MANIFEST, MOST_READ, TICKET, answer, ours, stream } from '../doors.ts'
 import { BRING_PATH, FIND_PATH, HOST_DOOR } from '../hostServices.ts'
 import { here, type HereNeeds } from '../here.ts'
-import { Runs, headless } from '../live.ts'
+import { Runs, theRuns, headless } from '../live.ts'
 import { ID } from '../manifest.ts'
 import { placeKey } from '../place.ts'
 import { PROGRAM, recordDirs, type Active, type Program } from '../program.ts'
@@ -329,8 +329,9 @@ export class SecurityWorld {
 
   async end(): Promise<void> {
     /* What the module holds is on disk before its project goes. */
-    await flushRecord()
     await this.bench?.close()
+    await Promise.all([theRuns().recovered(this.project), this.runs.recovered(this.project)])
+    await flushRecord()
     for (const one of this.undo.reverse()) await one()
     for (const one of this.made) rmSync(one, { recursive: true, force: true })
   }

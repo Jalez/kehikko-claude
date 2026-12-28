@@ -3,6 +3,7 @@ import { readdir } from 'node:fs/promises'
 import { issuePlaceToken } from 'kehikot-module-protocol/serve'
 import { answerHere } from 'kehikot-agent-kit/serve/here'
 
+import { worktreeProject } from './recovery.ts'
 import { freshToken } from './doorConfig.ts'
 import { placeOf, projectIdAt, rememberPlaced, type Showing } from './live.ts'
 import { ID } from './manifest.ts'
@@ -68,13 +69,17 @@ export interface HereNeeds {
 }
 
 /** Where a conversation is running, as the program says — or, when it cannot be asked, where its record is. */
-async function folderOf(id: string, needs: HereNeeds): Promise<{ folder: string; via: 'running' | 'record' } | null> {
+async function folderOf(id: string, needs: HereNeeds): Promise<{ folder: string; interactive?: boolean; via: 'running' | 'record' } | null> {
   const found = await needs.program.find(needs.env)
   if (found.file && (await needs.program.supports(found.file)).lists) {
     const running = await needs.program.active(found.file, needs.env)
     if (running.known) {
-      const it = running.active.find((one) => one.session === id)
-      return it?.cwd ? { folder: it.cwd, via: 'running' } : null
+      const matches = running.active.filter((one) => one.session === id)
+      const it = matches.length === 1 ? matches[0] : null
+      if (!it?.cwd) return null
+      const root = projectRoot(it.cwd)
+      const linked = root.ok && await needs.hostHas(root.value) === false ? worktreeProject(it.cwd, needs.knownProjects()) : null
+      return { folder: linked ?? it.cwd, via: 'running', interactive: it.kind === 'interactive' && !linked }
     }
   }
   /* The program could not be asked. A record of the conversation in the Claude Code folder of
@@ -98,6 +103,7 @@ async function folderOf(id: string, needs: HereNeeds): Promise<{ folder: string;
  * conversation runs (`folderOf`) and this module's record.
  */
 export function here(id: string, say: string, needs: HereNeeds): Promise<string> {
+  let interactive = false
   return answerHere<NamedPlace, Places['places'][string], Places>(id, say, {
     words: {
       command: '/kehikot-here',
@@ -106,7 +112,11 @@ export function here(id: string, say: string, needs: HereNeeds): Promise<string>
       notFound: 'Claude Code does not list this conversation as running, and no Kehikot project has its record',
     },
     isId: (one) => needs.program.isId(one),
-    where: (one) => folderOf(one, needs),
+    where: async (one) => {
+      const found = await folderOf(one, needs)
+      interactive = found?.interactive === true
+      return found
+    },
     projectRoot,
     hostHas: (folder) => needs.hostHas(folder),
     readPlaces,
@@ -121,6 +131,8 @@ export function here(id: string, say: string, needs: HereNeeds): Promise<string>
     disconnect: (project, one) => disconnect(project, one),
     told: (project, assigned) => needs.told(project, assigned),
     issueKey: async (project, one, kehikko) => {
+      // Never return a daemon session's bearer key to a caller naming its id.
+      if (!interactive) return null
       const token = tokenFor(project, one, freshToken)
       if (!token) return null
       const issued = await issuePlaceToken({ module: ID, token, project, projectId: await projectIdAt(project), kehikko })

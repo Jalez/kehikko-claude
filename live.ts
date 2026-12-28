@@ -1,3 +1,11 @@
+import { deliveriesOf } from 'kehikot-agent-kit/serve/delivery'
+export { deliveriesOf, LISTED_FOR_MS, type ProjectDelivery } from 'kehikot-agent-kit/serve/delivery'
+import { reserveStart, releaseStart } from 'kehikot-agent-kit/record/attachment'
+import { change as changeAttachment } from './recordStorage.ts'
+import { ambiguousHome, attachedIds, SessionStarts, AttachmentConflict } from 'kehikot-agent-kit/record/belong'
+import { decisionItem, type DecisionRecord } from 'kehikot-agent-kit/run/decisions'
+import { chatDecision, inboxDecisions, decisionRows, decisionPriority } from './decisions.ts'
+import { OUT_OF_USAGE } from './events.ts'
 import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { open as openFile, readFile, stat } from 'node:fs/promises'
@@ -5,13 +13,14 @@ import type { IncomingMessage } from 'node:http'
 import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
 
+import { recoveryTarget, retainedKey } from './recovery.ts'
 import { PREPARE_SAYS, PROJECT_ID, projectFile, readProjectFile, type DoorPlace } from 'kehikot-module-protocol'
 import type { RunSockets } from 'kehikot-module-protocol/run'
-import { workFactsOf, WAKE_EVERY_MS, askHost, hostPlace as placeFromHost, HOST_DOOR_MODULE, isStableDoor, messageDelivery, mintTicket, pasted, sameTicket, startingHost, toolReporter, watchKnownProjects, type DeliverySession, type KnownProjects, type KnownProjectsOptions, type ToolReporter } from 'kehikot-module-protocol/serve'
+import { workFactsOf, askHost, hostPlace as placeFromHost, HOST_DOOR_MODULE, isStableDoor, messageDelivery, mintTicket, pasted, sameTicket, startingHost, toolReporter, watchKnownProjects, type DeliverySession, type KnownProjects, type KnownProjectsOptions, type ToolReporter } from 'kehikot-module-protocol/serve'
 import type { Held as RestartEnds, DeliveryState, MessageReadResult, KehikkoSkill, RecordedPlaceResult, SessionFacts } from 'kehikot-module-protocol'
 import { DECISION_EVENT, wakeMessages, REFUSED_EVENT, RESUME_WINDOW_MS, cutOffByRestart, keepsCutOffMark, restartOf, resumeLine, RESEARCH_COMPLETE_EVENT, STALLED_EVENT, TURN_EVENTS, TURN_KINDS, refusalEnd, refusalOf, refusalWords, toldReply, turnEnd, turnQuestion, type Refusal as Refused, type TurnEnd, type TurnKind } from 'kehikot-module-protocol'
 
-import { serveSockets } from 'kehikot-agent-kit/serve/sockets'
+import { serveSockets, hold as holdSocket } from 'kehikot-agent-kit/serve/sockets'
 import { emptyPrompt, type Prompt } from 'kehikot-agent-kit/page/input'
 import type { PostingAsked } from 'kehikot-agent-kit/serve/posting'
 import { Gauges } from './gauges.ts'
@@ -29,13 +38,13 @@ import { hadTurn } from 'kehikot-agent-kit/record/restart'
 import { activityPlace, needsYouDetail, needsYouQuestion, type Waiting } from 'kehikot-agent-kit/serve/needs-you'
 import { placeSpace, type SpaceStep } from './spaces.ts'
 import { extrasItem, type Extra } from 'kehikot-agent-kit/serve/extras-item'
-import { PERSON_FRAME, cutOffs, cutOffWords, lastPrompt, lastPromptSaid, midTurn, type CutOff } from './cutoff.ts'
+import { cutOffs, cutOffWords, lastPrompt, lastPromptSaid, midTurn, type CutOff } from './cutoff.ts'
 import { betweenTools } from 'kehikot-agent-kit/serve/between-tools'
 import type { TurnRecorder } from 'kehikot-agent-kit/record/turns'
-import type { AgentTaskStopResult, TaskStep } from 'kehikot-module-protocol'
+import type { AgentMessage, AgentTaskStopResult, TaskStep } from 'kehikot-module-protocol'
 import { SPACE_RUN_YOURS, modelFlags } from './settings.ts'
 import { PROGRAM, headOf, home, recordFile, tailOf, type Active, type ActiveStatus, type Able, type Program, type Recorded, type Running, type State } from './program.ts'
-import { PLACE_TOKEN, assign, attach, born, currentAt, listedAt, readsOnly, startedForSpace, byToken, follow, homeOf,isDetached, isPlaceless, placeAt, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedFolder, recordedIds, sighted, stayDetached, passToken, tokenFor, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
+import { PLACE_TOKEN, assign, attach, born,  readsOnly, startedForSpace, byToken, follow, homeOf,isDetached, isPlaceless, placeAt, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedFolder, recordedIds, sighted, tokenFor, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
 import { decisionReply, endReply, type AnswerWay, type Standing } from 'kehikot-agent-kit/serve/told'
 import { readKeptGuards, writeKeptGuards } from './restarted.ts'
 import { deadSince, doorLogDir, doorLogStamp, readDoorLog, shouldRevive } from './deadDoor.ts'
@@ -55,7 +64,7 @@ import { QuestionWakes, answersQuestion } from 'kehikot-agent-kit/serve/answer-w
 import { during, stir } from './stall.ts'
 import { tailVerdict, type Verdict } from './blocked.ts'
 import { boxOnScreen, type BufferedTerminal } from './promptBox.ts'
-import { fenced, sayable } from 'kehikot-agent-kit/run/fence'
+import { fenced } from 'kehikot-agent-kit/run/fence'
 import { Viewers, type ViewersPort } from 'kehikot-agent-kit/run/viewers'
 import { heldNow } from 'kehikot-agent-kit/run/held'
 import { Guards, Tokens, type GuardsPort, type TokensPort } from 'kehikot-agent-kit/run/tokens'
@@ -217,8 +226,6 @@ type WorkFacts = NonNullable<SessionFacts['work']>[number]
 
 export const TICKET = mintTicket()
 
-/** How long a connection may stay silent before it has proved itself. */
-const MUST_SPEAK_WITHIN = 5_000
 /** What the program is told it is running in. */
 const TERM = 'xterm-256color'
 /** How much of what scrolled past a returning viewer is given back. */
@@ -595,6 +602,7 @@ export interface Screen {
 }
 
 export interface Run {
+  startedBy?: 'person' | 'space'
   what: 'session' | 'install'
   /** The id it was opened under. */
   id: string
@@ -664,14 +672,9 @@ export interface Run {
    * the question it asks. Null when the program did not say, and once it moves on (`become`).
    */
   waiting?: Waiting | null
-  /**
-   * The decision its agent asked the person for (`needs-decision`) and they have not answered: an
-   * Inbox item of its own, kept through the turns that follow — a background task's notice, a module's report
-   * typed in, all wake it and end some other way. It goes when the person answers (sends what they typed in
-   * the session, or a reply from the Inbox), when the agent asks a newer one, or when they dismiss it. Kept
-   * in the record too (`keepDecision`), where it outlives this run.
-   */
-  decision: (TurnEnd & { at: number }) | null
+  /** Last question awaiting capture. Settled sessions always render the persisted history. */
+  decision: (TurnEnd & { at: number; id: string }) | null
+  unfiled?: NonNullable<Run['decision']>[]
   /** Whether its `Stop` hook already sent a stalled turn back once since the last prompt (`remindTurnEnd`). */
   sentBack: boolean
   /** Its subagents running now, by agent id, with when each started (`SubagentStart`). */
@@ -934,7 +937,7 @@ export function activityRows(runs: Iterable<Run>, project: string | null = null,
     said.add(row.id)
     rows.push(row)
   }
-  rows.sort((a, b) => ACTIVITY_ORDER[a.state] - ACTIVITY_ORDER[b.state] || b.since - a.since || a.id.localeCompare(b.id))
+  rows.sort((a, b) => decisionPriority(a) - decisionPriority(b) || ACTIVITY_ORDER[a.state] - ACTIVITY_ORDER[b.state] || b.since - a.since || a.id.localeCompare(b.id))
   return rows.slice(0, ACTIVITY_ITEMS)
 }
 
@@ -957,23 +960,20 @@ function liveActivity(runs: Iterable<Run>, project: string | null, titles: Reado
     if (end?.event !== REFUSED_EVENT) appendRefusal(rows, run, place, to)
     /* A decision it asked for and the person has not answered (`decision`): an item of its own, kept
        whatever its later turns ended with, and while it works on one. */
-    if (run.decision) {
-      const question = turnQuestion(run.decision, to)
+    for (const question of run.unfiled ?? []) {
       rows.push({
-        id: `${run.settled ?? run.id}:decision`,
+        id: decisionItem(run.id, question.id),
         state: 'attention',
-        label: clip(run.decision.label ?? '', ACTIVITY_LABEL),
+        label: clip(question.label ?? '', ACTIVITY_LABEL),
         ...(Object.keys(place).length > 0 ? { place: { ...place, ...(place.parts ? { parts: [...place.parts] } : {}) } } : {}),
-        since: run.decision.at,
-        detail: clip(run.decision.detail, ACTIVITY_DETAIL),
+        since: question.at,
+        detail: clip(question.detail, ACTIVITY_DETAIL),
         event: DECISION_EVENT,
-        ...(question && run.settled ? { question } : {}),
-        session: run.settled ?? run.id,
+        session: run.id,
         project: run.projectPath,
       })
-      /* The turn that asked it: that item is the decision's, said once. */
-      if (end?.event === DECISION_EVENT) continue
     }
+    if (end?.event === DECISION_EVENT) continue
     if (!run.state) continue
     /* A question the person has already seen, or a conversation with no turn yet, is no Inbox line. */
     if (run.state === 'needs-you' && !needsYou(run)) continue
@@ -1085,15 +1085,12 @@ export function waitingOf(payload: unknown): Waiting | null {
 /** Whether a conversation has had a turn: heard working or finishing, or recorded by the program with something said in it (the kit's `record/restart`). */
 export { hadTurn }
 
-/** The place a conversation's Inbox line goes to: the place it is open at, else the one it belongs to, else the first that lists it. */
+/** Only the sole attached session can represent a place in the Inbox. */
 export function placeEntryFor(places: Places, id: string): PlaceEntry | null {
-  /* The first by key of the few places that name it (`currentAt`, `listedAt`: indexed once per record), never a sort of every place for every conversation. */
-  const first = (keys: readonly string[]) => (keys.length ? places.places[[...keys].sort((a, b) => a.localeCompare(b))[0]!]! : null)
-  const current = first(currentAt(places, id))
-  if (current) return current
-  const home = homeOf(places, id)
-  if (home && Object.hasOwn(places.places, home)) return places.places[home]!
-  return first(listedAt(places, id))
+  const key = homeOf(places, id)
+  if (!key) return null
+  const ids = attachedIds(places, key)
+  return ids.length === 1 && ids[0] === id ? places.places[key]! : null
 }
 
 /** A place as an Inbox line carries it (`ActivityRow['place']`). */
@@ -1111,34 +1108,20 @@ function rowPlace(entry: PlaceEntry | null): ActivityRow['place'] | undefined {
  *    conversation after them (`engagedAfter`): a prompt typed in it, typing in a terminal here, or
  *    it going to work later than `ENGAGED_GRACE` after. A dismissed one stays dismissed until
  *    another task is cut off (its `since` is the latest one's).
- *  - **`<session>:decision`, needs you**: the decision its agent asked for and the person has not
+ *  - **`<session>:decision:<id>`, needs you**: the decision its agent asked for and the person has not
  *    answered (`decision`), the same item its run says while it has one.
  *  - **`resumed:<session>`, finished**: the conversation was working when a restart cut it off,
  *    and was woken in the background and told so — until the person has it on screen, types in
  *    it, or a day.
  */
-export function recordRows(places: Places, projectPath: string, now: number, titles: ReadonlyMap<string, string> = new Map(), branches: ReadonlyMap<string, string> = new Map()): ActivityRow[] {
+export function recordRows(places: Places, projectPath: string, now: number, titles: ReadonlyMap<string, string> = new Map(), branches: ReadonlyMap<string, string> = new Map(), active: (id: string) => State | null = () => null, gone: ReadonlySet<string> = new Set()): ActivityRow[] {
   const rows: ActivityRow[] = []
   for (const [id, entry] of Object.entries(places.sessions)) {
     if (entry.ignored) continue
     const at = placeEntryFor(places, id)
     const place = rowPlace(at)
     /* Wherever it belongs, and to no place too: the question is the person's until they answer. */
-    if (entry.decision) {
-      const end = turnEnd({ told: { kind: DECISION_EVENT, label: entry.decision.text }, waking: null })
-      rows.push({
-        id: `${id}:decision`,
-        state: 'attention',
-        label: clip(end.label ?? '', ACTIVITY_LABEL),
-        ...(place ? { place } : {}),
-        since: entry.decision.at,
-        detail: clip(end.detail, ACTIVITY_DETAIL),
-        event: DECISION_EVENT,
-        question: turnQuestion(end, { module: ID, session: id })!,
-        session: id,
-        project: projectPath,
-      })
-    }
+    rows.push(...decisionRows(entry, projectPath, id, place, now))
     if (!at) continue
     const title = saidName({ label: entry.label, projectPath, id, words: titles.get(id), branch: branches.get(id), started: Date.parse(entry.added) })
     const open = entry.cutOff?.open ?? []
@@ -1184,7 +1167,8 @@ export function recordRows(places: Places, projectPath: string, now: number, tit
       .filter((id) => id !== opens)
       .map((id) => {
         const one = places.sessions[id]!
-        const doing = one.working || one.stated?.state === 'working' ? 'working' : one.stated?.state === 'needs-you' || one.decision ? 'needs-you' : null
+        const state = active(id)
+        const doing = state === 'working' ? 'working' : state === 'needs-you' || (one.decision && !gone.has(`${projectPath}\0${id}`)) ? 'needs-you' : null
         return { id, title: saidName({ label: one.title || one.label || titles.get(id) || '', projectPath, id, words: titles.get(id), branch: branches.get(id), started: Date.parse(one.added) }), lastActive: lastOf(id), doing, run: isRunId(id) } as Extra
       })
       .sort((a, b) => (b.lastActive ?? 0) - (a.lastActive ?? 0))
@@ -1356,6 +1340,8 @@ export interface RunsOptions {
  * Every run this process holds. A class so that a test can have one of its
  * own with a stand-in pty; the server has exactly one (see `theRuns`).
  */
+type Dispatch = 'submitted' | 'rejected' | 'unknown'
+
 export class Runs {
   readonly runs = new Map<string, Run>()
   /** What adds a step's conversation's turns to the step's record (the agent kit's `stepRecorder`); null for none. */
@@ -1374,6 +1360,8 @@ export class Runs {
   private readonly now: () => number
   private readonly log: (line: string) => void
   /** Opens in flight, by id, so two viewers arriving together get one run and not two. */
+  private readonly resolving = new Map<string, Promise<Top | Refusal | null>>()
+  private readonly launches = new SessionStarts<Run | Refusal>()
   private readonly starting = new Map<string, Promise<Run | Refusal>>()
   /** Pages following along (see `subscribe`). */
   private readonly followers = new Set<Follower>()
@@ -1655,9 +1643,12 @@ export class Runs {
     if (!read.ok) return
     const edits = new Map<string, (entry: SessionEntry) => boolean>()
     for (const [id, entry] of Object.entries(read.value.sessions)) {
+      if (entry.exhausted && entry.exhausted.reset > this.now()) {
+        this.reportLimit(id, projectPath, entry.exhausted.since, entry.exhausted.reset)
+      }
       /* A conversation the program no longer has is asking nobody anything. */
-      if (entry.decision && !(await this.program.settled(projectPath, id, 0))) this.gone.add(id)
-      else this.gone.delete(id)
+      if (entry.decision && !(await this.program.settled(projectPath, id, 0))) this.gone.add(`${projectPath}\0${id}`)
+      else this.gone.delete(`${projectPath}\0${id}`)
       if (entry.ignored || !placeEntryFor(read.value, id)) continue
       const file = await recordFile(this.folderFor(projectPath, id) ?? projectPath, id)
       if (!file) continue
@@ -1693,11 +1684,9 @@ export class Runs {
       const latest = open.reduce((most, one) => Math.max(most, one.at), 0)
       const dealt = open.length > 0 && this.engagedAfter(projectPath, id, latest, true)
       const told = Number.isFinite(resumedAt) && this.engagedAfter(projectPath, id, resumedAt, false)
-      /* Answered in the conversation, as its record says. */
-      const answered = entry.decision !== undefined && this.engagedAfter(projectPath, id, entry.decision.at, false, true)
       const next = { through: fresh.reduce((most, one) => Math.max(most, one.at), since), open: dealt ? [] : open }
       const same = JSON.stringify(next) === JSON.stringify(entry.cutOff ?? null)
-      if (same && !told && !answered) continue
+      if (same && !told) continue
       if (fresh.length) this.log(`claude: ${id} — ${fresh.map((one) => one.summary).join('; ')}`)
       if (dealt) this.log(`claude: ${id} moved on since its background work was cut off; its Inbox line goes`)
       if (told) this.log(`claude: ${id} was taken up by the person since it was resumed; its Inbox line goes`)
@@ -1705,10 +1694,6 @@ export class Runs {
         let edited = false
         if (!same) {
           one.cutOff = next
-          edited = true
-        }
-        if (answered && one.decision?.at === entry.decision?.at) {
-          delete one.decision
           edited = true
         }
         if (told && one.resumed && !one.resumed.told) {
@@ -1765,7 +1750,7 @@ export class Runs {
   private recount(projectPath: string): void {
     const read = readPlaces(projectPath)
     if (read.ok) for (const [id, entry] of Object.entries(read.value.sessions)) this.give(id, entry.title)
-    this.extras.set(projectPath, read.ok ? recordRows(read.value, projectPath, this.now(), this.ownTitles, this.branches).filter((row) => !row.id.endsWith(':decision') || !this.gone.has(row.id.slice(0, -9))) : [])
+    this.extras.set(projectPath, read.ok ? recordRows(read.value, projectPath, this.now(), this.ownTitles, this.branches, id => this.activeState(id), this.gone).filter((row) => row.event !== DECISION_EVENT || !this.gone.has(`${projectPath}\0${row.session}`)) : [])
     this.changed()
   }
 
@@ -1787,14 +1772,15 @@ export class Runs {
     prepare = false,
     where: { cwd: string; env: Readonly<Record<string, string>> } = { cwd: projectPath, env: {} },
     permits: readonly string[] = [],
-  ): Promise<{ ok: true; active: Active; session: string; kept: string; token: string; doors: SessionDoor[]; folders: string[] } | { ok: false; why: string; unsure?: true }> {
+    reservedToken?: string,
+  ): Promise<{ ok: true; active: Active; session: string; kept: string; token: string; doors: SessionDoor[]; folders: string[] } | { ok: false; why: string; unsure?: true; handoffFailed?: true }> {
     const program = this.program
     if (!program.background || !program.backgroundArgs) return { ok: false, why: `this ${program.name} cannot run a session in the background` }
     const read = settled ? readPlaces(projectPath) : null
     const entry = settled && read?.ok && Object.hasOwn(read.value.sessions, settled) ? read.value.sessions[settled] : undefined
     /* The project's other folders now (folders.ts). A session whose saved options hold other ones is carried on with these: a flag given is what changes them. */
     const folders = extraFolders(readSettings(projectPath).folders, projectPath)
-    const token = (settled ? tokenFor(projectPath, settled, freshToken) : null) ?? freshToken()
+    const token = (settled ? tokenFor(projectPath, settled, freshToken) : reservedToken) ?? freshToken()
     /* A conversation started before 2.95.0 was kept in a folder named by its token alone, which its saved options name: claimed for this host when it is this host's (`claimLegacy`). */
     await this.claimLegacy(token, projectPath)
     const kept = keptDirOf(token, this.options.configBase, this.host())
@@ -1844,7 +1830,7 @@ export class Runs {
     if (settled && session !== settled) {
       this.log(`claude: ${settled} was carried on in the background as ${session} — the record follows it`)
       const moved = follow(projectPath, settled, session)
-      if (!moved.ok) this.log(`claude: ${moved.error}`)
+      if (!moved.ok) return { ok: false, why: moved.error, handoffFailed: true }
     }
     this.markBackground(projectPath, session, folders)
     return { ok: true, active: woke.active, session, kept, token, doors, folders }
@@ -1992,6 +1978,7 @@ export class Runs {
         const handle = run.joined!.handle
         const listed = running.active.find((one) => one.kind === 'background' && (one.session === run.joined!.session || (handle !== null && one.handle === handle)))
         if (listed && listed.session !== run.joined!.session) await this.movedOn(run, listed, running)
+        if (run.ended) continue
         this.placed(run, listed ?? null, asked)
         const state = await this.blockedState(run.projectPath, run.joined!.session, listed)
         /* Nothing was said in it when its record was last read: something may have been since. */
@@ -2174,9 +2161,8 @@ export class Runs {
    * the conversation it left stays listed, and can be opened again.
    */
   private async movedOn(run: Run, listed: Active, running?: Running): Promise<void> {
-    if (!(await this.program.settled(run.projectPath, listed.session, 0))) return
-    if (run.joined) run.joined = { ...listed, handle: listed.handle ?? run.joined.handle }
     await this.moveTo(run, listed.session, running)
+    if (!run.ended && run.joined && run.settled === listed.session) run.joined = { ...listed, handle: listed.handle ?? run.joined.handle }
   }
 
   /** A session's context, from its transcript (read as it grows) and its own status line. Null when neither says anything. */
@@ -2277,15 +2263,26 @@ export class Runs {
    * they begin a line of their own and none of them is sent inside this one. The caller has checked that
    * nothing is at the prompt (`standing`).
    */
-  private typeAtPrompt(run: Run, text: string): void {
+  private typeAtPrompt(run: Run, text: string, sent?: (ok: boolean) => void): void {
     run.holding = []
-    run.pty.write(text)
+    try {
+      run.pty.write(text)
+    } catch (error) {
+      run.holding = null
+      throw error
+    }
     setTimeout(() => {
-      if (run.ended) {
+      if (run.ended || this.isolated.has(run)) {
         run.holding = null
+        sent?.(false)
         return
       }
-      run.pty.write('\r')
+      try {
+        run.pty.write('\r')
+        sent?.(true)
+      } catch {
+        sent?.(false)
+      }
       setTimeout(() => this.release(run), HELD_AFTER).unref?.()
     }, ENTER_AFTER).unref?.()
   }
@@ -2329,6 +2326,7 @@ export class Runs {
    * otherwise. Reached from the page's own socket and nothing else: no door and no MCP tool.
    */
   command(run: Run, which: Command): true | string {
+    if (run.ended || this.isolated.has(run)) return 'The terminal is no longer attached.'
     if (!Object.hasOwn(COMMANDS, which)) return 'That is not something here.'
     const why = this.readiness(run)
     if (why) return why
@@ -2346,6 +2344,17 @@ export class Runs {
     return true
   }
 
+  private deliveryOwner(run: Run): boolean {
+    if (!run.token || run.ended || this.isolated.has(run) || run.rested || (run.joined && !run.owned)) return false
+    const read = readPlaces(run.projectPath)
+    if (!read.ok) return false
+    const id = run.settled ?? run.id
+    const entry = read.value.sessions[id]
+    if (!entry) return !run.settled && !!run.key && read.value.starting?.[run.key]?.token === run.token
+    return entry.token === run.token && !entry.ignored && !isDetached(read.value, id) &&
+      (run.placeless ? isPlaceless(read.value, id) : !!placeEntryFor(read.value, id) && homeOf(read.value, id) === run.key)
+  }
+
   /**
    * The sessions a message may be typed into (protocol 2.48.0, `messageDelivery`), keyed by session
    * id. Every run of a session this process started and holds the terminal of — never a view of one
@@ -2359,12 +2368,17 @@ export class Runs {
     const out: DeliverySession[] = []
     const held = new Set<string>()
     this.deliveryProjects.clear()
+    for (const [run, other] of this.isolated) {
+      held.add(run.id)
+      held.add(run.settled ?? run.id)
+      held.add(other)
+    }
     for (const run of this.runs.values()) {
       if (run.what !== 'session' || run.ended) continue
       const key = run.settled ?? run.id
       held.add(key)
       held.add(run.id)
-      if (run.rested) continue
+      if (run.rested || (run.token && !this.deliveryOwner(run))) continue
       const settings = readSettings(run.projectPath)
       this.deliveryProjects.set(key, run.projectPath)
       out.push({
@@ -2418,9 +2432,9 @@ export class Runs {
     return false
   }
 
-  /** The run that holds a session now, by its id or the id it was opened as. */
+  /** The run that holds a session now, by its current conversation id. */
   private runOf(key: string): Run | null {
-    for (const run of this.runs.values()) if (run.what === 'session' && !run.ended && (run.settled === key || run.id === key)) return run
+    for (const run of this.runs.values()) if (run.what === 'session' && !run.ended && (run.settled ?? run.id) === key) return run
     return null
   }
 
@@ -2431,24 +2445,24 @@ export class Runs {
    * during a turn as the next prompt; the protocol's loop waits for its prompt (`queues: false`, #751),
    * since a working session hears its messages between tool calls (`PostToolUse`, #558) with nothing
    * typed. Never into a question on screen, nor while the person has text at the prompt or is typing
-   * (`typing`); their keys that come while it is typed wait for its Enter (`typeAtPrompt`). False when
-   * it cannot be now, and the loop tries again at a later look.
+   * (`typing`); their keys that come while it is typed wait for its Enter (`typeAtPrompt`). Reject before input, report uncertainty after a partial write.
    */
-  deliver(key: string, text: string): boolean {
+  async deliver(key: string, text: string, messages: readonly AgentMessage[] = []): Promise<Dispatch> {
     const run = this.runOf(key)
-    if (!run || run.rested) return false
+    if (!run || !this.deliveryOwner(run)) return 'rejected'
     const state = this.deliveryState(run)
-    if (state !== 'idle' && state !== 'busy') return false
-    if (!text.trim()) return false
+    if (state !== 'idle') return 'rejected'
+    if (!text.trim()) return 'rejected'
     const now = this.now()
     run.prompt = { chars: 0, sentAt: now + ENTER_AFTER }
     run.stirredAt = now
-    this.typeAtPrompt(run, pasted(text))
+    if (!await new Promise<boolean>(sent => this.typeAtPrompt(run, pasted(text), sent))) return 'unknown'
     this.wokeFor.set(run.id, now)
     /* A reply the person sent from the Inbox answers it; a module's or another session's note does not. */
-    if (text.includes(PERSON_FRAME)) this.answered(run)
+    const session = run.settled
+    if (session && messages.some(one => one.answerItem)) this.resolve(run.projectPath, session, entry => inboxDecisions(entry, session, messages, now))
     this.log(`claude: a message came for ${run.settled ?? run.id}, ${state === 'idle' ? 'idle at its prompt' : 'working'}; typed into it`)
-    return true
+    return 'submitted'
   }
 
   /** What a session's door log last said, by conversation: read again only when the log changed (`doorLogStamp`). */
@@ -2497,20 +2511,20 @@ export class Runs {
    * is at its prompt. Never one open in another process, or running in the background that this
    * module did not start there.
    */
-  async resumeFor(key: string, text: string): Promise<boolean> {
+  async resumeFor(key: string, text: string, messages: readonly AgentMessage[] = []): Promise<Dispatch> {
     const where = this.asleep.get(key)
-    if (!where || this.runOf(key)) return false
+    if (!where || this.runOf(key) || this.blockedSession(where.projectPath, key)) return 'rejected'
     const file = (await this.program.find()).file
-    if (!file) return false
+    if (!file) return 'rejected'
     const running = await this.running(file)
     const { background, open } = this.others(running, key)
     if (open && !background) {
       this.log(`claude: a message came for ${key}, which is open in another process — not resumed`)
-      return false
+      return 'rejected'
     }
     if (background && !where.background) {
       this.log(`claude: a message came for ${key}, which runs in the background where this module did not start it — not resumed`)
-      return false
+      return 'rejected'
     }
     const run = await this.start(where.projectPath, key, {
       what: 'session',
@@ -2525,21 +2539,21 @@ export class Runs {
     })
     if ('code' in run) {
       this.log(`claude: a message came for ${key}, which could not be resumed — ${run.why}`)
-      return false
+      return background ? 'rejected' : 'unknown'
     }
     this.log(`claude: a message came for ${key}, asleep; resumed${run.lined ? ' with it as its first prompt' : ', and it is typed in at its prompt'}`)
     /* Woken for the question it keeps open: not again for the same one (#694). */
     this.wakes.woke(key)
     if (run.lined) {
-      if (text.includes(PERSON_FRAME)) this.answered(run)
-      return true
+      this.resolve(where.projectPath, key, entry => inboxDecisions(entry, key, messages, this.now()))
+      return 'submitted'
     }
     const until = this.now() + RESUME_READY_MS
     while (!run.ended && this.now() < until) {
-      if (this.standing(run).state === 'idle') return this.deliver(run.settled ?? run.id, text)
+      if (this.standing(run).state === 'idle') return this.deliver(run.settled ?? run.id, text, messages)
       await new Promise((done) => setTimeout(done, 500))
     }
-    return false
+    return 'rejected'
   }
 
   /**
@@ -2593,7 +2607,7 @@ export class Runs {
     if (this.tasks.size > 256) this.tasks.delete(this.tasks.keys().next().value!)
     this.give(session, title)
     /* Filed under its place at once, with its title, before its program has recorded it. */
-    const written = born(project, place, session, run.token, { label: title, title, ...(step ? { step } : {}), ...(prepare ? { prepare: true } : {}), task: true, ...(placeless ? { placeless: true } : {}), folder: run.folder ?? null })
+    const written = born(project, place, session, run.token, { handle: run.id, label: title, title, ...(step ? { step } : {}), ...(prepare ? { prepare: true } : {}), task: true, ...(placeless ? { placeless: true } : {}), folder: run.folder ?? null })
     if (!written.ok) this.log(`claude: ${written.error}`)
     this.changed()
     this.log(`claude: a task started ${session} in ${project} with its brief as its first prompt`)
@@ -2724,7 +2738,19 @@ export class Runs {
     this.statuses.set(session, status)
     while (this.statuses.size > 512) this.statuses.delete(this.statuses.keys().next().value!)
     const was = JSON.stringify(this.limits())
-    this.heardLimits = mergeLimits(this.heardLimits, readLimits(raw, status.at), status.at)
+    const heard = readLimits(raw, status.at)
+    this.heardLimits = mergeLimits(this.heardLimits, heard, status.at)
+    // Only the reporting session met this limit. Other sessions share the meter, not its event.
+    const reset = Math.max(0, ...[heard?.hours, heard?.week].map(w => w && w.used >= 100 ? w.resets : 0))
+    const started = reset > status.at ? this.startedOf(token) : null
+    if (started) {
+      markSession(started.projectPath, session, entry => {
+        if (entry.exhausted && entry.exhausted.reset >= reset) return false
+        entry.exhausted = { since: entry.exhausted && entry.exhausted.reset > status.at ? entry.exhausted.since : status.at, reset }
+        return true
+      })
+      this.reportLimit(session, started.projectPath, status.at, reset)
+    }
     /* The allowance is the account's: a new figure from any session is said under every session on screen. */
     const allowance = JSON.stringify(this.limits()) !== was
     for (const run of this.runs.values()) {
@@ -2732,6 +2758,28 @@ export class Runs {
       if (run.settled === session || run.id === session || (allowance && run.viewers.size > 0)) void this.meter(run)
     }
     return true
+  }
+
+  private readonly limited = new Map<string, { row: ActivityRow; reset: number; timer: ReturnType<typeof setTimeout> }>()
+
+  private reportLimit(session: string, project: string, now: number, reset: number): void {
+    const old = this.limited.get(session)
+    if (old && old.reset >= reset) return
+    if (old) clearTimeout(old.timer)
+    const read = readPlaces(project)
+    const place = read.ok ? rowPlace(placeEntryFor(read.value, session)) : undefined
+    const row: ActivityRow = {
+      id: session + ':limit', event: OUT_OF_USAGE, session, project, place,
+      state: 'attention', label: 'Claude usage limit reached', since: old && old.reset > now ? old.row.since : now,
+      detail: 'Claude is out of usage until ' + new Date(reset).toLocaleString() + '.',
+    }
+    const timer = setTimeout(() => {
+      this.limited.delete(session)
+      this.changed()
+    }, reset - this.now())
+    timer.unref?.()
+    this.limited.set(session, { row, reset, timer })
+    this.changed()
   }
 
   /** The subscription allowance as it stands now (usage.ts), or null when nothing is known. */
@@ -2756,17 +2804,30 @@ export class Runs {
     return read.ok && Object.hasOwn(read.value.sessions, session)
   }
 
-  /** The run a session id names — by the id it was opened under or the one it settled as. */
+  waitingDetail(id: string) {
+    const run = this.find(id)
+    return {
+      detail: needsYouDetail(run?.waiting ?? this.permissionAsks.get(id) ?? this.tailAsks.get(id), null),
+      since: run?.stateSince ?? this.unviewed.get(id)?.since,
+    }
+  }
+
+  activeState(id: string): State | null {
+    const run = this.find(id)
+    return run && !run.ended && !run.rested ? run.state : this.unviewed.get(id)?.state ?? null
+  }
+
+  /** The run a session id names — by the recorded id once settled. */
   find(id: string): Run | null {
     for (const run of this.runs.values()) {
-      if (run.what === 'session' && (run.id === id || run.settled === id)) return run
+      if (run.what === 'session' && !run.ended && !this.isolated.has(run) && (run.settled ?? run.id) === id) return run
     }
     return null
   }
 
   /** The sessions running now, oldest first. */
   sessions(): Run[] {
-    return [...this.runs.values()].filter((run) => run.what === 'session').sort((a, b) => a.startedAt - b.startedAt)
+    return [...this.runs.values()].filter((run) => run.what === 'session' && !run.ended).sort((a, b) => a.startedAt - b.startedAt)
   }
 
   /**
@@ -2787,13 +2848,27 @@ export class Runs {
     const root = projectRoot(asked.projectPath)
     if (!root.ok) return { code: CLOSED.refused, why: root.error }
     const projectPath = root.value
+    if (!asked.session) {
+      const read = readPlaces(projectPath)
+      if (!read.ok) return { code: CLOSED.refused, why: read.error }
+      const attached = attachedIds(read.value, placeKey(asked.place))
+      if (attached.length > 1) return { code: CLOSED.refused, why: new AttachmentConflict().message }
+      if (attached.length) asked = { ...asked, session: attached[0]! }
+    }
+    if (asked.session && this.blockedSession(projectPath, asked.session)) return { code: CLOSED.refused, why: 'This terminal switched conversations. Close it before reopening.' }
     this.know(projectPath)
 
     /* A sub-agent's conversation recorded as the place's (the kit's rule, the same in every agent module): never
        resumed by itself but as the conversation that spawned it, which the record is rewritten to; one whose parent
        is not here is said in plain words. Claude Code's sub-agents share their parent's id, so this finds itself. */
     if (asked.session && !this.find(asked.session)) {
-      const top = await this.topOf(projectPath, asked.session)
+      const key = JSON.stringify([projectPath, asked.session])
+      const lookup = this.resolving.get(key) ?? this.topOf(projectPath, asked.session)
+      this.resolving.set(key, lookup)
+      const top = await lookup.finally(() => {
+        if (this.resolving.get(key) === lookup) this.resolving.delete(key)
+      })
+      if (top && 'code' in top) return top
       if (top && 'orphan' in top) return { code: CLOSED.orphaned, why: ORPHANED }
       if (top && top.id !== asked.session) {
         viewer.say({ session: top.id })
@@ -2814,7 +2889,8 @@ export class Runs {
     const started = inFlight ?? this.start(projectPath, id, asked)
     if (!inFlight) {
       this.starting.set(id, started)
-      void started.finally(() => this.starting.delete(id))
+      const release = () => this.starting.delete(id)
+      void started.then(release, release)
     }
     const run = await started
     if ('code' in run) {
@@ -3001,8 +3077,9 @@ export class Runs {
   }
 
   /** The host's answer for a session's hook (context.ts, guard): asked anyway at its natural events, and what it hands is kept (`keepHanded`). */
-  private async askedHost(asked: DoorsAsked): Promise<HostPlace | null> {
+  private async askedHost(asked: DoorsAsked, current?: () => boolean): Promise<HostPlace | null> {
     const got = await (this.options.place ?? hostPlace)(asked)
+    if (current?.() === false) return null
     if (got?.doors?.length && PLACE_TOKEN.test(asked.token)) {
       const host = this.host()
       await this.keepHanded(keptDirOf(asked.token, this.options.configBase, host), withOwnDoor(got.doors, host, asked.token) ?? got.doors)
@@ -3025,7 +3102,7 @@ export class Runs {
 
   /** Where the conversation behind a token was started: its run, what this process gave out, or its kept folder (the kit's `startedOf`). Null for a token this module never gave out. */
   startedOf(token: string): Started | null {
-    return this.tokens.startedOf(token)
+    return this.isolatedToken(token) ? null : this.tokens.startedOf(token)
   }
 
   /** The names of the doors the conversation behind a token was started with, when known (the kit's `doorNamesOf`). */
@@ -3053,6 +3130,12 @@ export class Runs {
    * conversation filed under the place it was started at when it belongs nowhere yet.
    */
   async context(event: string, session: string, token: string | null, payload?: unknown): Promise<HookAnswer | null> {
+    if (token && this.isolatedToken(token)) return null
+    // Validate the conversation before accepting a permission request or any hook content.
+    const run = token && PLACE_TOKEN.test(token) ? [...this.runs.values()].find((one) => one.what === 'session' && !one.ended && one.token === token) : undefined
+    if (run && (event === 'SessionStart' || event === 'UserPromptSubmit') && this.program.isId(session) && session !== (run.settled ?? run.id)) await this.moveTo(run, session).catch(() => {})
+    const current = () => !token || ((!run || !run.ended) && this.hookMatches(session, token))
+    if (!current()) return null
     if (event === 'PostToolUse') this.called(token, 'post')
     /* A hook is the session alive: its folders made new, so the night's clean of the temporary folder leaves them (#174). */
     if (token && PLACE_TOKEN.test(token) && this.startedOf(token)) this.freshen(token)
@@ -3071,16 +3154,34 @@ export class Runs {
       }
       if (this.permissionAsks.delete(session)) this.changed()
     }
-    /* A run here whose process starts another conversation (`/clear`, `/resume` in it) follows it now,
-       before the conversation is filed and pages are told: from the hook of its own plugin. */
-    const run = token && PLACE_TOKEN.test(token) ? [...this.runs.values()].find((one) => one.what === 'session' && !one.ended && one.token === token) : undefined
-    if (run && event === 'SessionStart' && this.program.isId(session) && session !== (run.settled ?? run.id)) await this.moveTo(run, session).catch(() => {})
-    return context(
+    const prompt = typeof payload === 'string' ? payload : undefined
+    let addressed: string | null = null
+    if (event === 'UserPromptSubmit' && prompt && token && this.program.isId(session)) {
+      const project = this.decisionProject(token)
+      if (project) {
+        const result = markSession(project, session, entry => {
+          addressed = entry.token === token ? chatDecision(entry, prompt, this.now()) : null
+          return addressed !== null
+        })
+        if (!result.ok) {
+          this.log(result.error)
+          addressed = null
+        } else if (addressed) this.recount(project)
+      }
+    }
+    const notes = await context(
       { event, session, token },
       {
         program: this.program,
         startedOf: (one) => this.startedOf(one),
-        host: (asked) => this.askedHost(asked),
+        current,
+        host: async asked => {
+          if (!current()) return null
+          const answer = await this.askedHost(asked, current)
+          if (!current()) return null
+          if (answer?.messages && token) this.received(token, answer.messages)
+          return answer
+        },
         doorsOf: (one) => this.doorNamesOf(one),
         handedDoors: (one) => this.doorsHandedTo(one),
         holdsOf: (one) => this.skillsOf(one),
@@ -3095,6 +3196,10 @@ export class Runs {
         between: this.between,
       },
     )
+    if (!current()) return null
+    if (!addressed) return notes
+    const additionalContext = [notes?.hookSpecificOutput.additionalContext, addressed].filter(Boolean).join('\n')
+    return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext } }
   }
 
   /**
@@ -3127,6 +3232,20 @@ export class Runs {
     }
   }
 
+  /** A plugin can outlive a session change. Check its address even on a guard cache hit. */
+  private hookMatches(session: string, token: string): boolean {
+    if (this.isolatedToken(token)) return false
+    const run = [...this.runs.values()].find(one => !one.ended && one.token === token)
+    if (run && session !== (run.settled ?? run.id)) return false
+    const project = run?.projectPath ?? this.startedOf(token)?.projectPath ?? placedKeys.get(token)
+    if (!project) return true
+    const read = readPlaces(project)
+    if (!read.ok) return false
+    const owner = byToken(read.value, token)
+    const entry = read.value.sessions[session]
+    return (!owner || owner.id === session) && (!entry?.token || entry.token === token) && !entry?.detached && !entry?.ignored
+  }
+
   private keepGuards(token: string, guards: PlacedGuard[]): void {
     this.guards.keepGuards(token, guards)
   }
@@ -3141,7 +3260,11 @@ export class Runs {
    * guards of the modules placed on its kehikko (the kit's `guard`). Null: run it as written — and so on any error.
    */
   async guard(session: string, token: string | null, input: unknown, direct: boolean, posting?: PostingAsked): Promise<GuardAnswer | typeof CLEAR | null | 'unknown'> {
+    const refused: GuardAnswer = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'This hook belongs to another conversation. Reopen the intended chat.' } }
+    const run = token && [...this.runs.values()].find(one => one.token === token)
+    if (token && !this.hookMatches(session, token)) return refused
     const said = await this.guards.guard(session, token, input, direct, posting)
+    if ((run && run.ended) || (token && !this.hookMatches(session, token))) return refused
     /* Asked before a guarded tool runs. A refused one is over already; `unknown` is asked again. */
     if (said !== 'unknown') this.called(token, said && 'hookSpecificOutput' in said && 'permissionDecision' in said.hookSpecificOutput ? 'post' : 'pre')
     return said
@@ -3164,7 +3287,7 @@ export class Runs {
 
   /** The place a token's conversation belongs to, as the record says — what a Kehikot door is told (the kit's `placeOf`). */
   placeOf(token: string, projectPath: string | null): RecordedPlace | null {
-    return this.tokens.placeOf(token, projectPath)
+    return this.isolatedToken(token) ? null : this.tokens.placeOf(token, projectPath)
   }
 
   /** What a restart of this module would end now, for the host's `HELD_PATH` (protocol 2.195.0): counts, nothing else. */
@@ -3174,6 +3297,7 @@ export class Runs {
 
   /** What the host is answered about a token (`/api/kehikot/place`, the kit's `recordedPlace`). */
   async recordedPlace(token: string, projectPath: string | null, facts = false): Promise<RecordedPlaceResult> {
+    if (this.isolatedToken(token)) return { ok: true, place: null }
     return this.tokens.recordedPlace(token, projectPath, facts)
   }
 
@@ -3226,6 +3350,64 @@ export class Runs {
     this.restarts.settingsSaved(projectPath)
   }
 
+  // The attach pty can exit before the daemon answers stop. Keep the viewer open until
+  // we know whether to request a resume. A second press cannot start a second stop.
+  private readonly keyRestarts = new WeakMap<Run, Promise<true | string>>()
+
+  async recoverKey(id: string, project: string, key: string): Promise<true | string> {
+    const run = this.find(id)
+    if (!run || this.keyRestarts.has(run)) return 'That conversation is unavailable or already restarting.'
+    const pending = this.restartWithKey(run, id, project, key)
+    this.keyRestarts.set(run, pending)
+    try {
+      return await pending
+    } finally {
+      this.keyRestarts.delete(run)
+    }
+  }
+
+  /** Ticketed page action. Only a fresh launch receives credentials, never the attached process. */
+  private async restartWithKey(run: Run, id: string, project: string, key: string): Promise<true | string> {
+    const handle = run.joined?.handle
+    const viewers = [...run.looking]
+    const refused = 'Open the assigned background conversation here and wait until it is idle.'
+    const current = () => !run.owned && !run.restarting && run.projectPath === project && run.key === key &&
+      run.settled === id && run.joined?.session === id && run.joined.handle === handle &&
+      viewers.some(viewer => run.looking.has(viewer)) && run.state !== 'working' && run.state !== 'needs-you' &&
+      !this.permissionAsks.has(id) && !this.tailAsks.has(id)
+    if (!handle || !current()) return refused
+    const file = (await this.program.find()).file
+    if (!file || !this.program.stop || !(await this.program.supports(file)).configures) return 'Claude Code cannot restart with conversation keys.'
+    const running = await this.running(file)
+    const read = readPlaces(project)
+    if (!read.ok || !running.known || run.ended || this.find(id) !== run || !current()) return refused
+    const target = recoveryTarget(read.value, project, key, id, handle, running.active)
+    if (!target) return refused
+    const before = JSON.stringify(read.value.sessions[id])
+    try {
+      if (!await this.program.stop(file, handle)) return 'Claude Code could not stop this background conversation.'
+    } catch {
+      return 'Claude Code could not stop this background conversation.'
+    }
+    const after = await this.program.active(file).catch(() => null)
+    const latest = readPlaces(project)
+    const live = this.find(id)
+    if (!current() || (live && live !== run) || !after?.known || after.active.some(one => one.session === id || one.handle === handle) ||
+        !latest.ok || JSON.stringify(latest.value.sessions[id]) !== before || homeOf(latest.value, id) !== key) {
+      return 'The conversation changed. Reopen it to check its current state.'
+    }
+    const saved = markSession(project, id, entry => {
+      if (target.folder) entry.folder = target.folder
+      // Force fresh flags even if an old daemon config went missing.
+      delete entry.background
+      return true
+    })
+    if (!saved.ok) return saved.error
+    run.restarting = true
+    if (!run.ended) kill(run.pty)
+    return true
+  }
+
   /** End a session to be resumed, on a person's press and never while it is working (the kit's `restartIn`). A sentence when it is not done. */
   restartIn(id: string, why: 'moved' | 'doors' | 'folders' = 'moved'): true | string {
     return this.restarts.restartIn(id, why)
@@ -3265,7 +3447,7 @@ export class Runs {
    * sub-agent's — the conversation that spawned it, which then takes its place wherever the record names it
    * (`follow`). `orphan` when that conversation is not on this computer.
    */
-  private async topOf(projectPath: string, id: string): Promise<Top | null> {
+  private async topOf(projectPath: string, id: string): Promise<Top | Refusal | null> {
     const top = await this.program.topOf(projectPath, id).catch(() => null)
     if (!top || 'orphan' in top) {
       if (top) this.log(`claude: ${id} is a sub-agent's conversation and the one that spawned it is not on this computer — nothing was started`)
@@ -3274,7 +3456,7 @@ export class Runs {
     if (top.id === id) return top
     const known = (await this.program.sessions(projectPath, [top.id])).find((one) => one.id === top.id)
     const moved = follow(projectPath, id, top.id, { label: nameKept(known, this.givenTo(top.id)), lastActive: known?.lastActive })
-    if (!moved.ok) this.log(`claude: ${moved.error}`)
+    if (!moved.ok) return { code: CLOSED.refused, why: moved.error }
     this.log(`claude: ${id} is a sub-agent's conversation — opened as the one that spawned it, ${top.id}, which the record now names in its place`)
     return top
   }
@@ -3324,57 +3506,115 @@ export class Runs {
     await this.moveTo(run, now, running)
   }
 
-  /**
-   * The process behind a run is on another conversation now — `/resume` or `/clear` typed in it, or
-   * the conversation carried on under a new id — once Claude Code has a record of it: the run
-   * follows, and so does the record. Carried on, the old id is the same conversation a step behind
-   * and is replaced wherever it is; switched (a `/clear`, a `/resume` of another), the new one is
-   * listed at the place and is what opens there next, and the old one stays listed. Asked from
-   * three sides — the run's process (`track`), its background job (`movedOn`) and its own
-   * `SessionStart` hook (`context`) — and done once.
-   */
-  private async moveTo(run: Run, now: string, running?: Running): Promise<void> {
-    if (run.ended || now === run.settled || !this.program.isId(now)) return
-    if (!(await this.program.settled(run.projectPath, now, 0))) return
-    if (run.ended || now === run.settled) return
-    const was = run.settled ?? run.id
-    const continued = (await this.head(run.projectPath, was, running)) === now
-    if (run.ended || now === run.settled) return
-    /* Switched: the question is the conversation's it left, whose record keeps it. */
-    if (run.settled && !continued) run.decision = null
-    run.settled = now
-    if (run.joined) run.joined = { ...run.joined, session: now }
-    this.log(`claude: the process behind ${run.id} is now on ${now} (${continued ? 'carried on from' : 'switched from'} ${was}) — recorded as its place's session`)
-    const known = (await this.program.sessions(run.projectPath, [now])).find((one) => one.id === now)
-    this.learn(known)
-    this.heardSaid(run, known)
-    /* A new conversation is called what it is called, which may be nothing yet: never the old one's name. */
-    if (continued) this.give(now, this.givenTo(was))
-    const label = nameKept(known, this.givenTo(now))
-    run.label = label || (continued ? run.label : '')
-    /* Carried on: the old id is the same conversation a step behind, and is replaced wherever it is. */
-    if (continued) {
-      const moved = follow(run.projectPath, was, now, { label, lastActive: known?.lastActive })
-      if (!moved.ok) this.log(`claude: ${moved.error}`)
-    }
-    /* Disconnected by a person: the conversation goes on disconnected under its new id, never listed again at `run.at`. */
-    const kept = stayDetached(run.projectPath, was, now)
-    if (run.at && !(kept.ok && isDetached(kept.value, now))) {
-      const written = attach(run.projectPath, run.at, now, { label, lastActive: known?.lastActive })
-      if (!written.ok) this.log(`claude: ${written.error}`)
-    }
-    /* Switched: the token is the process's, and goes with it to the conversation it is on now (`passToken`). */
-    if (!continued) {
-      const passed = passToken(run.projectPath, was, now)
-      if (!passed.ok) this.log(`claude: ${passed.error}`)
-    }
-    if (run.owned) this.markBackground(run.projectPath, now, run.folders ?? [])
-    for (const viewer of run.viewers) viewer.say({ exists: true, session: now, label: run.label })
+  /** The terminal switched to a different conversation. Its plugin still carries the
+   * original token. Retire this view without stopping the person's process or
+   * handing either conversation to the other. The PTY exit releases the block. */
+  private readonly isolated = new Map<Run, string>()
+
+  private isolate(run: Run, other: string): void {
+    if (run.ended) return
+    this.isolated.set(run, other)
+    run.ended = true
+    run.idle?.()
+    run.holding = null
+    this.facts.ended(run.token)
+    const viewers = [...run.viewers, ...run.joining.keys()]
+    run.viewers.clear()
+    run.joining.clear()
+    run.looking.clear()
+    for (const viewer of viewers) viewer.close(CLOSED.refused, 'Claude switched conversations. Reopen the intended chat after the switched terminal exits.')
     this.changed()
-    void this.meter(run)
+  }
+
+  isolatedToken(token: string): boolean {
+    for (const run of this.isolated.keys()) if (run.token === token) return true
+    return false
+  }
+
+  private blockedSession(project: string, id: string): boolean {
+    for (const [run, other] of this.isolated) {
+      if (run.projectPath === project && (id === run.id || id === run.settled || id === other)) return true
+    }
+    return false
+  }
+
+  /** Only a verified continuation can take the previous chat's identity. */
+  private async moveTo(run: Run, now: string, running?: Running): Promise<void> {
+    if (run.ended || now === (run.settled ?? run.id) || !this.program.isId(now)) return
+    // Stop input, viewer output and token routing before looking up lineage.
+    if (this.isolated.has(run)) {
+      if (this.isolated.get(run) !== now) this.isolate(run, now)
+      return
+    }
+    this.isolated.set(run, now)
+    const was = run.settled ?? run.id
+    const current = () => !run.ended && (run.settled ?? run.id) === was
+    try {
+      const known = await this.program.sessions(run.projectPath, [was, now])
+      if (!current()) return
+      const held = new Map(known.map(one => [one.id, one]))
+      const live = new Set(running?.known ? running.active.map(one => one.session) : [])
+      live.add(now)
+      if (headOf(was, held, live) !== now || !run.settled || this.find(now)) return this.isolate(run, now)
+      const next = held.get(now)
+      const label = nameKept(next, this.givenTo(was))
+      const moved = follow(run.projectPath, was, now, { label, lastActive: next?.lastActive })
+      if (!moved.ok || (run.token && moved.value.sessions[now]?.token !== run.token)) {
+        if (!moved.ok) this.log(`claude: ${moved.error}`)
+        return this.isolate(run, now)
+      }
+      this.isolated.delete(run)
+      run.settled = now
+      if (run.joined) run.joined = { ...run.joined, session: now }
+      this.learn(next)
+      this.heardSaid(run, next)
+      this.give(now, this.givenTo(was))
+      run.label = label || run.label
+      if (run.owned) this.markBackground(run.projectPath, now, run.folders ?? [])
+      for (const viewer of run.viewers) viewer.say({ exists: true, session: now, label: run.label })
+      void this.meter(run)
+      this.changed()
+    } catch (error) {
+      if (current()) this.isolate(run, now)
+      throw error
+    }
   }
 
   private async start(projectPath: string, id: string, asked: Extract<Opening, { what: 'session' }>): Promise<Run | Refusal> {
+    if (this.blockedSession(projectPath, id)) return { code: CLOSED.refused, why: 'The terminal switched conversations.' }
+    const launch = (reservedToken?: string) => this.launchSession(projectPath, id, reservedToken, asked)
+    if (asked.placeless) return launch()
+    const key = placeKey(asked.place)
+    const task = Boolean(asked.task)
+    const refused = () => ({ code: CLOSED.refused, why: new AttachmentConflict().message })
+    return this.launches.start(projectPath, key, asked.session, task, async () => {
+      const read = readPlaces(projectPath)
+      if (!read.ok) return { code: CLOSED.refused, why: read.error }
+      const ids = attachedIds(read.value, key)
+      if (!asked.session && ids.length) return refused()
+      if (asked.session && ambiguousHome(read.value, asked.session)) return refused()
+      if (asked.session && ids.length && !ids.includes(asked.session) && !isDetached(read.value, asked.session)) return refused()
+      for (const run of this.runs.values()) {
+        if (run.ended || run.what !== 'session' || run.projectPath !== projectPath || run.key !== key || run.placeless) continue
+        if (!run.settled) return task || asked.session ? refused() : run
+        if (asked.session === run.settled) return run
+      }
+      if (asked.session) return launch()
+      const reservedToken = freshToken()
+      const saved = changeAttachment(projectPath, (record) => reserveStart(record, key, id, reservedToken), true)
+      if (!saved.ok) return { code: CLOSED.refused, why: saved.error }
+      let started = false
+      try {
+        const run = await launch(reservedToken)
+        started = !('code' in run)
+        return run
+      } finally {
+        if (!started) changeAttachment(projectPath, (record) => releaseStart(record, key, id), true)
+      }
+    }, refused)
+  }
+
+  private async launchSession(projectPath: string, id: string, reservedToken: string | undefined, asked: Extract<Opening, { what: 'session' }>): Promise<Run | Refusal> {
     const found = await this.program.find()
     if (!found.file) return { code: CLOSED.missing, why: `${this.program.name} is not installed.` }
     /* The look at what a restart cut off goes first: it may be waking this very conversation. */
@@ -3402,7 +3642,7 @@ export class Runs {
       if (head !== settled) {
         this.log(`claude: ${settled} was carried on as ${head} — opening that, and the record follows it`)
         const moved = follow(projectPath, settled, head)
-        if (!moved.ok) this.log(`claude: ${moved.error}`)
+        if (!moved.ok) return { code: CLOSED.refused, why: moved.error }
         settled = head
       }
       const { background, open } = this.others(running, settled)
@@ -3441,10 +3681,15 @@ export class Runs {
       const entry = read.ok && Object.hasOwn(read.value.sessions, settled) ? read.value.sessions[settled] : undefined
       owned = Boolean(entry?.background)
       /* Attached to again after a restart: its token, the doors its kept file gave it, for "Restart to load …", and the folders its saved options hold. */
-      const token = owned ? tokenFor(projectPath, settled, freshToken) : null
+      const token = owned ? entry?.token : null
       if (token) {
         kept = keptDirOf(token, this.options.configBase, this.host())
-        woken = { token, doors: keptDoors(kept), folders: entry?.folders ?? [] }
+        const savedDoors = keptDoors(kept)
+        if (retainedKey(token, savedDoors)) woken = { token, doors: savedDoors, folders: entry?.folders ?? [] }
+      }
+      if (!woken) {
+        owned = false
+        kept = null
       }
     }
     /* Started now, and not one that is running already: it was given its folders when it was started. */
@@ -3457,7 +3702,7 @@ export class Runs {
     const permits = !joined && !prepare && (asked.task === true || startedForSpace(projectPath, settled)) ? this.spaceRunFlags(projectPath, able) : []
     let lined = false
     if (!joined && !copyOf && !unchecked && able.backgrounds && able.lists) {
-      const woke = await this.launch(found.file, able, projectPath, asked.projectId ?? (await projectIdAt(projectPath)), settled, asked.place, asked.line, prepare, where, permits)
+      const woke = await this.launch(found.file, able, projectPath, asked.projectId ?? (await projectIdAt(projectPath)), settled, asked.place, asked.line, prepare, where, permits, reservedToken)
       if (woke.ok) {
         lined = Boolean(asked.line)
         joined = woke.active
@@ -3466,6 +3711,9 @@ export class Runs {
         woken = { token: woke.token, doors: woke.doors, folders: woke.folders }
         if (settled) settled = woke.session
         else id = woke.session
+      } else if (woke.handoffFailed) {
+        // The background process already started. Never launch another copy after a refused handoff.
+        return { code: CLOSED.refused, why: woke.why }
       } else if (woke.unsure && asked.line && !settled) {
         /* It may be running there with the brief: started here too, the work would be done twice. */
         return { code: CLOSED.failed, why: `${this.program.name} did not say whether it took the task (${woke.why.replace(/\.$/, '')}). Look among this project's Claude conversations before starting it again.` }
@@ -3492,7 +3740,7 @@ export class Runs {
     let config: string | null = null
     let kehikkoSkills: KehikkoSkill[] | null = null
     if (!joined && (await this.program.supports(found.file)).configures) {
-      token = (settled ? tokenFor(projectPath, settled, freshToken) : null) ?? freshToken()
+      token = (settled ? tokenFor(projectPath, settled, freshToken) : reservedToken) ?? freshToken()
       this.issue(token, { projectPath, projectId, place: asked.place, ...(asked.placeless && !settled ? { placeless: true as const } : {}) })
       const kehikko = asked.place.kehikko && 'key' in asked.place.kehikko ? asked.place.kehikko.key : null
       const started = await this.startPlace({ projectPath, projectId, token, kehikko })
@@ -3570,6 +3818,7 @@ export class Runs {
       what: 'session',
       id,
       settled,
+      startedBy: settled ? undefined : asked.task ? 'space' : asked.unwatched ? undefined : 'person',
       projectPath,
       cwd: where.cwd,
       folder: where.folder,
@@ -3704,6 +3953,7 @@ export class Runs {
     let askAgain: ReturnType<typeof setTimeout> | null = null
     const unsettled = () => run.what === 'session' && (!run.settled || (!run.label && run.asked < LABEL_TRIES))
     run.pty.onData((chunk) => {
+      if (run.ended || this.isolated.has(run)) return
       stir()
       run.stirredAt = this.now()
       run.printedAt = run.stirredAt
@@ -3750,6 +4000,11 @@ export class Runs {
       run.idle?.()
       if (askAgain) clearTimeout(askAgain)
       this.runs.delete(run.id)
+      if (this.isolated.delete(run)) {
+        run.screen.dispose()
+        this.changed()
+        return
+      }
       /* Gone: no state to show for it, and nothing held about it is still true. */
       if (run.what === 'session') {
         void this.recorder?.forget(run.settled ?? run.id)
@@ -3825,7 +4080,7 @@ export class Runs {
 
   /** Ask the program whether this session exists yet, and what it is called; record what it says. */
   async settle(run: Run): Promise<void> {
-    if (run.what !== 'session') return
+    if (run.what !== 'session' || this.isolated.has(run)) return
     if (!run.settled) {
       run.settled = await this.program.settled(run.projectPath, run.id, run.startedAt)
       if (!run.settled) return
@@ -3833,6 +4088,7 @@ export class Runs {
     }
     run.asked += 1
     const known = (await this.program.sessions(run.projectPath, [run.settled])).find((one) => one.id === run.settled)
+    if (this.isolated.has(run)) return
     this.learn(known)
     const label = nameKept(known, this.givenTo(run.settled))
     this.heardSaid(run, known)
@@ -3842,9 +4098,14 @@ export class Runs {
       const before = readPlaces(run.projectPath)
       const homeless = before.ok && !homeOf(before.value, run.settled) && !isDetached(before.value, run.settled)
       const hadOwn = before.ok && Boolean(ownOf(before.value, placeKey(run.place)))
-      const written = born(run.projectPath, run.place, run.settled, run.token, { label, lastActive: known?.lastActive, ...(run.placeless || (before.ok && isPlaceless(before.value, run.settled)) ? { placeless: true } : {}) })
+      const written = born(run.projectPath, run.place, run.settled, run.token, { handle: run.id, label, lastActive: known?.lastActive, ...(run.placeless || (before.ok && isPlaceless(before.value, run.settled)) ? { placeless: true } : {}) })
       if (!written.ok) this.log(`claude: ${written.error}`)
       else if (homeless) this.log(`claude: ${run.settled} filed under the place it was started at${hadOwn ? '' : ', as its kehikko’s own (it had none)'} — no /kehikot-here needed`)
+      if (run.startedBy) markSession(run.projectPath, run.settled, entry => {
+        if (entry.startedBy) return false
+        entry.startedBy = run.startedBy
+        return true
+      })
       run.place = null
       if (run.owned) this.markBackground(run.projectPath, run.settled, run.folders ?? [])
       if (run.state) this.markWorking(run.projectPath, run.settled, run.state, !run.joined)
@@ -3852,7 +4113,7 @@ export class Runs {
       note(run.projectPath, run.settled, { label, lastActive: known?.lastActive })
     }
     /* Asked before the record held it. */
-    if (run.decision) this.keepDecision(run.projectPath, run.settled, run.decision)
+    this.fileQuestions(run)
     if (label && label !== run.label) {
       run.label = label
       for (const viewer of run.viewers) viewer.say({ label, session: run.settled })
@@ -3861,6 +4122,8 @@ export class Runs {
   }
 
   private async finish(run: Run, exitCode: number): Promise<void> {
+    const recovery = this.keyRestarts.get(run)
+    if (recovery) await recovery.catch(() => {})
     let code: number = run.restarting ? CLOSED.moved : run.rested ? CLOSED.rested : CLOSED.ended
     let why = run.restarting ? 'restarting in the new folder' : run.rested ? 'put away while it was quiet' : `the session ended (${exitCode})`
     if (run.what === 'install') {
@@ -3878,6 +4141,7 @@ export class Runs {
       this.log(`claude: the view of background session ${run.id} closed (${exitCode})${still ? '; the session runs on' : ''}`)
     } else {
       await this.settle(run).catch(() => {})
+      if (run.key && !run.placeless && !run.settled) changeAttachment(run.projectPath, (record) => releaseStart(record, run.key!, run.id), true)
       this.log(`claude: session ${run.settled ?? run.id} ended (${exitCode})`)
     }
     for (const viewer of [...run.viewers, ...run.joining.keys()]) viewer.close(code, why)
@@ -3889,6 +4153,7 @@ export class Runs {
 
   /** Put a viewer on a run: the screen as it stands, then everything after (the kit's `attach`). */
   attach(run: Run, viewer: Viewer, cols: number, rows: number, how: 'new' | 'resumed' | 'attached' | 'background' | 'copy' | 'install', watched = true): void {
+    if (run.ended || this.isolated.has(run)) return viewer.close(CLOSED.refused, 'This terminal is no longer attached.')
     this.viewed.attach(run, viewer, cols, rows, how, watched)
   }
 
@@ -3904,17 +4169,17 @@ export class Runs {
    * end, or for a subagent that was running when it was said to; a sentence for the agent says
    * which. Null when the token is no running session's.
    */
-  tellFinished(token: string, kind: string, label: string): string | null {
+  tellFinished(token: string, kind: string, label: string, choices?: string[]): string | null {
     if (!PLACE_TOKEN.test(token) || !(TURN_KINDS as readonly string[]).includes(kind)) return null
     const run = [...this.runs.values()].find((one) => one.what === 'session' && !one.ended && one.token === token)
     if (!run) return null
     /* A decision's question is shown whole (protocol 2.55.0: up to the item's question limit, said by `readTellFinished`). */
     const words = label.replace(/\s+/g, ' ').trim().slice(0, kind === 'needs-decision' ? 1000 : 120)
-    if (run.secret === null) return this.tellUnheard(run, token, kind as TurnKind, words)
-    run.told = { event: kind, label: words || (kind === RESEARCH_COMPLETE_EVENT ? run.label || 'Research' : ''), at: this.now() }
+    if (run.secret === null) return this.tellUnheard(run, token, kind as TurnKind, words, choices)
+    run.told = { event: kind, choices, label: words || (kind === RESEARCH_COMPLETE_EVENT ? run.label || 'Research' : ''), at: this.now() }
     /* It reached its door: whatever held its wakes has changed (#794). */
     this.wakeHeld.delete(run.id)
-    const told = { kind: kind as TurnKind, label: run.told.label }
+    const told = { kind: kind as TurnKind, label: run.told.label, choices: run.told.choices }
     if (kind === RESEARCH_COMPLETE_EVENT && run.agents.size) return 'Noted. The person is told “Research complete” when this turn ends, or when the subagent saying this finishes.'
     const way = this.answerWay(token, run.projectPath, run.settled ?? run.id)
     return kind === DECISION_EVENT && way !== 'typed' ? decisionReply(told.label, 'turn-end', way) : toldReply(told, true)
@@ -3926,7 +4191,7 @@ export class Runs {
    * There is no turn's end to wait for: a decision is its Inbox item at once, kept as any other.
    * Anything else is not kept: the Inbox shows the session by its state.
    */
-  private tellUnheard(run: Run, token: string, kind: TurnKind, words: string): string {
+  private tellUnheard(run: Run, token: string, kind: TurnKind, words: string, choices?: string[]): string {
     const id = run.settled ?? run.id
     if (kind !== DECISION_EVENT) {
       /* Its turn's end is not heard, but it was told (#748): when the job stops working (the next asking, its
@@ -3937,16 +4202,14 @@ export class Runs {
       /* Whether a page passes this project's list on to the host now; else it is kept until one does, and the agent is told so. */
       return endReply(kind, this.shownIn(run.projectPath) ? 'now' : 'kept')
     }
-    const end = turnEnd({ told: { kind, label: words }, waking: 0 })
-    run.decision = { ...end, at: this.now() }
-    if (run.settled) this.keepDecision(run.projectPath, run.settled, run.decision)
-    else this.changed()
-    return decisionReply(words, this.decisionStands(run.projectPath, id, run.decision.at), this.answerWay(token, run.projectPath, id))
+    const end = turnEnd({ told: { kind, label: words, choices }, waking: 0 })
+    const question = this.askDecision(run, end)
+    return decisionReply(words, this.decisionStands(run.projectPath, id, question), this.answerWay(token, run.projectPath, id))
   }
 
   /** Where a conversation's question, kept at `at`, stands with the person. */
-  private decisionStands(projectPath: string, id: string, at: number): Standing {
-    if (!this.activity(projectPath).some((row) => row.id === `${id}:decision` && row.since === at)) return 'nowhere'
+  private decisionStands(projectPath: string, id: string, question: string): Standing {
+    if (!this.activity(projectPath).some((row) => row.id === decisionItem(id, question))) return 'nowhere'
     return this.shownIn(projectPath) ? 'now' : 'kept'
   }
 
@@ -3982,14 +4245,14 @@ export class Runs {
    * record is found by the key, and how its turn ended is its own Inbox line, as a run's would be.
    * Null for a key no record of a known project holds.
    */
-  tellAdopted(token: string, kind: string, label: string): string | null {
+  tellAdopted(token: string, kind: string, label: string, choices?: string[]): string | null {
     if (!PLACE_TOKEN.test(token) || !(TURN_KINDS as readonly string[]).includes(kind)) return null
     const projects = [...new Set([...(placedKeys.has(token) ? [placedKeys.get(token)!] : []), ...this.projects])]
     for (const projectPath of projects) {
       const read = readPlaces(projectPath)
       const hit = read.ok ? byToken(read.value, token) : null
       if (!read.ok || !hit) continue
-      return this.tellRecorded(projectPath, read.value, hit, token, kind as TurnKind, label)
+      return this.tellRecorded(projectPath, read.value, hit, token, kind as TurnKind, label, choices)
     }
     return null
   }
@@ -3999,16 +4262,16 @@ export class Runs {
    * project may not be known here yet, or the record may not hold the key. The host says which project and
    * conversation it is; only one this module runs, with a record of its own, is told. A record with no key is given it.
    */
-  tellVouched(token: string, kind: string, label: string, place: Pick<DoorPlace, 'project' | 'conversation' | 'address'>): string | null {
+  tellVouched(token: string, kind: string, label: string, place: Pick<DoorPlace, 'project' | 'conversation' | 'address'>, choices?: string[]): string | null {
     if (!PLACE_TOKEN.test(token) || !(TURN_KINDS as readonly string[]).includes(kind) || (place.address && place.address.module !== ID)) return null
     this.know(place.project)
-    const found = this.tellAdopted(token, kind, label)
+    const found = this.tellAdopted(token, kind, label, choices)
     if (found !== null) return found
     const id = place.conversation
     const read = readPlaces(place.project)
     if (!id || !read.ok || !Object.hasOwn(read.value.sessions, id)) return null
     tokenFor(place.project, id, () => token)
-    return this.tellRecorded(place.project, read.value, { id, home: homeOf(read.value, id) }, token, kind as TurnKind, label)
+    return this.tellRecorded(place.project, read.value, { id, home: homeOf(read.value, id) }, token, kind as TurnKind, label, choices)
   }
 
   /** What is known of a key nothing was told for, for the log: never the key. */
@@ -4017,21 +4280,21 @@ export class Runs {
   }
 
   /** How a recorded conversation's turn ended, as its own Inbox line (`tellAdopted`). */
-  private tellRecorded(projectPath: string, places: Places, hit: { id: string; home: string | null }, token: string, kind: TurnKind, label: string): string {
+  private tellRecorded(projectPath: string, places: Places, hit: { id: string; home: string | null }, token: string, kind: TurnKind, label: string, choices?: string[]): string {
     const words = label.replace(/\s+/g, ' ').trim().slice(0, kind === 'needs-decision' ? 1000 : 120)
-    const told = { kind, label: words }
+    const told = { kind, label: words, choices }
     const end = turnEnd({ told, waking: 0 })
     const at = hit.home ? placeAt(places, hit.home) : null
     const place: NonNullable<ActivityRow['place']> = activityPlace(at) ?? {}
     const entry = places.sessions[hit.id]
     const question = turnQuestion(end, { module: ID, session: hit.id })
     /* A decision is its own item (`:decision`), kept in the record through the turns that follow until the
-       person answers (`keepDecision`) or the agent asks a newer one; how a later turn ended is the other. */
+       person answers (`keepDecision`) or explicitly cancels it; how a later turn ended is the other. */
     this.toldAdopted.delete(hit.id)
     if (end.event === DECISION_EVENT) {
-      const asked = { ...end, at: this.now() }
+      const asked = { ...end, at: this.now(), id: crypto.randomUUID() }
       this.keepDecision(projectPath, hit.id, asked)
-      return decisionReply(words, this.decisionStands(projectPath, hit.id, asked.at), this.answerWay(token, projectPath, hit.id))
+      return decisionReply(words, this.decisionStands(projectPath, hit.id, asked.id), this.answerWay(token, projectPath, hit.id))
     }
     const row: ActivityRow = {
       id: hit.id,
@@ -4111,7 +4374,7 @@ export class Runs {
     more: { crons?: number | null; again?: boolean; payload?: unknown } = {},
   ): boolean | 'send-back' {
     const run = this.runs.get(session)
-    if (!run || run.what !== 'session' || run.ended || !run.secret || !sameTicket(secret, run.secret)) return false
+    if (!run || run.what !== 'session' || run.ended || this.isolated.has(run) || !run.secret || !sameTicket(secret, run.secret)) return false
     /* A failed call reaches no context hook, and a turn's end closes a call nobody said the end of (toolCalls.ts). */
     if (run.token && event === 'PostToolUseFailure') this.calls.note(run.token, 'post')
     if (run.token && event === 'Stop') this.calls.turnOver(run.token)
@@ -4140,7 +4403,7 @@ export class Runs {
     if (event === 'PermissionRequest') run.waiting = waitingOf(more.payload)
     /* A new prompt: what the last turn was tagged with, or was about to be, is over. A refusal or a
        decision it was waiting on is not: a background task's notice or a typed-in report is a prompt
-       too, and only the person answers (`answered`). */
+       too. Only an addressed reply answers it. */
     if (event === 'UserPromptSubmit') {
       run.told = null
       run.sentBack = false
@@ -4154,7 +4417,7 @@ export class Runs {
        something set up to wake it (background tasks, scheduled wake-ups), or else a stall. */
     if (event === 'Stop') {
       const waking = count(background) + count(more.crons)
-      const told = run.told && (TURN_KINDS as readonly string[]).includes(run.told.event) ? { kind: run.told.event as TurnKind, label: run.told.label } : null
+      const told = run.told && (TURN_KINDS as readonly string[]).includes(run.told.event) ? { kind: run.told.event as TurnKind, label: run.told.label, choices: run.told.choices } : null
       const end = turnEnd({ told, waking, refused: run.refused, folder: run.cwd || run.projectPath })
       /* A stall, and the person asked for one to be sent back: once a prompt, and never when the program
          says this turn already went on because of a stop hook. The turn goes on; nothing else changes. */
@@ -4171,10 +4434,7 @@ export class Runs {
         this.wakeHeld.set(run.id, this.now())
         this.log(`claude: ${run.settled ?? run.id} was woken by a message and stopped without finishing — not woken by messages again until the person is in it or it reaches its door`)
       }
-      if (end.event === DECISION_EVENT) {
-        run.decision = { ...end, at: this.now() }
-        if (run.settled) this.keepDecision(run.projectPath, run.settled, run.decision)
-      }
+      if (end.event === DECISION_EVENT) this.askDecision(run, end)
       run.told = null
       this.recordTurn(run, end)
     }
@@ -4361,9 +4621,9 @@ export class Runs {
           {
             program: this.program,
             startedOf: (one) => this.startedOf(one),
-            host: (asked) => this.askedHost(asked),
+            host: (asked) => this.askedHost(asked, () => this.hookMatches(session, asked.token)),
             keptGuards: (one) => this.keptGuards(one),
-            keepGuards: (one, guards) => this.keepGuards(one, guards),
+            keepGuards: (one, guards) => { if (this.hookMatches(session, one)) this.keepGuards(one, guards) },
             ...(this.options.posting ? { posting: this.options.posting } : {}),
           },
         ),
@@ -4542,7 +4802,19 @@ export class Runs {
   activity(project: string | null = null): ActivityRow[] {
     /* The sessions, and nothing about conversations that belong to no kehikko: that is said on the
        page of the kehikko that has none, not in the Inbox. A host closes an item absent from the list. */
-    return activityRows(this.runs.values(), project, this.unviewed.values(), [...this.extras.values()].flat().concat([...this.toldAdopted.values()]), this.ownTitles, this.branches, this.tailAsks.size ? new Map([...this.tailAsks, ...this.permissionAsks]) : this.permissionAsks)
+    const rows = activityRows(this.runs.values(), project, this.unviewed.values(), [...this.extras.values()].flat().concat([...this.toldAdopted.values()], [...this.limited.values()].filter(item => item.reset > this.now()).map(item => item.row)), this.ownTitles, this.branches, this.tailAsks.size ? new Map([...this.tailAsks, ...this.permissionAsks]) : this.permissionAsks)
+    // A disconnected process can still be working. Its activity belongs to
+    // the conversation alone, even when a viewer still holds its old place.
+    const records = new Map<string, ReturnType<typeof readPlaces>>()
+    return rows.map((row) => {
+      if (!row.place) return row
+      if (!row.project) return { ...row, place: undefined }
+      const read = records.get(row.project) ?? readPlaces(row.project)
+      records.set(row.project, read)
+      const id = row.session ?? row.id
+      const place = read.ok ? placeEntryFor(read.value, id) : null
+      return { ...row, place: place ? rowPlace(place) : undefined }
+    })
       .filter((row) => !this.outlived(row))
       .slice(0, ACTIVITY_ITEMS)
   }
@@ -4555,8 +4827,9 @@ export class Runs {
    */
   private outlived(row: ActivityRow): boolean {
     /* A question: a key is not an answer, sending is. */
-    const sent = row.id.endsWith(':decision') || row.id.endsWith(':refused')
-    const session = row.id.startsWith('cut-off:') ? row.id.slice(8) : row.id.startsWith('resumed:') ? row.id.slice(8) : row.id.endsWith(':decision') ? row.id.slice(0, -9) : row.id.endsWith(':refused') ? row.id.slice(0, -8) : row.state === 'attention' && !row.id.includes(':') ? row.id : null
+    if (row.event === DECISION_EVENT) return false
+    const sent = row.id.endsWith(':refused')
+    const session = row.id.startsWith('cut-off:') ? row.id.slice(8) : row.id.startsWith('resumed:') ? row.id.slice(8) : row.id.endsWith(':refused') ? row.id.slice(0, -8) : row.state === 'attention' && !row.id.includes(':') ? row.id : null
     return session !== null && this.engagedAfter(row.project, session, row.since, false, sent)
   }
 
@@ -4593,16 +4866,54 @@ export class Runs {
 
   /** Hand the program what the page's emulator sent (the kit's `type`). */
   type(run: Run, data: string): void {
-    this.viewed.type(run, data)
+    if (!this.isolated.has(run)) this.viewed.type(run, data)
   }
 
-  /** The person answered the session: the decision it was waiting on goes (the kit's `answered`). */
-  private answered(run: Run): void {
-    this.viewed.answered(run)
+  private resolve(project: string, session: string, edit: (entry: DecisionRecord) => boolean): void {
+    const result = markSession(project, session, edit)
+    if (!result.ok) return this.log(result.error)
+    this.recount(project)
   }
 
-  /** Keep a conversation's question in its record, or take it away (the kit's `keepDecision`). */
-  private keepDecision(projectPath: string, id: string, decision: (TurnEnd & { at: number }) | null): void {
+  private decisionProject(token: string): string | undefined {
+    if (!PLACE_TOKEN.test(token)) return
+    const known = this.startedOf(token)?.projectPath ?? placedKeys.get(token)
+    if (known) return known
+    for (const project of this.projects) {
+      const read = readPlaces(project)
+      if (read.ok && byToken(read.value, token)) return project
+    }
+  }
+
+  received(token: string, messages: readonly AgentMessage[]): void {
+    if (!messages.some(one => one.from.person && one.answerItem)) return
+    const project = this.decisionProject(token)
+    if (!project) return
+    const read = readPlaces(project)
+    const hit = read.ok && byToken(read.value, token)
+    if (hit) this.resolve(project, hit.id, entry => inboxDecisions(entry, hit.id, messages, this.now()))
+  }
+
+  private askDecision(run: Run, end: TurnEnd): string {
+    run.decision = { ...end, at: this.now(), id: crypto.randomUUID() }
+    if (run.settled) this.keepDecision(run.projectPath, run.settled, run.decision)
+    else {
+      run.unfiled ??= []
+      run.unfiled.push(run.decision)
+      this.changed()
+    }
+    return run.decision.id
+  }
+
+  private fileQuestions(run: Run): void {
+    if (!run.settled || !run.unfiled) return
+    const questions = run.unfiled
+    delete run.unfiled
+    for (const question of questions) this.keepDecision(run.projectPath, run.settled, question)
+  }
+
+  /** Keep a conversation's question in its record (the kit's `keepDecision`). */
+  private keepDecision(projectPath: string, id: string, decision: Run['decision']): void {
     this.viewed.keepDecision(projectPath, id, decision)
   }
 
@@ -4789,6 +5100,8 @@ export class Runs {
    * the view, and the next start of this module attaches to it again.
    */
   endAll(): void {
+    for (const item of this.limited.values()) clearTimeout(item.timer)
+    this.limited.clear()
     this.toolCalls?.stop()
     for (const run of this.runs.values()) {
       kill(run.pty)
@@ -4843,7 +5156,7 @@ export function keptProjects(runs: Pick<Runs, 'know'>, options: Partial<Omit<Kno
  * it asks when the host knocks (`agent.delivery`), when a session is first listed, and every few minutes as a
  * safety. `sessions` is the runs' own list; the conformance test hands it one session to watch the loop idle.
  */
-export function deliveryOf(runs: Runs, log: (line: string) => void = () => {}, sessions: () => DeliverySession[] = () => runs.deliverySessions(), ask: typeof askHost = askHost) {
+export function deliveryOf(runs: Runs, log: (line: string) => void = () => {}, sessions: () => DeliverySession[] = () => runs.deliverySessions(), ask: typeof askHost = askHost, now = Date.now) {
   /* What the protocol's delivery keeps of a peek (2.163.0, `messages.peek`: every session due in one question), except for a conversation listed only for its question (`answersOnly`): what wakes
      that one is a word to it alone — the person's, or another conversation's once per question (#694, `answersQuestion`);
      never a module's notice. */
@@ -4854,94 +5167,9 @@ export function deliveryOf(runs: Runs, log: (line: string) => void = () => {}, s
     return { ...data, messages, unread: messages.length }
   }
   /* A refused session is asked again after a backoff, by the protocol's loop (2.157.0). */
-  return messageDelivery({ module: 'kehikot.claude', queues: false, sessions, filter, asker: ask, type: (key, text) => runs.deliver(key, text), resume: (key, text) => runs.resumeFor(key, text), log })
+  return messageDelivery({ module: 'kehikot.claude', durable: true, now, queues: false, sessions, filter, asker: ask, type: (key, text, messages) => runs.deliver(key, text, messages), resume: (key, text, messages) => runs.resumeFor(key, text, messages), log })
 }
 
-/** How long one listing of the sessions serves every project's delivery: the looks of one moment read the files once. */
-export const LISTED_FOR_MS = 250
-
-/** One project's delivery, as `deliveriesOf` drives it. */
-export interface ProjectDelivery {
-  tick(sessions?: readonly string[]): Promise<number>
-  look(): Promise<number>
-}
-
-/**
- * Delivery, one loop per project (#548). The host knocks with the project whose messages changed
- * (`agent.delivery`, `{ project }`); one loop for every session made each knock ask the host about
- * every session in every project (`messages.read`, and the host's check of this server behind each),
- * and nearly every answer was the one before. Now a knock looks at that project's sessions only; each
- * loop keeps its own safety interval, and one timer looks at every project together, so the looks of
- * one moment share one listing of the sessions. A project's loop may resume up to its own limit of
- * conversations a minute. `make` builds a project's loop from the
- * sessions it is to look at (`deliveryOf` with those).
- */
-export function deliveriesOf(
-  list: () => DeliverySession[],
-  projectOf: (key: string) => string | undefined,
-  make: (sessions: () => DeliverySession[]) => ProjectDelivery,
-  options: { now?: () => number; rootOf?: (path: string) => string } = {},
-) {
-  const now = options.now ?? Date.now
-  const rootOf = options.rootOf ?? ((path: string) => path)
-  const each = new Map<string, ProjectDelivery>()
-  let listed: { at: number; sessions: DeliverySession[] } | null = null
-  let timer: ReturnType<typeof setInterval> | null = null
-  const sessions = (): DeliverySession[] => {
-    if (!listed || now() - listed.at >= LISTED_FOR_MS) listed = { at: now(), sessions: list() }
-    return listed.sessions
-  }
-  const of = (project: string): ProjectDelivery => {
-    let one = each.get(project)
-    if (!one) {
-      one = make(() => sessions().filter((session) => projectOf(session.key) === project))
-      each.set(project, one)
-    }
-    return one
-  }
-  /* Every project a session is listed in has its loop: one that appears later gets one at the next sweep. */
-  const sweep = () => {
-    for (const session of sessions()) {
-      const project = projectOf(session.key)
-      if (project) of(project)
-    }
-  }
-  /** One look at every project, as the timer runs it. */
-  const lookAll = async (): Promise<number> => {
-    sweep()
-    let done = 0
-    for (const one of [...each.values()]) done += await one.look()
-    return done
-  }
-  return {
-    /**
-     * A knock: the project's sessions are asked about now — only those it names (`sessions`, protocol 2.162.0), else
-     * every one. Without a project (an older host): every project's.
-     */
-    async tick(project?: string, sessions?: readonly string[]): Promise<number> {
-      sweep()
-      if (project !== undefined) {
-        const root = rootOf(project)
-        return each.has(root) ? of(root).tick(sessions) : 0
-      }
-      let done = 0
-      for (const one of [...each.values()]) done += await one.tick(sessions)
-      return done
-    },
-    look: lookAll,
-    start(): void {
-      if (timer) return
-      timer = setInterval(() => void lookAll(), WAKE_EVERY_MS)
-      ;(timer as { unref?: () => void }).unref?.()
-    },
-    stop(): void {
-      if (timer) clearInterval(timer)
-      timer = null
-    },
-    /** The projects that have a loop, for tests. */
-    projects: (): string[] => [...each.keys()],
-  }
-}
 
 export function theRuns(log: (line: string) => void = () => {}): Runs {
   const held = globalThis as { [HELD]?: Runs }
@@ -5095,106 +5323,15 @@ export function sessionSockets(port: () => number, log: (line: string) => void):
  * text. A program cannot print its way into the second.
  */
 function hold(ws: Connection, runs: Runs, log: (line: string) => void): Held {
-  let run: Run | null = null
-  let admitted = false
-  /* What arrives between admission and the run existing: the page sends its
-     first resize a millisecond behind the opening frame. Read as a second
-     opening frame it would be refused in the words for a wrong ticket — the
-     race Terminal had and fixed. */
-  const early: string[] = []
-
-  const shut = (code: number, reason: string) => {
-    try {
-      ws.close(code, sayable(reason))
-    } catch {
-      try {
-        ws.terminate()
-      } catch {
-        /* Gone. */
-      }
-    }
-  }
-
-  const viewer: Viewer = {
-    output: (data) => {
-      if (ws.open()) ws.sendBytes(Buffer.from(data, 'utf8'))
-    },
-    say: (message) => {
-      if (ws.open()) ws.sendText(JSON.stringify(message))
-    },
-    close: shut,
-  }
-
-  const silent = setTimeout(() => {
-    if (!admitted) shut(CLOSED.silent, 'nothing was said')
-  }, MUST_SPEAK_WITHIN)
-
-  const heard = (text: string) => {
-    if (!admitted) {
-      clearTimeout(silent)
-      const said = opening(text)
-      if (typeof said === 'string') {
-        log(`claude: ${said}`)
-        shut(CLOSED.refused, said)
-        return
-      }
-      admitted = true
-      /* Named for the stall log while it opens (stall.ts): a launch is the heaviest thing this module does. */
-      void during(said.what === 'install' ? 'socket: install' : 'socket: open a session', () => (said.what === 'install' ? runs.install(said, viewer) : runs.open(said, viewer)))
-        .then((opened) => {
-          if ('code' in opened) return shut(opened.code, opened.why)
-          /* The socket ended while the run was starting. The run is not ended
-             with it: it belongs to this process, and the page that comes back
-             finds it. */
-          if (!ws.open()) return runs.detach(opened, viewer)
-          run = opened
-          for (const waiting of early.splice(0)) heard(waiting)
-        })
-        .catch((error: unknown) => {
-          log(`claude: ${error instanceof Error ? error.message : String(error)}`)
-          shut(CLOSED.failed, 'that could not be opened')
-        })
-      return
-    }
-
-    if (!run) {
-      if (early.length < 64) early.push(text)
-      return
-    }
-
-    return handleFrame(text, runs, run, viewer)
-  }
-
-  const gone = () => {
-    clearTimeout(silent)
-    /* The viewer leaves. The run stays. */
-    if (run) runs.detach(run, viewer)
-  }
-  return { heard, gone }
-}
-
-function handleFrame(text: string, runs: Runs, run: Run, viewer: Viewer) {
-  /* Every frame after the first is an envelope: `d` is what the emulator
-     sent (typing, and its own replies), `r` a resize, `w` whether the view
-     is the one on screen, `c` a person's press of Compact or Clear (one of
-     two words, typed only when the session is at its prompt), and anything
-     else is dropped rather than typed into somebody's session. */
-  let said: unknown
-  try {
-    said = JSON.parse(text)
-  } catch {
-    return
-  }
-  if (typeof said !== 'object' || said === null) return
-  const frame = said as Record<string, unknown>
-  if (typeof frame.d === 'string') return runs.type(run, frame.d)
-  if (typeof frame.w === 'boolean') return runs.look(run, viewer, frame.w)
-  if (frame.c === 'compact' || frame.c === 'clear') {
-    const done = runs.command(run, frame.c)
-    return viewer.say({ commanded: { which: frame.c, ok: done === true, ...(done === true ? {} : { why: done }) } })
-  }
-  if (typeof frame.r === 'object' && frame.r !== null) {
-    const asked = frame.r as { cols?: unknown; rows?: unknown }
-    runs.resize(run, size(asked.cols, 20, 500, 80), size(asked.rows, 5, 200, 24))
-  }
+  return holdSocket<Run, Opening>(ws, {
+    name: 'claude',
+    opening,
+    open: (said, viewer) => during(said.what === 'install' ? 'socket: install' : 'socket: open a session',
+      () => said.what === 'install' ? runs.install(said, viewer) : runs.open(said, viewer)),
+    detach: runs.detach.bind(runs),
+    type: runs.type.bind(runs),
+    look: runs.look.bind(runs),
+    command: runs.command.bind(runs),
+    resize: runs.resize.bind(runs),
+  }, log)
 }
