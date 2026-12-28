@@ -1,3 +1,4 @@
+import { decisionDoor } from '../test/decisionDoor.ts'
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { answer } from '../doors.ts'
@@ -115,20 +116,7 @@ async function questions(w: ClaudeWorld) {
     async reply() {
       // The session has outlived its server. Exercise the actual shell hook, HTTP payload and door.
       rememberPlaced(token, project)
-      const bodies: string[] = []
-      const replies: string[] = []
-      const server = Bun.serve({
-        hostname: '127.0.0.1', port: 0,
-        async fetch(request) {
-          const url = new URL(request.url)
-          const body = await request.text()
-          bodies.push(body)
-          const reply = await answer(request.method, url.pathname, url.searchParams, body ? JSON.parse(body) : null, request.headers.get('x-module-ticket'))
-          const text = reply?.raw ? String(reply.raw.bytes) : null
-          if (text) replies.push(text)
-          return new Response(text, { status: reply?.status ?? 404 })
-        },
-      })
+      const { server, bodies, replies } = decisionDoor()
       try {
         const hook = join(project, 'context.sh')
         copyFileSync(join(import.meta.dir, '..', 'context.sh'), hook)
