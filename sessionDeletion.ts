@@ -1,3 +1,4 @@
+import { retainedRecord, sessionDeletion } from 'kehikot-agent-kit/serve/session-deletion'
 import { pendingDecisions } from 'kehikot-agent-kit/run/decisions'
 import { deleteExtra } from 'kehikot-agent-kit/serve/delete-extra'
 import { type DeletePort } from 'kehikot-agent-kit/serve/delete-extra'
@@ -11,40 +12,22 @@ import { disconnect, ownOf, readPlaces, sessionsAt } from './record.ts'
  * transcript is left where it is, and said.
  */
 export function deletePort(reviewed?: string): DeletePort {
-  const entryOf = (projectPath: string, id: string) => {
-    const read = readPlaces(projectPath)
-    return read.ok && Object.hasOwn(read.value.sessions, id) ? read.value.sessions[id]! : undefined
-  }
-  const left = async (projectPath: string, id: string) => {
-    const file = await recordFile(projectPath, id)
-    return { removed: [], left: file ? [file] : [] }
-  }
-  return {
+  return sessionDeletion({
     program: 'Claude Code',
-    place(projectPath, key) {
-      const read = readPlaces(projectPath)
-      if (!read.ok) return null
-      return { sessions: sessionsAt(read.value, key), own: ownOf(read.value, key) }
-    },
-    async title(projectPath, id) {
-      const one = entryOf(projectPath, id)
-      const kept = theRuns().find(id)?.label || one?.title || one?.label
-      if (kept) return kept
-      /* Connected from elsewhere: what Claude Code calls it. */
-      return (await PROGRAM.sessions(projectPath, [id])).find((said) => said.id === id)?.label ?? ''
-    },
-    doing(projectPath, id) {
+    readPlaces, sessionsAt, ownOf,
+    find: id => theRuns().find(id),
+    sessions: (path, ids) => PROGRAM.sessions(path, ids),
+    doing(_projectPath, id) {
       const state = theRuns().activeState(id)
       return state === 'working' || state === 'needs-you' ? state : null
     },
-    decisionWaiting: (projectPath, id) => {
-      const questions = pendingDecisions(entryOf(projectPath, id) ?? {})
+    decisionWaiting: (_path, id, entry) => {
+      const questions = pendingDecisions(entry ?? {})
       if ((questions.length || reviewed) && reviewed !== JSON.stringify(questions)) return true
       const run = theRuns().find(id)
       const live = run?.decision
       return !!live && !run.ended && !run.rested && !questions.some(one => one.id === live.id)
     },
-    wouldForget: left,
     disconnect: (projectPath, id) => {
       const written = disconnect(projectPath, id, Date.now(), undefined, reviewed ?? '[]')
       // The kit checks decisionWaiting immediately before this synchronous write.
@@ -52,8 +35,11 @@ export function deletePort(reviewed?: string): DeletePort {
       if (written.ok && reviewed && run?.decision) run.decision = null
       return written.ok ? { ok: true } : written
     },
-    forget: left,
-  }
+    ...retainedRecord(async (projectPath, id) => {
+      const file = await recordFile(projectPath, id)
+      return file ? [file] : []
+    }),
+  })
 }
 
 // Bind confirmation to the exact question shown. A newer question needs a fresh review.

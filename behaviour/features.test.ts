@@ -1,8 +1,10 @@
+import { moduleFeatures } from 'kehikot-agent-kit/behaviour/conformance'
+import { attachmentSteps } from 'kehikot-agent-kit/behaviour/place-world'
 import { describe, test } from 'bun:test'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { defineSteps, runFeatures, type StepDefinition } from 'kehikot-agent-kit/behaviour/gherkin'
+import { defineSteps, type StepDefinition } from 'kehikot-agent-kit/behaviour/gherkin'
 import { placesSteps } from 'kehikot-agent-kit/behaviour/places-steps'
 import { agentConformanceFeature, agentConformanceWorld } from 'kehikot-module-protocol/testing'
 
@@ -23,27 +25,14 @@ import { ClaudeWorld } from './world.ts'
  * The security features (`@world:security`: the launch key, placement, edit guards) are played in `SecurityWorld`, with
  * their own steps.
  */
-const features = readdirSync(import.meta.dir)
-  .filter((name) => name.endsWith('.feature'))
-  .sort()
-  .map((name) => ({ file: `behaviour/${name}`, text: readFileSync(join(import.meta.dir, name), 'utf8') }))
-
 /* Three worlds, one binding: every sentence of every feature has one definition, of whichever world plays it. */
 type World = ClaudeWorld | SecurityWorld | ProgramWorld
-const steps = [...placesSteps<ClaudeWorld>(), ...defineSteps<ClaudeWorld>((define) => {
-  define('the person replaces the owner of {string} beside a multi-space history', (w, space) => w.scopedReplacement(String(space)))
+const steps = [...placesSteps<ClaudeWorld>(), ...attachmentSteps<ClaudeWorld>(), ...defineSteps<ClaudeWorld>((define) => {
   define('the terminal in {string} changes to {string} without sharing its token or viewer', (w, space, mode) => w.switchTerminal(String(space), String(mode)))
   define('Claude continues the chat in {string} while a question is being saved', (w, space) => w.continueDuringWrite(String(space)))
-  define('an old window tries to disconnect the moved chat from {string}', (w, space) => w.staleDetach(String(space)))
-  define('two windows retry {string} after a storage failure and a failed launch', (w, space) => w.failedStart(String(space)))
-  define('two windows reopen {string} together after a restart', (w, space) => w.reopenTogether(String(space)))
-  define('the person keeps {string} in {string}', (w, title, space) => w.choose(String(space), String(title)))
 }), ...decisionSteps, ...securitySteps, ...connectionSteps, ...programSteps, ...deliverySteps] as unknown as StepDefinition<World>[]
-const catalogue = readFileSync(join(import.meta.dir, '../docs/use-cases.md'), 'utf8')
-const known = Array.from(catalogue.matchAll(/^## (UC-[A-Z0-9-]+) /gm), match => match[1]!)
-runFeatures<World>({ features, steps, useCases: { known, uncovered: [] }, world: async () => new ClaudeWorld(), worlds: { program: async () => new ProgramWorld(), security: async () => new SecurityWorld() }, runner: { describe, test } })
-
-describe('the agent-module conformance', () => {
-  conformanceHooks()
-  runFeatures({ features: [agentConformanceFeature()], steps: conformanceSteps, world: agentConformanceWorld, runner: { describe, test }, timeout: 180_000 })
-})
+moduleFeatures(
+  { describe, test }, readdirSync(import.meta.dir), name => readFileSync(join(import.meta.dir, name), 'utf8'), steps,
+  { main: ClaudeWorld, program: ProgramWorld, security: SecurityWorld },
+  { hooks: conformanceHooks, feature: agentConformanceFeature, steps: conformanceSteps, world: agentConformanceWorld },
+)

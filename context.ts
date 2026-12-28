@@ -1,10 +1,11 @@
+import { named as namedPlace, notesPlace, whereNow as resolvePlace } from 'kehikot-agent-kit/record/context-place'
 import { spaceOf } from 'kehikot-agent-kit/page/place'
 import { subSpacesNote } from 'kehikot-agent-kit/serve/sub-spaces'
 import { checkPosting, type Posting, type PostingAsked } from 'kehikot-agent-kit/serve/posting'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { checkToolCall, checkoutOf } from 'kehikot-module-protocol/serve'
-import { CLI_TOOLS, doorCarriesPlace, guardSays, toolReading, sessionNotes, subagentNotes, type NotesPlace, type PlacedGuard, type WorkQueue } from 'kehikot-module-protocol'
+import { CLI_TOOLS, doorCarriesPlace, guardSays, toolReading, sessionNotes, subagentNotes, type PlacedGuard, type WorkQueue } from 'kehikot-module-protocol'
 import { placeKey } from './place.ts'
 import { postingPort } from './posting.ts'
 import { BOOT, restartedSince } from './restarted.ts'
@@ -15,17 +16,7 @@ export { type Started, type ContextNeeds, type ContextEvent, type HookAnswer, ty
 
 /** A place filed under a key, with the names the record and the place it was started at know it by. */
 function named(key: string, places: Places, started: NamedPlace): NamedPlace | null {
-  const read = placeAt(places, key)
-  /* The kehikko it was started on, when the record has none beside the space's key yet. */
-  const place = read && read.kehikko === null && placeKey(started) === key ? { ...read, kehikko: started.kehikko } : read
-  if (!place) return null
-  const entry = Object.hasOwn(places.places, key) ? places.places[key] : undefined
-  const same = placeKey(started) === key
-  return {
-    ...place,
-    ...(entry?.kehikko?.name || (same && started.kehikkoName) ? { kehikkoName: entry?.kehikko?.name || started.kehikkoName } : {}),
-    ...(same && started.partNames ? { partNames: started.partNames } : {}),
-  }
+  return namedPlace(key, places, started, placeAt, placeKey)
 }
 
 /**
@@ -49,18 +40,6 @@ export async function autoFile(projectPath: string, place: NamedPlace, session: 
   needs.log(`claude: ${session} filed under the place it was started at${before ? '' : ', as its kehikko’s own (it had none)'} — no /kehikot-here needed`)
   needs.told(projectPath, { key: placeKey(place), session })
   return true
-}
-
-/** A place as the notes say it: the folder, the space (or, from an older host, the epic and parts by id and name), the kehikko by key and name. */
-function notesPlace(projectPath: string, place: NamedPlace): NotesPlace {
-  const kehikko = place.kehikko ? ('key' in place.kehikko ? place.kehikko.key : String(place.kehikko.id)) : null
-  return {
-    project: projectPath,
-    epic: place.epic,
-    parts: place.parts.map((id, i) => ({ id, ...(place.partNames?.[i] ? { name: place.partNames[i] } : {}) })),
-    kehikko: kehikko ? { key: kehikko, ...(place.kehikkoName ? { name: place.kehikkoName } : {}) } : null,
-    ...(place.space?.length ? { space: place.space.map((step) => ({ ...step })) } : {}),
-  }
 }
 
 const ownOfKey = (places: Places, key: string): string | null => (Object.hasOwn(places.places, key) ? (places.places[key]?.own ?? places.places[key]?.current ?? null) : null)
@@ -190,15 +169,7 @@ export const RECONNECT = 'Claude Code does not reconnect them by itself: if they
 
 /** Where the conversation behind a token belongs now, as `context` reads it, without filing anything. Null when it belongs nowhere. */
 function whereNow(session: string, token: string, needs: Pick<ContextNeeds, 'startedOf'>): { projectPath: string; started: Started; place: NamedPlace; kehikko: string | null } | null {
-  const started = needs.startedOf(token)
-  if (!started) return null
-  const root = projectRoot(started.projectPath)
-  if (!root.ok) return null
-  const projectPath = root.value
-  const place = currentPlace(projectPath, session, started)
-  if (!place) return null
-  const kehikko = place.kehikko && 'key' in place.kehikko ? place.kehikko.key : null
-  return { projectPath, started, place, kehikko }
+  return resolvePlace(session, token, needs, projectRoot, currentPlace)
 }
 
 /**
@@ -309,7 +280,6 @@ export function unguardedHook(queue: WorkQueue | null): string {
 
 /** What an agent is told when its command was queued and set to run in the background. */
 export const QUEUED_IN_BACKGROUND = "Queued in the background; you'll be told when it finishes."
-
 
 export interface GuardNeeds extends Pick<ContextNeeds, 'program' | 'startedOf' | 'host'> {
   /** The guards kept for a token's session, and when; null when none are kept. */

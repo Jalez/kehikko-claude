@@ -1,4 +1,6 @@
+import { PERSON_FRAME, promptHistory, rows, timeOf } from 'kehikot-agent-kit/record/cutoff'
 import { isResumeLine } from 'kehikot-module-protocol'
+export { PERSON_FRAME } from 'kehikot-agent-kit/record/cutoff'
 
 /**
  * What a conversation's own record says about its background work: the tasks that were cut off,
@@ -91,26 +93,12 @@ interface Row {
   subtype?: unknown
 }
 
-const rows = function* (text: string): Generator<Row> {
-  for (const raw of text.split('\n')) {
-    const trimmed = raw.trim()
-    if (!trimmed.startsWith('{')) continue
-    try {
-      yield JSON.parse(trimmed) as Row
-    } catch {
-      /* A tail that began mid-line. */
-    }
-  }
-}
-
 const contentOf = (row: Row): string => {
   const content = row.message?.content
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''
   return content.map((part: unknown) => (typeof part === 'object' && part !== null && (part as { type?: unknown }).type === 'text' ? String((part as { text?: unknown }).text ?? '') : '')).join('')
 }
-
-const timeOf = (row: Row): number => (typeof row.timestamp === 'string' ? Date.parse(row.timestamp) : NaN)
 
 const isToolResult = (row: Row): boolean =>
   Array.isArray(row.message?.content) && (row.message!.content as unknown[]).some((part) => typeof part === 'object' && part !== null && (part as { type?: unknown }).type === 'tool_result')
@@ -127,7 +115,7 @@ function notification(row: Row): string | null {
 /** Every background task the transcript (or a tail of it) says was cut off, oldest first. */
 export function cutOffs(text: string): CutOff[] {
   const out: CutOff[] = []
-  for (const row of rows(text)) {
+  for (const row of rows<Row>(text)) {
     const said = notification(row)
     if (said === null) continue
     const at = timeOf(row)
@@ -146,49 +134,30 @@ export function cutOffs(text: string): CutOff[] {
 }
 
 /**
- * When the person last said something in the conversation: a prompt they typed (or queued), which
- * is a conversation they are in. A task notification, a tool's answer, a meta row, a message from
- * another session and a subagent's thread are not the person; nor is a line of this module's own
- * (`except`). Negative infinity for none.
- */
-/**
  * A prompt Kehikot typed into the conversation for a module or another session (`typedMessages`,
  * under `⟦…⟧`), and not for the person: a module's report of a test run or a tracker, another session's note. It
  * wakes the conversation, and is not the person saying something. A batch that holds one of the
  * person's own (`⟦Your person via …⟧`, an answer from the Inbox) is theirs.
  */
-export const PERSON_FRAME = '\u27e6Your person via '
 export function typedNotice(said: string): boolean {
   return said.startsWith('\u27e6') && !said.includes(PERSON_FRAME)
 }
 
-export function lastPrompt(text: string, except: readonly string[] = []): number {
-  return lastPromptSaid(text, except)?.at ?? Number.NEGATIVE_INFINITY
-}
-
 /**
- * The person's last prompt and when they said it, by the same rule as `lastPrompt`: what a step's record
- * says they said (stepRecord.ts), as a summary line made there. Null for none.
+ * When the person last said something in the conversation: a prompt they typed (or queued), which
+ * is a conversation they are in. A task notification, a tool's answer, a meta row, a message from
+ * another session and a subagent's thread are not the person; nor is a line of this module's own
+ * (`except`). Negative infinity for none.
  */
-export function lastPromptSaid(text: string, except: readonly string[] = []): { at: number; words: string } | null {
-  let last: { at: number; words: string } | null = null
-  for (const row of rows(text)) {
-    if (row.type !== 'user' || row.isSidechain === true || row.isMeta === true || row.promptSource === 'system') continue
-    const kind = row.origin?.kind
-    if (kind !== undefined && kind !== 'human') continue
-    if (isToolResult(row)) continue
-    const said = contentOf(row).trim()
-    if (!said || said.startsWith('<task-notification>') || typedNotice(said) || isResumeLine(said) || except.some((line) => said === line)) continue
-    const at = timeOf(row)
-    if (Number.isFinite(at) && (last === null || at > last.at)) last = { at, words: said }
-  }
-  return last
-}
-
-/** Whether the person said something in the conversation after `after` (`lastPrompt`): a conversation that has moved on. */
-export function movedOn(text: string, after: number, except: readonly string[] = []): boolean {
-  return lastPrompt(text, except) > after
-}
+export const { lastPromptSaid, lastPrompt, movedOn } = promptHistory<Row>((row) => {
+  if (row.type !== 'user' || row.isSidechain === true || row.isMeta === true || row.promptSource === 'system') return null
+  const kind = row.origin?.kind
+  if (kind !== undefined && kind !== 'human') return null
+  if (isToolResult(row)) return null
+  const said = contentOf(row).trim()
+  if (!said || said.startsWith('<task-notification>') || typedNotice(said) || isResumeLine(said)) return null
+  return said
+})
 
 /**
  * Whether the conversation's last turn was still under way when its record stopped growing: the
@@ -198,7 +167,7 @@ export function movedOn(text: string, after: number, except: readonly string[] =
  */
 export function midTurn(text: string): boolean {
   let last: 'open' | 'closed' | null = null
-  for (const row of rows(text)) {
+  for (const row of rows<Row>(text)) {
     if (row.isSidechain === true) continue
     if (row.type === 'system' && (row.subtype === 'turn_duration' || row.subtype === 'stop_hook_summary')) last = 'closed'
     else if (row.type === 'assistant') {

@@ -1,4 +1,5 @@
-import { type Top } from 'kehikot-agent-kit/serve/top'
+import type * as Shared from 'kehikot-agent-kit/run/program-types'
+import type { Found, State, Active, ActiveStatus } from 'kehikot-agent-kit/run/program-types'
 
 /**
  * The contract for one agent. program.ts assembles the implementation from
@@ -117,48 +118,11 @@ import { type Top } from 'kehikot-agent-kit/serve/top'
  * started a moment ago that nobody typed a character into. Never `respawn`.
  */
 
-export interface Found {
-  /** The binary, absolute, or null when no candidate is an executable file. */
-  file: string | null
-  /** Every directory looked in, in the order it was looked in. */
-  looked: string[]
-  /** The ones among them that are not from PATH: the usual places an install lands. */
-  usual: string[]
-}
+export type { Found }
 
-export interface Able {
-  ok: boolean
-  /** What this copy lacks, for the sentence on screen. Null when ok, or when nothing could be told. */
-  missing: string | null
-  /**
-   * Whether this copy can be made to say what it is doing (`reports`). False
-   * for one too old for it and for one whose help could not be read: the
-   * session is opened exactly as it always was, and has no state.
-   */
-  tells: boolean
-  /**
-   * Whether this copy can be asked what is running (`active`) and can open a
-   * background session (`attach`). False for one too old for either and for
-   * one whose help could not be read: nothing is asked, a session is resumed
-   * as it always was, and the person is told that it was not checked.
-   */
-  lists: boolean
-  /** Whether this copy takes a display name for a session (`--name`). */
-  names?: boolean
-  /** Whether this copy takes MCP servers for one process (`--mcp-config`): how a session is given its place. */
-  configures?: boolean
-  /** Whether this copy loads a plugin for one process (`--plugin-dir`): how a session is given `/kehikot-here`. */
-  plugins?: boolean
-  /** Whether this copy can be held to reading (`--permission-mode` and `--disallowedTools`): what a conversation that only reads is run with (`readOnly`). */
-  reads?: boolean
+export interface Able extends Shared.Able {
   /** The modes this copy's `--permission-mode` lists as its choices, as its help spells them: what `permits` may pass. */
   modes?: string[]
-  /**
-   * Whether this copy runs a session in the background and can stop one (`--bg`, `stop`, `rm`):
-   * how a conversation outlives this module's process. Only with `lists`, since a background
-   * session is opened by `attach`.
-   */
-  backgrounds?: boolean
 }
 
 /** A session started or woken in the background (`--bg`), or why not. */
@@ -188,44 +152,10 @@ export type Backgrounded =
  * or `status` (one that was just started). A stopped background session is
  * not in it at all — `--all` would add those, and is not passed.
  */
-export interface Active {
-  /** The session it holds, by the id its record is filed under. */
-  session: string
-  /** `background`: the program runs it with no terminal, and `attach` opens it. Anything else is a process with a terminal of its own. */
-  kind: 'background' | 'interactive' | 'other'
-  /** The word the program itself gave that kind. For the sentence a person reads. */
-  called: string
-  /**
-   * What `attach` takes, for a background session: the `id` the program
-   * printed — its short one. Measured: `attach` refuses the full session id
-   * ("No job matching …"), and refuses the id of an interactive session the
-   * same way. Null for anything that cannot be attached to.
-   */
-  handle: string | null
-  pid: number | null
-  cwd: string
-  /** Milliseconds, or null when the program did not say. */
-  startedAt: number | null
-  name: string
-  /**
-   * What a background session is doing, as the program's `state` says it:
-   * `working` is working, `blocked` is waiting for the person, `done` is a
-   * turn that ended. Undocumented, so read by shape only: any other word, or
-   * none (an interactive session has none), is null — nothing said.
-   */
-  state?: State | null
-  /**
-   * Where the session's process is, as the program's `status` says it — `idle` at its prompt,
-   * `busy` on a turn, `waiting` on a question it put up, `shell` running a command the person
-   * typed (the four words of Claude Code 2.1.310's session files). Unlike a background session's
-   * `state`, which is the job's (a background session can be `working` at an `idle` prompt), this
-   * is the process's own, and what Compact and Clear wait for. Null for any other word, or none.
-   */
-  status?: ActiveStatus | null
-}
+export type { Active }
 
 /** What a session's process is doing, by `agents --json`'s `status`. */
-export type ActiveStatus = 'idle' | 'busy' | 'waiting' | 'shell'
+export type { ActiveStatus }
 export const ACTIVE_STATUSES: readonly ActiveStatus[] = ['idle', 'busy', 'waiting', 'shell']
 
 /** The program's word for a background session's state, as this module says it. */
@@ -235,10 +165,7 @@ export const BACKGROUND_STATES: Record<string, State> = { working: 'working', bl
  * What the program said is running — or that it could not be asked, which is
  * a different answer from an empty list and must never be read as one.
  */
-export type Running =
-  | { known: true; active: Active[] }
-  /** `too-old`: this copy has no `agents --json` or no `attach`. `failed`: it has, and the asking did not work. */
-  | { known: false; why: 'too-old' | 'failed' }
+export type { Running } from 'kehikot-agent-kit/run/program-types'
 
 /**
  * What a session is doing, as far as its program says.
@@ -248,90 +175,33 @@ export type Running =
  *    will not go on until it is answered.
  *  - `finished`: the turn is over and the program is at its prompt.
  */
-export type State = 'working' | 'needs-you' | 'finished'
+export type { State }
 export const STATES: readonly State[] = ['working', 'needs-you', 'finished']
 
 /** One session as the program's own records describe it. */
-export interface Recorded {
-  id: string
-  /**
-   * What the session is called: the name it was given (`--name`, `/rename`),
-   * else the title Claude Code wrote for it, else the first thing the person
-   * said. One line, cut short; `''` when nothing readable was found.
-   */
-  label: string
+export interface Recorded extends Shared.Recorded {
   /** The title Claude Code wrote for it, when it has one: what it is called when its name is only its place's (`placeName`). */
   title?: string
-  /** The first thing the person said, one line, cut short. */
-  firstPrompt?: string
-  /** The last thing the person said, as Claude Code itself noted it. */
-  lastPrompt?: string
-  /** The pull requests the session opened or pushed to, newest last. */
-  prs?: { number: number; url: string }[]
   /**
    * The git branches its rows say it was on (`gitBranch`), oldest first, out of the head and the
    * tail of the record this module already reads: what `conversations.finder` matches a change's
    * branch against. Only that field is read off a row; nothing of the conversation.
    */
   branches?: string[]
-  /**
-   * The sessions this conversation was carried on in, oldest first. Claude
-   * Code resumes a conversation under a NEW id and writes `continued-in`
-   * into the old record; the old id is then a step behind the conversation.
-   */
-  next?: string[]
-  /** When the record last grew, in milliseconds. */
-  lastActive: number
 }
 
 /** How the program is installed: the vendor's command, as data a page can show before it is run. */
-export interface Install {
-  /** Exactly what is run, as a person would type it. Shown before it runs. */
-  line: string
-  /** Where the installer puts the binary, for the sentence afterwards. */
-  lands: string
-  /** The page this command was read from, and the day it was read. */
-  source: string
-  checked: string
-}
+export type { Install } from 'kehikot-agent-kit/run/program-types'
 
-export interface Program {
-  /** What a person calls it. */
-  name: string
-  /** The file it is looked for under. */
-  binary: string
+export interface Program extends Shared.Program<Able, Recorded> {
   /** Where it is installed: looked for without holding this process's one thread. A stand-in may answer at once. */
   find(env?: NodeJS.ProcessEnv): Found | Promise<Found>
-  supports(file: string): Promise<Able>
-  /** An id for a session that does not exist yet. */
-  newId(): string
-  /** Whether a string is spelled like one of this program's session ids. What arrives over the wire is checked with it. */
-  isId(id: string): boolean
   /** The arguments that start a new session known by `id`, called `name` where the copy can take one, with a first prompt. */
   fresh(id: string, name?: string, line?: string): string[]
   /** The arguments that reopen the session `id`, called `name` where the copy can take one. */
   resume(id: string, name?: string): string[]
-  /**
-   * The id a started session is recorded under, or null while the program has
-   * recorded nothing for it. `id` is what `fresh` was given and `since` when
-   * it was started; a program that takes its id from the command line answers
-   * `id` or null.
-   */
-  settled(projectPath: string, id: string, since: number): Promise<string | null>
-  /** The top-level conversation a recorded id belongs to (the kit's sub-agent rule, `topOf`): a sub-agent's is its parent's. */
-  topOf(projectPath: string, id: string): Promise<Top | null>
-  /**
-   * Every session the program holds for this folder, most recently active
-   * first — and, of `also`, the ones it holds anywhere else (a project whose
-   * folder was renamed has its earlier sessions under the old name), with
-   * the sessions they were carried on in.
-   */
-  sessions(projectPath: string, also?: readonly string[]): Promise<Recorded[]>
-  install(env?: NodeJS.ProcessEnv): Install
   /** What to tell the person when the installer ended without a binary: plain words and the next step. */
   explain(output: string, exitCode: number, ran: string): string
-  /** The environment a session is started in. */
-  environment(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv
   /**
    * The arguments that make the program say what it is doing: for each event
    * worth hearing, `command(event)` is the line it is to run when that
@@ -348,17 +218,6 @@ export interface Program {
   statusLine?(projectPath: string, script: string, env?: NodeJS.ProcessEnv, compose?: boolean): { settings: Record<string, unknown>; own: string | null } | null
   /** `--settings` and its JSON, for settings and nothing else: what a background session is given (it reports through no hook). */
   settingsArgs?(settings: Record<string, unknown>): string[]
-  /** What an event the program reported says about the session, or null for one that says nothing. */
-  signal(event: string): State | null
-  /** Enter right after a backslash is a new line of the prompt and sends nothing. Absent: it sends. */
-  escapedEnter?: true
-  /**
-   * Every session the program is running now, in any folder, in any process
-   * — this module's own among them. Asked afresh every time: a session can
-   * start or stop between two opens, so nothing here remembers an answer.
-   * Only ever asked of a copy whose `supports()` said `lists`.
-   */
-  active(file: string, env?: NodeJS.ProcessEnv): Promise<Running>
   /** The arguments that open a view of a background session, by the handle `active` gave for it. */
   attach(handle: string): string[]
   /**
@@ -368,8 +227,6 @@ export interface Program {
    * of this module's own to send it, or nothing.
    */
   backgroundArgs?(resume: string | null, name: string | undefined, saved: boolean, line?: string): string[]
-  /** Protocol 2.126.0: the flags that hold a run to reading, added to every start and resume of a conversation that only reads. */
-  readOnly?(): string[]
   /**
    * The flags that run a conversation Kehikot started for a space in the permission mode the person chose for those
    * (`spaceRunMode`): none for their own default, and none for a mode this copy does not list (`Able.modes`).
