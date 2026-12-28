@@ -13,6 +13,7 @@ export const FOLDERED = inRecordedFolders(PROGRAM)
 
 /** One session, as a row in a list. */
 export interface Row {
+  origin?: string
   id: string
   /** What it is called: its name, else Claude Code's title for it, else its first prompt. `''` when it has none yet. */
   label: string
@@ -343,6 +344,8 @@ async function renderListing(data: ListingData): Promise<Listing> {
     sessions: await Promise.all(
       here.map(async (id) => {
         const one = row(id)
+        const entry = read.value.sessions[id]
+        if (entry) one.origin = (entry.task || entry.startedBy === 'space' ? 'Space run' : entry.startedBy === 'person' ? 'Started by you' : entry.seen ? 'Connected from Claude Code' : 'Origin unknown') + ' · recorded ' + entry.added
         const context = one.missing ? null : await runs.contextOf(root.value, id).catch(() => null)
         return context ? { ...one, context } : one
       }),

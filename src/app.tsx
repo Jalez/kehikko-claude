@@ -460,14 +460,15 @@ export function Sessions({
   const wanting = Boolean(at && here && !installing && !view && step?.do === 'install')
   /* What the place opens, and the others it lists: the ones the strip offers to delete. */
   const opens = here ? decide(here) : null
+  const review = useRef<{ session: string; snapshot?: string } | null>(null)
   const others: OtherHere[] = here
     ? connected(here)
         .filter((one) => one.id !== (opens?.do === 'open' ? opens.session : null))
         .map((one) => ({
           id: one.id,
           title: one.label,
-          detail: optionDetail(one, Date.now()),
-          busy: one.state === 'working' ? 'Working — delete it once it has finished' : one.state === 'needs-you' ? 'Waiting for you — answer it first' : null,
+          detail: [one.origin, optionDetail(one, Date.now())].filter(Boolean).join(" · "),
+          busy: null,
         }))
     : []
 
@@ -824,7 +825,14 @@ export function Sessions({
         <OthersHere
           others={others}
           Button={Button}
-          ask={(session, confirm) => api.deleteOther(at.projectPath, at.key, session, confirm).finally(() => confirm && setAgain((n) => n + 1))}
+          onOpen={session => open(session)}
+          ask={async (session, confirm) => {
+            const snapshot = confirm && review.current?.session === session ? review.current.snapshot : undefined
+            const answer = await api.deleteOther(at.projectPath, at.key, session, confirm, snapshot)
+            review.current = answer.outcome === 'ask' ? { session, snapshot: answer.reviewed } : null
+            if (answer.outcome === 'deleted') setAgain(n => n + 1)
+            return answer
+          }}
         />
       )}
 

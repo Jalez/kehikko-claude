@@ -77,14 +77,19 @@ async function questions(w: ClaudeWorld) {
       runs.type(live, 'New task\r')
       signal('UserPromptSubmit')
       runs.tellFinished(token, 'done', '')
+      time += 1000
       signal('Stop')
       time += 60_000
       runs['heardPrompt'](session, time)
       await runs.readCutOffs(project, true)
       const report = { ...message, from: { ...message.from, person: false }, body: `reply ${await code(first)} Yes` }
       const framed = typedMessages([report])
-      expect(runs.deliver(session, framed, [report])).toBe(true)
+      expect(await runs.deliver(session, framed, [report])).toBe('submitted')
       await chat(framed)
+      time += 1000
+      signal("UserPromptSubmit")
+      time += 1000
+      signal("Stop")
       runs.received(token, [{ ...message, answerItem: undefined }, { ...message, to: { project: true } }])
     },
     async both() {
@@ -94,7 +99,7 @@ async function questions(w: ClaudeWorld) {
     },
     async inbox() {
       time += 60_000
-      expect(runs.deliver(session, typedMessages([message]), [message])).toBe(true)
+      expect(await runs.deliver(session, typedMessages([message]), [message])).toBe('submitted')
       await flushRecord()
       await rereadRecord(project)
       runs = make()

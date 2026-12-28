@@ -7,7 +7,7 @@ import { placesSteps } from 'kehikot-agent-kit/behaviour/places-steps'
 import { agentConformanceFeature, agentConformanceWorld } from 'kehikot-module-protocol/testing'
 
 import { conformanceHooks, conformanceSteps } from './conformance.ts'
-import { connectionSteps, ProgramWorld, programSteps } from './program-steps.ts'
+import { deliverySteps, connectionSteps, ProgramWorld, programSteps } from './program-steps.ts'
 import { securitySteps } from './security-steps.ts'
 import { SecurityWorld } from './security-world.ts'
 import { decisionSteps } from './decision-steps.ts'
@@ -38,7 +38,7 @@ const steps = [...placesSteps<ClaudeWorld>(), ...defineSteps<ClaudeWorld>((defin
   define('two windows retry {string} after a storage failure and a failed launch', (w, space) => w.failedStart(String(space)))
   define('two windows reopen {string} together after a restart', (w, space) => w.reopenTogether(String(space)))
   define('the person keeps {string} in {string}', (w, title, space) => w.choose(String(space), String(title)))
-}), ...decisionSteps, ...securitySteps, ...connectionSteps, ...programSteps] as unknown as StepDefinition<World>[]
+}), ...decisionSteps, ...securitySteps, ...connectionSteps, ...programSteps, ...deliverySteps] as unknown as StepDefinition<World>[]
 const catalogue = readFileSync(join(import.meta.dir, '../docs/use-cases.md'), 'utf8')
 const known = Array.from(catalogue.matchAll(/^## (UC-[A-Z0-9-]+) /gm), match => match[1]!)
 runFeatures<World>({ features, steps, useCases: { known, uncovered: [] }, world: async () => new ClaudeWorld(), worlds: { program: async () => new ProgramWorld(), security: async () => new SecurityWorld() }, runner: { describe, test } })

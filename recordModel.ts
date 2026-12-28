@@ -147,6 +147,8 @@ export interface PlaceEntry {
 }
 
 export interface SessionEntry extends DecisionRecord {
+  exhausted?: { since: number; reset: number }
+  startedBy?: 'person' | 'space'
   /** When this module first recorded it. */
   added: string
   label: string
@@ -309,6 +311,8 @@ export function tidy(raw: unknown): Places {
     for (const [id, value] of Object.entries(sessions)) {
       if (!id || id.length > 128 || typeof value !== 'object' || value === null) continue
       const entry = value as {
+        exhausted?: { since: number; reset: number }
+        startedBy?: unknown
         added?: unknown
         label?: unknown
         lastActive?: unknown
@@ -338,6 +342,9 @@ export function tidy(raw: unknown): Places {
       const via = entry.seen?.via
       const cut = cutOffOf(entry.cutOff)
       out.sessions[id] = {
+        ...(entry.exhausted && Number.isFinite(entry.exhausted.since) && Number.isFinite(entry.exhausted.reset)
+          ? { exhausted: { since: entry.exhausted.since, reset: entry.exhausted.reset } } : {}),
+        ...(entry.startedBy === 'space' || entry.startedBy === 'person' ? { startedBy: entry.startedBy } : {}),
         added: typeof entry.added === 'string' ? entry.added : '',
         label: typeof entry.label === 'string' ? entry.label.slice(0, 200) : '',
         lastActive: typeof entry.lastActive === 'string' ? entry.lastActive : null,

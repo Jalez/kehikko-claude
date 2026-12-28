@@ -1,7 +1,6 @@
 import { HELD_PATH, PLACE_FACTS_PARAM, PROJECT_ID } from 'kehikot-module-protocol'
 import { deliveryReply, refuseTicket, sameTicket, type Reply, type Stream } from 'kehikot-module-protocol/serve'
 import { foldersIssue } from './folders.ts'
-import { deleteExtra } from 'kehikot-agent-kit/serve/delete-extra'
 import { NOWHERE, TICKET, placeOf, theRuns } from './live.ts'
 import { DELIVER_PATH, ID, VERSION } from './manifest.ts'
 import { isKehikkoKey, readPlaceKey } from './place.ts'
@@ -16,7 +15,7 @@ import { hostCheck, ok, bad } from './doorProtocol.ts'
 import { mcp, type Rpc } from './sessionTools.ts'
 import { listing } from './sessionListing.ts'
 import { settings } from './projectSettings.ts'
-import { deletePort } from './sessionDeletion.ts'
+import { deleteConversation } from './sessionDeletion.ts'
 export { type Row, type Listing, contextSaid, runOf, ordered, listing, lookedIn } from './sessionListing.ts'
 export { MANIFEST, servingAt, ours, MOST_READ, hostCheck, BUILD } from './doorProtocol.ts'
 export { deletePort } from './sessionDeletion.ts'
@@ -404,7 +403,7 @@ async function answerAt(
     if (!readPlaceKey(key)) return bad('that is not a place this module wrote')
     const root = projectRoot(typeof body?.projectPath === 'string' ? body.projectPath : null)
     if (!root.ok) return bad(root.error)
-    const answer = await deleteExtra(deletePort(), { projectPath: root.value, key, session: id, confirm: body?.confirm === true })
+    const answer = await deleteConversation(root.value, key, id, body?.confirm === true, typeof body?.reviewed === 'string' ? body.reviewed : undefined)
     if (answer.outcome === 'deleted') theRuns().told(root.value)
     return ok({ ok: true, ...answer })
   }

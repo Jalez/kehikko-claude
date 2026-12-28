@@ -1,4 +1,4 @@
-import { pendingDecisions, readDecisions } from 'kehikot-agent-kit/run/decisions'
+import { closeDecision, pendingDecisions, readDecisions } from 'kehikot-agent-kit/run/decisions'
 import { ambiguousHome, attachedIds, assertAvailable, AttachmentConflict } from 'kehikot-agent-kit/record/belong'
 import { type SpaceStep } from './spaces.ts'
 import { currentAt, listedAt } from 'kehikot-agent-kit/record/reads'
@@ -320,7 +320,7 @@ export function detach(projectPath: string | null | undefined, key: string, id: 
 }
 
 /** What `detach` does, for a conversation whatever place it is on: off every list, no home, `detached`. */
-export function disconnect(projectPath: string | null | undefined, id: string, now = Date.now(), expectedHome?: string): Result<Places> {
+export function disconnect(projectPath: string | null | undefined, id: string, now = Date.now(), expectedHome?: string, reviewed?: string): Result<Places> {
   return change(projectPath, (places) => {
     if (expectedHome !== undefined && (homeOf(places, id) !== expectedHome || !attachedIds(places, expectedHome).includes(id))) {
       throw new AttachmentConflict()
@@ -332,6 +332,11 @@ export function disconnect(projectPath: string | null | undefined, id: string, n
     }
     describe(places, id, {}, now)
     const session = places.sessions[id]!
+    if (reviewed !== undefined) {
+      const questions = pendingDecisions(session)
+      if (reviewed !== JSON.stringify(questions)) throw new AttachmentConflict()
+      for (const one of questions) closeDecision(session, one.id, { kind: 'cancelled', at: now })
+    }
     delete session.home
     session.detached = new Date(now).toISOString()
   }, true)
@@ -368,6 +373,7 @@ const kit = belonging<Places>({ placeKey, describe: (places, id, about, now) => 
 function describe(places: Places, id: string, about: { label?: string; lastActive?: number }, now = Date.now()): void {
   const was = Object.hasOwn(places.sessions, id) ? places.sessions[id] : undefined
   places.sessions[id] = {
+    ...(was?.startedBy ? { startedBy: was.startedBy } : {}),
     added: was?.added ?? new Date(now).toISOString(),
     label: about.label || was?.label || '',
     lastActive: about.lastActive ? new Date(about.lastActive).toISOString() : (was?.lastActive ?? null),

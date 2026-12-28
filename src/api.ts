@@ -47,7 +47,7 @@ export interface Api {
   /** Take a session off a place ("Disconnect this conversation"). The session itself is kept. */
   detach(projectPath: string, key: string, session: string): Promise<void>
   /** Delete one of the place's other conversations (the agent kit's `deleteExtra`): without `confirm`, only what would be lost. */
-  deleteOther(projectPath: string, key: string, session: string, confirm: boolean): Promise<{ outcome: 'ask'; lost: string } | { outcome: 'deleted'; said: string } | { outcome: 'refused'; why: string }>
+  deleteOther(projectPath: string, key: string, session: string, confirm: boolean, reviewed?: string): Promise<{ outcome: 'ask'; reviewed?: string; lost: string } | { outcome: 'deleted'; said: string } | { outcome: 'refused'; why: string }>
   /**
    * What a conversation of this project was last told by its hooks (its place, the modules around it
    * and the installed ones absent from it), and each change told since: "What this conversation was
@@ -117,8 +117,8 @@ export const api: Api = {
   async detach(projectPath, key, session) {
     answered(await ask('./api/detach', { body: { projectPath, key, session } }))
   },
-  async deleteOther(projectPath, key, session, confirm) {
-    return answered(await ask<{ ok: true } & ({ outcome: 'ask'; lost: string } | { outcome: 'deleted'; said: string } | { outcome: 'refused'; why: string })>('./api/delete-other', { body: { projectPath, key, session, confirm } }))
+  async deleteOther(projectPath, key, session, confirm, reviewed) {
+    return answered(await ask<{ ok: true } & ({ outcome: 'ask'; lost: string } | { outcome: 'deleted'; said: string } | { outcome: 'refused'; why: string })>('./api/delete-other', { body: { projectPath, key, session, confirm, reviewed } }))
   },
   async told(projectPath, session) {
     return answered(await ask<{ ok: true; told: Told | null }>('./api/told', { query: { projectPath, session }, ticket: true })).told

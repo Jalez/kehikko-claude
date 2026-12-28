@@ -174,3 +174,50 @@ export const connectionSteps = defineSteps<ClaudeWorld>(step => {
     expect(isDetached(result.value, id)).toBe(false)
   })
 })
+
+import { deliveryOf, type Runs } from '../live.ts'
+import type { askHost } from 'kehikot-module-protocol/serve'
+
+export const deliverySteps = defineSteps<ProgramWorld>(step => {
+  step('a child asks its idle parent a question', w => { w.id = 'parent' })
+  step('the host notifies the parent twice', w => exerciseDelivery(w, false))
+  step('the claim response is lost and delivery restarts', w => exerciseDelivery(w, true))
+  step('the module rejects the claim before input and restarts', w => exerciseDelivery(w, 'rejected'))
+  step('the host releases the question for one submitted turn', w => {
+    expect(w.events).toEqual(['claim', 'rejected', 'claim', 'type', 'submitted'])
+  })
+  step('the parent submits one turn', w => { expect(w.events).toEqual(['claim', 'type', 'submitted']) })
+  step('the uncertain claim is never typed again', w => { expect(w.events).toEqual(['claim']) })
+})
+
+async function exerciseDelivery(w: ProgramWorld, restart: boolean | 'rejected') {
+  let now = Date.now()
+  const you = { module: 'kehikot.claude', session: w.id, place: { parts: [] } }
+  const question = { id: 7, choices: [], kind: 'question', body: 'Which branch?', at: new Date(now - 60000).toISOString(),
+    from: { ...you, session: 'child' }, to: { session: you } }
+  let claimed = false
+  const host = async (_: string, { delivery }: { delivery?: { action: string; ids?: number[] } }) => {
+    const messages = claimed ? [] : [question]
+    if (delivery?.action === 'claim') {
+      expect(delivery.ids).toEqual([7])
+      w.events.push('claim')
+      claimed = true
+      if (restart === true) throw new Error('lost response')
+    } else if (delivery && delivery.action !== 'preview') w.events.push(delivery.action)
+    if (delivery?.action === 'rejected') claimed = false
+    return { ok: true, data: { you, messages, unread: messages.length, delivery: { supported: true, claim: claimed ? 'once' : undefined } } }
+  }
+  const start = () => deliveryOf({ answersOnly: new Set(), deliver() {
+    if (restart === 'rejected' && w.events.length === 1) return 'rejected'
+    w.events.push('type')
+    return 'submitted'
+  } } as unknown as Runs,
+    () => {}, () => [{ key: w.id, token: 'token', own: true, state: 'idle', wake: true, act: false }], host as unknown as typeof askHost, () => now)
+  let loop = start()
+  for (let i = 0; i < 2; i++) {
+    await loop.tick()
+    now += 10000
+    await loop.tick()
+    if (restart) loop = start()
+  }
+}

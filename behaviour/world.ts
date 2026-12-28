@@ -1,4 +1,5 @@
 import { change } from '../recordStorage.ts'
+import { spyOn } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -230,7 +231,7 @@ export class ClaudeWorld implements PlacesWorld {
     }
     const before = writes.length
     if (runs.deliverySessions().some(row => row.token === token && row.own) ||
-        runs.deliver(previous, 'old') || runs.deliver(next, 'new') || writes.length !== before ||
+        await runs.deliver(previous, 'old') !== 'rejected' || await runs.deliver(next, 'new') !== 'rejected' || writes.length !== before ||
         (await runs.recordedPlace(token, this.project)).place) throw new Error('Old token still routes to a conversation')
     const read = readPlaces(this.project)
     if (!read.ok) throw new Error(read.error)
@@ -276,7 +277,7 @@ export class ClaudeWorld implements PlacesWorld {
     const id = this.listedNow(space)[0]!
     this.must(assign(this.project, this.place('Elsewhere'), id, { own: true }))
     const result = await answer('POST', '/api/detach', new URLSearchParams(), { projectPath: this.project, key: this.key(space), session: id }, TICKET)
-    if ((result.body as { ok: boolean }).ok) throw new Error('Historical listing disconnected the current owner')
+    if ((result!.body as { ok: boolean }).ok) throw new Error('Historical listing disconnected the current owner')
     const read = readPlaces(this.project)
     if (!read.ok || homeOf(read.value, id) !== this.key('Elsewhere') || !placeEntryFor(read.value, id)) throw new Error('Lost current attachment')
   }
@@ -333,7 +334,7 @@ export class ClaudeWorld implements PlacesWorld {
     if (replace?.length !== 2) throw new Error('Expected both full ids')
     const assign = async (session: string) => {
       const result = await answer('POST', '/api/assign', new URLSearchParams(), { projectPath: this.project, key: this.key(space), session, own: true, replace }, TICKET)
-      return (result.body as { ok: boolean }).ok
+      return (result!.body as { ok: boolean }).ok
     }
     const id = this.id(title)
     const other = replace.find((one) => one !== id)!
@@ -370,6 +371,8 @@ export class ClaudeWorld implements PlacesWorld {
   }
 
   async works(title: string): Promise<void> {
+    const active = spyOn(theRuns(), 'activeState').mockImplementation(id => id === this.id(title) ? 'working' : null)
+    this.undo.push(() => active.mockRestore())
     this.must(
       markSession(this.project, this.id(title), (entry) => {
         entry.stated = { state: 'working', since: Date.now() }

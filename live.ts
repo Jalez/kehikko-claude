@@ -2,8 +2,8 @@ import { reserveStart, releaseStart } from 'kehikot-agent-kit/record/attachment'
 import { change as changeAttachment } from './recordStorage.ts'
 import { ambiguousHome, attachedIds, SessionStarts, AttachmentConflict } from 'kehikot-agent-kit/record/belong'
 import { decisionItem, type DecisionRecord } from 'kehikot-agent-kit/run/decisions'
-import type { AgentMessage } from 'kehikot-module-protocol'
 import { chatDecision, inboxDecisions, decisionRows, decisionPriority } from './decisions.ts'
+import { OUT_OF_USAGE } from './events.ts'
 import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { open as openFile, readFile, stat } from 'node:fs/promises'
@@ -38,7 +38,7 @@ import { extrasItem, type Extra } from 'kehikot-agent-kit/serve/extras-item'
 import { cutOffs, cutOffWords, lastPrompt, lastPromptSaid, midTurn, type CutOff } from './cutoff.ts'
 import { betweenTools } from 'kehikot-agent-kit/serve/between-tools'
 import type { TurnRecorder } from 'kehikot-agent-kit/record/turns'
-import type { AgentTaskStopResult, TaskStep } from 'kehikot-module-protocol'
+import type { AgentMessage, AgentTaskStopResult, TaskStep } from 'kehikot-module-protocol'
 import { SPACE_RUN_YOURS, modelFlags } from './settings.ts'
 import { PROGRAM, headOf, home, recordFile, tailOf, type Active, type ActiveStatus, type Able, type Program, type Recorded, type Running, type State } from './program.ts'
 import { PLACE_TOKEN, assign, attach, born,  readsOnly, startedForSpace, byToken, follow, homeOf,isDetached, isPlaceless, placeAt, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedFolder, recordedIds, sighted, tokenFor, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
@@ -601,6 +601,7 @@ export interface Screen {
 }
 
 export interface Run {
+  startedBy?: 'person' | 'space'
   what: 'session' | 'install'
   /** The id it was opened under. */
   id: string
@@ -1112,7 +1113,7 @@ function rowPlace(entry: PlaceEntry | null): ActivityRow['place'] | undefined {
  *    and was woken in the background and told so — until the person has it on screen, types in
  *    it, or a day.
  */
-export function recordRows(places: Places, projectPath: string, now: number, titles: ReadonlyMap<string, string> = new Map(), branches: ReadonlyMap<string, string> = new Map()): ActivityRow[] {
+export function recordRows(places: Places, projectPath: string, now: number, titles: ReadonlyMap<string, string> = new Map(), branches: ReadonlyMap<string, string> = new Map(), active: (id: string) => State | null = () => null, gone: ReadonlySet<string> = new Set()): ActivityRow[] {
   const rows: ActivityRow[] = []
   for (const [id, entry] of Object.entries(places.sessions)) {
     if (entry.ignored) continue
@@ -1165,7 +1166,8 @@ export function recordRows(places: Places, projectPath: string, now: number, tit
       .filter((id) => id !== opens)
       .map((id) => {
         const one = places.sessions[id]!
-        const doing = one.working || one.stated?.state === 'working' ? 'working' : one.stated?.state === 'needs-you' || one.decision ? 'needs-you' : null
+        const state = active(id)
+        const doing = state === 'working' ? 'working' : state === 'needs-you' || (one.decision && !gone.has(`${projectPath}\0${id}`)) ? 'needs-you' : null
         return { id, title: saidName({ label: one.title || one.label || titles.get(id) || '', projectPath, id, words: titles.get(id), branch: branches.get(id), started: Date.parse(one.added) }), lastActive: lastOf(id), doing, run: isRunId(id) } as Extra
       })
       .sort((a, b) => (b.lastActive ?? 0) - (a.lastActive ?? 0))
@@ -1337,6 +1339,8 @@ export interface RunsOptions {
  * Every run this process holds. A class so that a test can have one of its
  * own with a stand-in pty; the server has exactly one (see `theRuns`).
  */
+type Dispatch = 'submitted' | 'rejected' | 'unknown'
+
 export class Runs {
   readonly runs = new Map<string, Run>()
   /** What adds a step's conversation's turns to the step's record (the agent kit's `stepRecorder`); null for none. */
@@ -1638,6 +1642,9 @@ export class Runs {
     if (!read.ok) return
     const edits = new Map<string, (entry: SessionEntry) => boolean>()
     for (const [id, entry] of Object.entries(read.value.sessions)) {
+      if (entry.exhausted && entry.exhausted.reset > this.now()) {
+        this.reportLimit(id, projectPath, entry.exhausted.since, entry.exhausted.reset)
+      }
       /* A conversation the program no longer has is asking nobody anything. */
       if (entry.decision && !(await this.program.settled(projectPath, id, 0))) this.gone.add(`${projectPath}\0${id}`)
       else this.gone.delete(`${projectPath}\0${id}`)
@@ -1742,7 +1749,7 @@ export class Runs {
   private recount(projectPath: string): void {
     const read = readPlaces(projectPath)
     if (read.ok) for (const [id, entry] of Object.entries(read.value.sessions)) this.give(id, entry.title)
-    this.extras.set(projectPath, read.ok ? recordRows(read.value, projectPath, this.now(), this.ownTitles, this.branches).filter((row) => row.event !== DECISION_EVENT || !this.gone.has(`${projectPath}\0${row.session}`)) : [])
+    this.extras.set(projectPath, read.ok ? recordRows(read.value, projectPath, this.now(), this.ownTitles, this.branches, id => this.activeState(id), this.gone).filter((row) => row.event !== DECISION_EVENT || !this.gone.has(`${projectPath}\0${row.session}`)) : [])
     this.changed()
   }
 
@@ -2255,15 +2262,26 @@ export class Runs {
    * they begin a line of their own and none of them is sent inside this one. The caller has checked that
    * nothing is at the prompt (`standing`).
    */
-  private typeAtPrompt(run: Run, text: string): void {
+  private typeAtPrompt(run: Run, text: string, sent?: (ok: boolean) => void): void {
     run.holding = []
-    run.pty.write(text)
+    try {
+      run.pty.write(text)
+    } catch (error) {
+      run.holding = null
+      throw error
+    }
     setTimeout(() => {
       if (run.ended || this.isolated.has(run)) {
         run.holding = null
+        sent?.(false)
         return
       }
-      run.pty.write('\r')
+      try {
+        run.pty.write('\r')
+        sent?.(true)
+      } catch {
+        sent?.(false)
+      }
       setTimeout(() => this.release(run), HELD_AFTER).unref?.()
     }, ENTER_AFTER).unref?.()
   }
@@ -2426,25 +2444,24 @@ export class Runs {
    * during a turn as the next prompt; the protocol's loop waits for its prompt (`queues: false`, #751),
    * since a working session hears its messages between tool calls (`PostToolUse`, #558) with nothing
    * typed. Never into a question on screen, nor while the person has text at the prompt or is typing
-   * (`typing`); their keys that come while it is typed wait for its Enter (`typeAtPrompt`). False when
-   * it cannot be now, and the loop tries again at a later look.
+   * (`typing`); their keys that come while it is typed wait for its Enter (`typeAtPrompt`). Reject before input, report uncertainty after a partial write.
    */
-  deliver(key: string, text: string, messages: readonly AgentMessage[] = []): boolean {
+  async deliver(key: string, text: string, messages: readonly AgentMessage[] = []): Promise<Dispatch> {
     const run = this.runOf(key)
-    if (!run || !this.deliveryOwner(run)) return false
+    if (!run || !this.deliveryOwner(run)) return 'rejected'
     const state = this.deliveryState(run)
-    if (state !== 'idle' && state !== 'busy') return false
-    if (!text.trim()) return false
+    if (state !== 'idle') return 'rejected'
+    if (!text.trim()) return 'rejected'
     const now = this.now()
     run.prompt = { chars: 0, sentAt: now + ENTER_AFTER }
     run.stirredAt = now
-    this.typeAtPrompt(run, pasted(text))
+    if (!await new Promise<boolean>(sent => this.typeAtPrompt(run, pasted(text), sent))) return 'unknown'
     this.wokeFor.set(run.id, now)
     /* A reply the person sent from the Inbox answers it; a module's or another session's note does not. */
     const session = run.settled
     if (session && messages.some(one => one.answerItem)) this.resolve(run.projectPath, session, entry => inboxDecisions(entry, session, messages, now))
     this.log(`claude: a message came for ${run.settled ?? run.id}, ${state === 'idle' ? 'idle at its prompt' : 'working'}; typed into it`)
-    return true
+    return 'submitted'
   }
 
   /** What a session's door log last said, by conversation: read again only when the log changed (`doorLogStamp`). */
@@ -2493,20 +2510,20 @@ export class Runs {
    * is at its prompt. Never one open in another process, or running in the background that this
    * module did not start there.
    */
-  async resumeFor(key: string, text: string, messages: readonly AgentMessage[] = []): Promise<boolean> {
+  async resumeFor(key: string, text: string, messages: readonly AgentMessage[] = []): Promise<Dispatch> {
     const where = this.asleep.get(key)
-    if (!where || this.runOf(key) || this.blockedSession(where.projectPath, key)) return false
+    if (!where || this.runOf(key) || this.blockedSession(where.projectPath, key)) return 'rejected'
     const file = (await this.program.find()).file
-    if (!file) return false
+    if (!file) return 'rejected'
     const running = await this.running(file)
     const { background, open } = this.others(running, key)
     if (open && !background) {
       this.log(`claude: a message came for ${key}, which is open in another process — not resumed`)
-      return false
+      return 'rejected'
     }
     if (background && !where.background) {
       this.log(`claude: a message came for ${key}, which runs in the background where this module did not start it — not resumed`)
-      return false
+      return 'rejected'
     }
     const run = await this.start(where.projectPath, key, {
       what: 'session',
@@ -2521,21 +2538,21 @@ export class Runs {
     })
     if ('code' in run) {
       this.log(`claude: a message came for ${key}, which could not be resumed — ${run.why}`)
-      return false
+      return background ? 'rejected' : 'unknown'
     }
     this.log(`claude: a message came for ${key}, asleep; resumed${run.lined ? ' with it as its first prompt' : ', and it is typed in at its prompt'}`)
     /* Woken for the question it keeps open: not again for the same one (#694). */
     this.wakes.woke(key)
     if (run.lined) {
       this.resolve(where.projectPath, key, entry => inboxDecisions(entry, key, messages, this.now()))
-      return true
+      return 'submitted'
     }
     const until = this.now() + RESUME_READY_MS
     while (!run.ended && this.now() < until) {
       if (this.standing(run).state === 'idle') return this.deliver(run.settled ?? run.id, text, messages)
       await new Promise((done) => setTimeout(done, 500))
     }
-    return false
+    return 'rejected'
   }
 
   /**
@@ -2720,7 +2737,19 @@ export class Runs {
     this.statuses.set(session, status)
     while (this.statuses.size > 512) this.statuses.delete(this.statuses.keys().next().value!)
     const was = JSON.stringify(this.limits())
-    this.heardLimits = mergeLimits(this.heardLimits, readLimits(raw, status.at), status.at)
+    const heard = readLimits(raw, status.at)
+    this.heardLimits = mergeLimits(this.heardLimits, heard, status.at)
+    // Only the reporting session met this limit. Other sessions share the meter, not its event.
+    const reset = Math.max(0, ...[heard?.hours, heard?.week].map(w => w && w.used >= 100 ? w.resets : 0))
+    const started = reset > status.at ? this.startedOf(token) : null
+    if (started) {
+      markSession(started.projectPath, session, entry => {
+        if (entry.exhausted && entry.exhausted.reset >= reset) return false
+        entry.exhausted = { since: entry.exhausted && entry.exhausted.reset > status.at ? entry.exhausted.since : status.at, reset }
+        return true
+      })
+      this.reportLimit(session, started.projectPath, status.at, reset)
+    }
     /* The allowance is the account's: a new figure from any session is said under every session on screen. */
     const allowance = JSON.stringify(this.limits()) !== was
     for (const run of this.runs.values()) {
@@ -2728,6 +2757,28 @@ export class Runs {
       if (run.settled === session || run.id === session || (allowance && run.viewers.size > 0)) void this.meter(run)
     }
     return true
+  }
+
+  private readonly limited = new Map<string, { row: ActivityRow; reset: number; timer: ReturnType<typeof setTimeout> }>()
+
+  private reportLimit(session: string, project: string, now: number, reset: number): void {
+    const old = this.limited.get(session)
+    if (old && old.reset >= reset) return
+    if (old) clearTimeout(old.timer)
+    const read = readPlaces(project)
+    const place = read.ok ? rowPlace(placeEntryFor(read.value, session)) : undefined
+    const row: ActivityRow = {
+      id: session + ':limit', event: OUT_OF_USAGE, session, project, place,
+      state: 'attention', label: 'Claude usage limit reached', since: old && old.reset > now ? old.row.since : now,
+      detail: 'Claude is out of usage until ' + new Date(reset).toLocaleString() + '.',
+    }
+    const timer = setTimeout(() => {
+      this.limited.delete(session)
+      this.changed()
+    }, reset - this.now())
+    timer.unref?.()
+    this.limited.set(session, { row, reset, timer })
+    this.changed()
   }
 
   /** The subscription allowance as it stands now (usage.ts), or null when nothing is known. */
@@ -2750,6 +2801,19 @@ export class Runs {
     }
     const read = readPlaces(started.projectPath)
     return read.ok && Object.hasOwn(read.value.sessions, session)
+  }
+
+  waitingDetail(id: string) {
+    const run = this.find(id)
+    return {
+      detail: needsYouDetail(run?.waiting ?? this.permissionAsks.get(id) ?? this.tailAsks.get(id), null),
+      since: run?.stateSince ?? this.unviewed.get(id)?.since,
+    }
+  }
+
+  activeState(id: string): State | null {
+    const run = this.find(id)
+    return run && !run.ended && !run.rested ? run.state : this.unviewed.get(id)?.state ?? null
   }
 
   /** The run a session id names — by the recorded id once settled. */
@@ -3690,6 +3754,7 @@ export class Runs {
       what: 'session',
       id,
       settled,
+      startedBy: settled ? undefined : asked.task ? 'space' : asked.unwatched ? undefined : 'person',
       projectPath,
       cwd: where.cwd,
       folder: where.folder,
@@ -3972,6 +4037,11 @@ export class Runs {
       const written = born(run.projectPath, run.place, run.settled, run.token, { handle: run.id, label, lastActive: known?.lastActive, ...(run.placeless || (before.ok && isPlaceless(before.value, run.settled)) ? { placeless: true } : {}) })
       if (!written.ok) this.log(`claude: ${written.error}`)
       else if (homeless) this.log(`claude: ${run.settled} filed under the place it was started at${hadOwn ? '' : ', as its kehikko’s own (it had none)'} — no /kehikot-here needed`)
+      if (run.startedBy) markSession(run.projectPath, run.settled, entry => {
+        if (entry.startedBy) return false
+        entry.startedBy = run.startedBy
+        return true
+      })
       run.place = null
       if (run.owned) this.markBackground(run.projectPath, run.settled, run.folders ?? [])
       if (run.state) this.markWorking(run.projectPath, run.settled, run.state, !run.joined)
@@ -4666,7 +4736,7 @@ export class Runs {
   activity(project: string | null = null): ActivityRow[] {
     /* The sessions, and nothing about conversations that belong to no kehikko: that is said on the
        page of the kehikko that has none, not in the Inbox. A host closes an item absent from the list. */
-    const rows = activityRows(this.runs.values(), project, this.unviewed.values(), [...this.extras.values()].flat().concat([...this.toldAdopted.values()]), this.ownTitles, this.branches, this.tailAsks.size ? new Map([...this.tailAsks, ...this.permissionAsks]) : this.permissionAsks)
+    const rows = activityRows(this.runs.values(), project, this.unviewed.values(), [...this.extras.values()].flat().concat([...this.toldAdopted.values()], [...this.limited.values()].filter(item => item.reset > this.now()).map(item => item.row)), this.ownTitles, this.branches, this.tailAsks.size ? new Map([...this.tailAsks, ...this.permissionAsks]) : this.permissionAsks)
     // A disconnected process can still be working. Its activity belongs to
     // the conversation alone, even when a viewer still holds its old place.
     const records = new Map<string, ReturnType<typeof readPlaces>>()
@@ -4964,6 +5034,8 @@ export class Runs {
    * the view, and the next start of this module attaches to it again.
    */
   endAll(): void {
+    for (const item of this.limited.values()) clearTimeout(item.timer)
+    this.limited.clear()
     this.toolCalls?.stop()
     for (const run of this.runs.values()) {
       kill(run.pty)
@@ -5018,7 +5090,7 @@ export function keptProjects(runs: Pick<Runs, 'know'>, options: Partial<Omit<Kno
  * it asks when the host knocks (`agent.delivery`), when a session is first listed, and every few minutes as a
  * safety. `sessions` is the runs' own list; the conformance test hands it one session to watch the loop idle.
  */
-export function deliveryOf(runs: Runs, log: (line: string) => void = () => {}, sessions: () => DeliverySession[] = () => runs.deliverySessions(), ask: typeof askHost = askHost) {
+export function deliveryOf(runs: Runs, log: (line: string) => void = () => {}, sessions: () => DeliverySession[] = () => runs.deliverySessions(), ask: typeof askHost = askHost, now = Date.now) {
   /* What the protocol's delivery keeps of a peek (2.163.0, `messages.peek`: every session due in one question), except for a conversation listed only for its question (`answersOnly`): what wakes
      that one is a word to it alone — the person's, or another conversation's once per question (#694, `answersQuestion`);
      never a module's notice. */
@@ -5029,7 +5101,7 @@ export function deliveryOf(runs: Runs, log: (line: string) => void = () => {}, s
     return { ...data, messages, unread: messages.length }
   }
   /* A refused session is asked again after a backoff, by the protocol's loop (2.157.0). */
-  return messageDelivery({ module: 'kehikot.claude', queues: false, sessions, filter, asker: ask, type: (key, text, messages) => runs.deliver(key, text, messages), resume: (key, text, messages) => runs.resumeFor(key, text, messages), log })
+  return messageDelivery({ module: 'kehikot.claude', durable: true, now, queues: false, sessions, filter, asker: ask, type: (key, text, messages) => runs.deliver(key, text, messages), resume: (key, text, messages) => runs.resumeFor(key, text, messages), log })
 }
 
 /** How long one listing of the sessions serves every project's delivery: the looks of one moment read the files once. */
