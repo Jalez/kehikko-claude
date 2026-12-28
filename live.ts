@@ -1,3 +1,5 @@
+import { deliveriesOf } from 'kehikot-agent-kit/serve/delivery'
+export { deliveriesOf, LISTED_FOR_MS, type ProjectDelivery } from 'kehikot-agent-kit/serve/delivery'
 import { reserveStart, releaseStart } from 'kehikot-agent-kit/record/attachment'
 import { change as changeAttachment } from './recordStorage.ts'
 import { ambiguousHome, attachedIds, SessionStarts, AttachmentConflict } from 'kehikot-agent-kit/record/belong'
@@ -14,11 +16,11 @@ import type { Duplex } from 'node:stream'
 import { recoveryTarget, retainedKey } from './recovery.ts'
 import { PREPARE_SAYS, PROJECT_ID, projectFile, readProjectFile, type DoorPlace } from 'kehikot-module-protocol'
 import type { RunSockets } from 'kehikot-module-protocol/run'
-import { workFactsOf, WAKE_EVERY_MS, askHost, hostPlace as placeFromHost, HOST_DOOR_MODULE, isStableDoor, messageDelivery, mintTicket, pasted, sameTicket, startingHost, toolReporter, watchKnownProjects, type DeliverySession, type KnownProjects, type KnownProjectsOptions, type ToolReporter } from 'kehikot-module-protocol/serve'
+import { workFactsOf, askHost, hostPlace as placeFromHost, HOST_DOOR_MODULE, isStableDoor, messageDelivery, mintTicket, pasted, sameTicket, startingHost, toolReporter, watchKnownProjects, type DeliverySession, type KnownProjects, type KnownProjectsOptions, type ToolReporter } from 'kehikot-module-protocol/serve'
 import type { Held as RestartEnds, DeliveryState, MessageReadResult, KehikkoSkill, RecordedPlaceResult, SessionFacts } from 'kehikot-module-protocol'
 import { DECISION_EVENT, wakeMessages, REFUSED_EVENT, RESUME_WINDOW_MS, cutOffByRestart, keepsCutOffMark, restartOf, resumeLine, RESEARCH_COMPLETE_EVENT, STALLED_EVENT, TURN_EVENTS, TURN_KINDS, refusalEnd, refusalOf, refusalWords, toldReply, turnEnd, turnQuestion, type Refusal as Refused, type TurnEnd, type TurnKind } from 'kehikot-module-protocol'
 
-import { serveSockets } from 'kehikot-agent-kit/serve/sockets'
+import { serveSockets, hold as holdSocket } from 'kehikot-agent-kit/serve/sockets'
 import { emptyPrompt, type Prompt } from 'kehikot-agent-kit/page/input'
 import type { PostingAsked } from 'kehikot-agent-kit/serve/posting'
 import { Gauges } from './gauges.ts'
@@ -62,7 +64,7 @@ import { QuestionWakes, answersQuestion } from 'kehikot-agent-kit/serve/answer-w
 import { during, stir } from './stall.ts'
 import { tailVerdict, type Verdict } from './blocked.ts'
 import { boxOnScreen, type BufferedTerminal } from './promptBox.ts'
-import { fenced, sayable } from 'kehikot-agent-kit/run/fence'
+import { fenced } from 'kehikot-agent-kit/run/fence'
 import { Viewers, type ViewersPort } from 'kehikot-agent-kit/run/viewers'
 import { heldNow } from 'kehikot-agent-kit/run/held'
 import { Guards, Tokens, type GuardsPort, type TokensPort } from 'kehikot-agent-kit/run/tokens'
@@ -224,8 +226,6 @@ type WorkFacts = NonNullable<SessionFacts['work']>[number]
 
 export const TICKET = mintTicket()
 
-/** How long a connection may stay silent before it has proved itself. */
-const MUST_SPEAK_WITHIN = 5_000
 /** What the program is told it is running in. */
 const TERM = 'xterm-256color'
 /** How much of what scrolled past a returning viewer is given back. */
@@ -5170,91 +5170,6 @@ export function deliveryOf(runs: Runs, log: (line: string) => void = () => {}, s
   return messageDelivery({ module: 'kehikot.claude', durable: true, now, queues: false, sessions, filter, asker: ask, type: (key, text, messages) => runs.deliver(key, text, messages), resume: (key, text, messages) => runs.resumeFor(key, text, messages), log })
 }
 
-/** How long one listing of the sessions serves every project's delivery: the looks of one moment read the files once. */
-export const LISTED_FOR_MS = 250
-
-/** One project's delivery, as `deliveriesOf` drives it. */
-export interface ProjectDelivery {
-  tick(sessions?: readonly string[]): Promise<number>
-  look(): Promise<number>
-}
-
-/**
- * Delivery, one loop per project (#548). The host knocks with the project whose messages changed
- * (`agent.delivery`, `{ project }`); one loop for every session made each knock ask the host about
- * every session in every project (`messages.read`, and the host's check of this server behind each),
- * and nearly every answer was the one before. Now a knock looks at that project's sessions only; each
- * loop keeps its own safety interval, and one timer looks at every project together, so the looks of
- * one moment share one listing of the sessions. A project's loop may resume up to its own limit of
- * conversations a minute. `make` builds a project's loop from the
- * sessions it is to look at (`deliveryOf` with those).
- */
-export function deliveriesOf(
-  list: () => DeliverySession[],
-  projectOf: (key: string) => string | undefined,
-  make: (sessions: () => DeliverySession[]) => ProjectDelivery,
-  options: { now?: () => number; rootOf?: (path: string) => string } = {},
-) {
-  const now = options.now ?? Date.now
-  const rootOf = options.rootOf ?? ((path: string) => path)
-  const each = new Map<string, ProjectDelivery>()
-  let listed: { at: number; sessions: DeliverySession[] } | null = null
-  let timer: ReturnType<typeof setInterval> | null = null
-  const sessions = (): DeliverySession[] => {
-    if (!listed || now() - listed.at >= LISTED_FOR_MS) listed = { at: now(), sessions: list() }
-    return listed.sessions
-  }
-  const of = (project: string): ProjectDelivery => {
-    let one = each.get(project)
-    if (!one) {
-      one = make(() => sessions().filter((session) => projectOf(session.key) === project))
-      each.set(project, one)
-    }
-    return one
-  }
-  /* Every project a session is listed in has its loop: one that appears later gets one at the next sweep. */
-  const sweep = () => {
-    for (const session of sessions()) {
-      const project = projectOf(session.key)
-      if (project) of(project)
-    }
-  }
-  /** One look at every project, as the timer runs it. */
-  const lookAll = async (): Promise<number> => {
-    sweep()
-    let done = 0
-    for (const one of [...each.values()]) done += await one.look()
-    return done
-  }
-  return {
-    /**
-     * A knock: the project's sessions are asked about now — only those it names (`sessions`, protocol 2.162.0), else
-     * every one. Without a project (an older host): every project's.
-     */
-    async tick(project?: string, sessions?: readonly string[]): Promise<number> {
-      sweep()
-      if (project !== undefined) {
-        const root = rootOf(project)
-        return each.has(root) ? of(root).tick(sessions) : 0
-      }
-      let done = 0
-      for (const one of [...each.values()]) done += await one.tick(sessions)
-      return done
-    },
-    look: lookAll,
-    start(): void {
-      if (timer) return
-      timer = setInterval(() => void lookAll(), WAKE_EVERY_MS)
-      ;(timer as { unref?: () => void }).unref?.()
-    },
-    stop(): void {
-      if (timer) clearInterval(timer)
-      timer = null
-    },
-    /** The projects that have a loop, for tests. */
-    projects: (): string[] => [...each.keys()],
-  }
-}
 
 export function theRuns(log: (line: string) => void = () => {}): Runs {
   const held = globalThis as { [HELD]?: Runs }
@@ -5408,106 +5323,15 @@ export function sessionSockets(port: () => number, log: (line: string) => void):
  * text. A program cannot print its way into the second.
  */
 function hold(ws: Connection, runs: Runs, log: (line: string) => void): Held {
-  let run: Run | null = null
-  let admitted = false
-  /* What arrives between admission and the run existing: the page sends its
-     first resize a millisecond behind the opening frame. Read as a second
-     opening frame it would be refused in the words for a wrong ticket — the
-     race Terminal had and fixed. */
-  const early: string[] = []
-
-  const shut = (code: number, reason: string) => {
-    try {
-      ws.close(code, sayable(reason))
-    } catch {
-      try {
-        ws.terminate()
-      } catch {
-        /* Gone. */
-      }
-    }
-  }
-
-  const viewer: Viewer = {
-    output: (data) => {
-      if (ws.open()) ws.sendBytes(Buffer.from(data, 'utf8'))
-    },
-    say: (message) => {
-      if (ws.open()) ws.sendText(JSON.stringify(message))
-    },
-    close: shut,
-  }
-
-  const silent = setTimeout(() => {
-    if (!admitted) shut(CLOSED.silent, 'nothing was said')
-  }, MUST_SPEAK_WITHIN)
-
-  const heard = (text: string) => {
-    if (!admitted) {
-      clearTimeout(silent)
-      const said = opening(text)
-      if (typeof said === 'string') {
-        log(`claude: ${said}`)
-        shut(CLOSED.refused, said)
-        return
-      }
-      admitted = true
-      /* Named for the stall log while it opens (stall.ts): a launch is the heaviest thing this module does. */
-      void during(said.what === 'install' ? 'socket: install' : 'socket: open a session', () => (said.what === 'install' ? runs.install(said, viewer) : runs.open(said, viewer)))
-        .then((opened) => {
-          if ('code' in opened) return shut(opened.code, opened.why)
-          /* The socket ended while the run was starting. The run is not ended
-             with it: it belongs to this process, and the page that comes back
-             finds it. */
-          if (!ws.open()) return runs.detach(opened, viewer)
-          run = opened
-          for (const waiting of early.splice(0)) heard(waiting)
-        })
-        .catch((error: unknown) => {
-          log(`claude: ${error instanceof Error ? error.message : String(error)}`)
-          shut(CLOSED.failed, 'that could not be opened')
-        })
-      return
-    }
-
-    if (!run) {
-      if (early.length < 64) early.push(text)
-      return
-    }
-
-    return handleFrame(text, runs, run, viewer)
-  }
-
-  const gone = () => {
-    clearTimeout(silent)
-    /* The viewer leaves. The run stays. */
-    if (run) runs.detach(run, viewer)
-  }
-  return { heard, gone }
-}
-
-function handleFrame(text: string, runs: Runs, run: Run, viewer: Viewer) {
-  /* Every frame after the first is an envelope: `d` is what the emulator
-     sent (typing, and its own replies), `r` a resize, `w` whether the view
-     is the one on screen, `c` a person's press of Compact or Clear (one of
-     two words, typed only when the session is at its prompt), and anything
-     else is dropped rather than typed into somebody's session. */
-  let said: unknown
-  try {
-    said = JSON.parse(text)
-  } catch {
-    return
-  }
-  if (typeof said !== 'object' || said === null) return
-  const frame = said as Record<string, unknown>
-  if (typeof frame.d === 'string') return runs.type(run, frame.d)
-  if (typeof frame.w === 'boolean') return runs.look(run, viewer, frame.w)
-  if (frame.c === 'compact' || frame.c === 'clear') {
-    const done = runs.command(run, frame.c)
-    return viewer.say({ commanded: { which: frame.c, ok: done === true, ...(done === true ? {} : { why: done }) } })
-  }
-  if (typeof frame.r === 'object' && frame.r !== null) {
-    const asked = frame.r as { cols?: unknown; rows?: unknown }
-    runs.resize(run, size(asked.cols, 20, 500, 80), size(asked.rows, 5, 200, 24))
-  }
+  return holdSocket<Run, Opening>(ws, {
+    name: 'claude',
+    opening,
+    open: (said, viewer) => during(said.what === 'install' ? 'socket: install' : 'socket: open a session',
+      () => said.what === 'install' ? runs.install(said, viewer) : runs.open(said, viewer)),
+    detach: runs.detach.bind(runs),
+    type: runs.type.bind(runs),
+    look: runs.look.bind(runs),
+    command: runs.command.bind(runs),
+    resize: runs.resize.bind(runs),
+  }, log)
 }

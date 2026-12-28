@@ -1,3 +1,5 @@
+import { footerPress, headerPress } from 'kehikot-agent-kit/page/sessions-press'
+import { DoorsRow, FoldersRow, InstallFailedRow, MovedRow } from 'kehikot-agent-kit/page/sessions-rows'
 import { confirmReplacement } from 'kehikot-agent-kit/page/open-step'
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { NOT_COVERED, type Covered, type FindCount } from 'kehikot-module-protocol/client'
@@ -23,7 +25,7 @@ import { ElsewhereQuestion } from 'kehikot-agent-kit/page/elsewhere'
 import { answers as keptAnswers } from 'kehikot-agent-kit/page/answers'
 import { useSessionsCore, type SessionsTypes } from 'kehikot-agent-kit/page/sessions-core'
 import { WORKING_ELSEWHERE, workingItem, workingPress } from 'kehikot-agent-kit/page/working-elsewhere'
-import { FOOT, SAID_MS, USAGE_TICK_MS, WORKING, doorsWords, footerItems, type FooterState } from './view/footer.ts'
+import { FOOT, SAID_MS, USAGE_TICK_MS, footerItems, type FooterState } from './view/footer.ts'
 import { ContextLine } from './view/meter.tsx'
 import {
   COPY,
@@ -637,70 +639,29 @@ export function Sessions({
     if (footer) hosted?.footer?.(footer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hosted, footerSaid])
-  const pressFooter = (item: string, value?: string | boolean, carried?: string): PressAnswer => {
-    if (item === FOOT.COPY_HERE) {
-      if (!footState.unconnected) return 'A conversation is connected here already.'
-      setCopied(carried === 'copy' ? 'yes' : 'failed')
-      return true
-    }
-    if (item === FOOT.DISMISS_DISCONNECTED) {
-      if (!footState.disconnected) return 'There is nothing to dismiss.'
-      setFarewell(null)
-      return true
-    }
-    if (item === FOOT.COMPACT || item === FOOT.CLEAR) {
-      const which: Command = item === FOOT.COMPACT ? 'compact' : 'clear'
-      if (!footState.line || !view) return 'There is no session on screen.'
-      if (footReady) return `${which === 'compact' ? 'Compact' : 'Clear'} waits: ${footReady}`
-      if (!(commands.current?.(which) ?? false)) return 'The session’s connection is not open; nothing was sent.'
-      setFootSaid({ n: view.n, text: which === 'compact' ? 'Compact sent: Claude Code is compacting the conversation.' : 'Clear sent: a new conversation starts here.' })
-      return true
-    }
-    if (item === FOOT.RESTART_MOVED) {
-      if (!footState.moved) return 'The folder is not renamed any more.'
-      if (working) return WORKING
-      if (!view?.session || !api.restart) return 'There is no session here to restart.'
-      restartHere()
-      return true
-    }
-    if (item === FOOT.DISMISS_MOVED) {
-      const was = view ? moves[view.n] : null
-      if (!view || !was) return 'There is nothing to dismiss.'
-      setDismissed((all) => ({ ...all, [view.n]: was }))
-      return true
-    }
-    if (item === FOOT.RESTART_FOLDERS) {
-      if (!footState.folders) return 'The session has the folders set now already.'
-      if (working) return WORKING
-      restartForFolders()
-      return true
-    }
-    if (item === FOOT.RESTART_DOORS) {
-      if (!footState.doors) return 'The kehikko’s modules are the session’s already.'
-      if (working) return WORKING
-      restartForDoors()
-      return true
-    }
-    if (item === FOOT.RESUME) {
-      if (!footState.ended || !view) return 'There is no ended session to resume.'
-      open(view.session)
-      return true
-    }
-    if (item === FOOT.TRY_AGAIN) {
-      if (!footState.installFailed) return 'There is no failed install to try again.'
-      setInstalling(null)
-      setLog(false)
-      setAgain((n) => n + 1)
-      return true
-    }
-    if (item === FOOT.INSTALL_LOG) {
-      if (!footState.installFailed) return 'There is no failed install whose log to show.'
-      if (typeof value !== 'boolean') return 'Say whether to show the log.'
-      setLog(value)
-      return true
-    }
-    return 'That is not something here.'
+  const dismissMoved = () => {
+    const was = view ? moves[view.n] : null
+    if (!view || !was) return false
+    setDismissed((all) => ({ ...all, [view.n]: was }))
+    return true
   }
+  const retryInstall = () => {
+    setInstalling(null)
+    setLog(false)
+    setAgain((n) => n + 1)
+  }
+  const pressFooter = (item: string, value?: string | boolean, carried?: string): PressAnswer =>
+    footerPress(item, value, carried, {
+      state: footState, view: Boolean(view), ready: footReady, working,
+      canRestart: Boolean(view?.session && api.restart),
+      copied: setCopied, dismissDisconnected: () => setFarewell(null),
+      command: (which) => commands.current?.(which) ?? false,
+      said: (text) => { if (view) setFootSaid({ n: view.n, text }) },
+      compactSent: 'Compact sent: Claude Code is compacting the conversation.',
+      restartMoved: restartHere, dismissMoved, restartFolders: restartForFolders, restartDoors: restartForDoors,
+      resume: () => { if (view) open(view.session) },
+      startNew: () => open(null, false, true), tryAgain: retryInstall, showLog: setLog,
+    })
   /* "What this conversation was told": the panel over the terminal, for the session it was asked about. */
   const [toldOpen, setToldOpen] = useState<{ session: string; told: Told | null | undefined; error: string | null } | null>(null)
   const showTold = (session: string) => {
@@ -734,33 +695,6 @@ export function Sessions({
         })
         return true
       }
-      if (item === VIEW && value === NEW) {
-        if (session === null) return true
-        open(null, false, true)
-        return true
-      }
-      if (item === VIEW && value === DISCONNECT) return disconnect()
-      if (item === VIEW) {
-        if (typeof value !== 'string') return 'Choose one of this kehikko’s conversations.'
-        if (value === session || (value === NOT_CONNECTED && session === null)) return true
-        if (!rows.some((one) => one.id === value)) return 'That conversation is no longer connected to this kehikko.'
-        open(value)
-        return true
-      }
-      if (item === RESUME || item === STATUS_LINE) {
-        if (typeof value !== 'boolean' || !at || !api.setSetting) return item === RESUME ? 'Say whether conversations cut off by a restart are resumed.' : 'Say whether sessions started here show the status line.'
-        const project = at.projectPath
-        void api
-          .setSetting(project, item === RESUME ? { resumeCutOff: value } : { statusLine: value })
-          .then((said) => setSettings({ project, resumeCutOff: said.resumeCutOff, statusLine: said.statusLine }))
-          .catch(() => {})
-        return true
-      }
-      if (item === TOLD) {
-        if (!session || !on || !at || !api.told) return 'There is no conversation of this kehikko’s on screen.'
-        showTold(session)
-        return true
-      }
       if (item === WORKING_ELSEWHERE) {
         /* Another conversation of this place is working (the kit's `page/working-elsewhere`): put on screen the one
            working now, at the press. What was on screen stays until this press. */
@@ -769,13 +703,29 @@ export function Sessions({
         open(to.open)
         return true
       }
-      if (item === MAKE_OWN) {
-        if (!session || !on || !at || !api.assign) return 'There is no conversation of this kehikko’s on screen to make its own.'
-        if (!confirmReplacement(here?.attached ?? [], session)) return true
-        void api.assign(at.projectPath, at.key, session, true, at.kehikkoName, here?.attached).catch((error) => window.alert(String(error))).finally(() => setAgain((n) => n + 1))
-        return true
-      }
-      return 'That is not something here.'
+      return headerPress(item, value, {
+        ids: { view: VIEW, fresh: NEW, disconnect: DISCONNECT, notConnected: NOT_CONNECTED, told: TOLD, makeOwn: MAKE_OWN },
+        session, rows, placed: Boolean(at && view && id !== null), at: Boolean(at),
+        toggles: [
+          { id: RESUME, ask: 'Say whether conversations cut off by a restart are resumed.' },
+          { id: STATUS_LINE, ask: 'Say whether sessions started here show the status line.' },
+        ],
+        canSet: Boolean(api.setSetting), canTell: Boolean(api.told), canAssign: Boolean(api.assign),
+        open: (session) => open(session), openNew: () => open(null, false, true),
+        disconnect, tell: showTold,
+        set: (key, value) => {
+          if (!at || !api.setSetting) return
+          const project = at.projectPath
+          void api.setSetting(project, key === RESUME ? { resumeCutOff: value } : { statusLine: value })
+            .then((said) => setSettings({ project, resumeCutOff: said.resumeCutOff, statusLine: said.statusLine }))
+            .catch(() => {})
+        },
+        makeOwn: (session) => {
+          if (!at || !api.assign || !confirmReplacement(here?.attached ?? [], session)) return
+          void api.assign(at.projectPath, at.key, session, true, at.kehikkoName, here?.attached)
+            .catch((error) => window.alert(String(error))).finally(() => setAgain((n) => n + 1))
+        },
+      })
     }
   }
 
@@ -1021,75 +971,11 @@ export function Sessions({
         />
       )}
 
-      {/* The project's folder was renamed while this session ran. It goes on working there, under the
-          old name; restarting it in the new folder is the person's to press, never done by itself. */}
-      {!drawsFooter && terminal && view && movedTo && !ended && !cover && (
-        <div className="flex items-center justify-between gap-2 border-t px-2 py-1" role="status" data-moved={movedTo}>
-          <span className="text-muted-foreground min-w-0 text-[11px]">
-            This folder was renamed to {movedTo}. Claude still uses the old path; restart in the new folder when it's idle.
-            {notMoved ? ` ${notMoved}` : ''}
-          </span>
-          <span className="flex shrink-0 gap-1">
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-6 px-2 text-xs"
-              disabled={working || !view.session || !api.restart}
-              title={working ? 'It is working. Restart it when it is idle.' : 'Ends this session and resumes it in the new folder'}
-              onClick={restartHere}
-            >
-              Restart in the new folder
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-6 px-2 text-xs"
-              onClick={() => {
-                const was = moves[view.n]
-                if (was) setDismissed((all) => ({ ...all, [view.n]: was }))
-              }}
-            >
-              Dismiss
-            </Button>
-          </span>
-        </div>
-      )}
-
-      {/* The kehikko's modules changed while this session ran: its tools are the old ones until it restarts. */}
-      {!drawsFooter && terminal && view && doorsLine && !ended && !cover && (
-        <div className="flex items-center justify-between gap-2 border-t px-2 py-1" role="status" data-doors>
-          <span className="text-muted-foreground min-w-0 text-[11px]">
-            {doorsWords(doorsLine.added, doorsLine.removed, doorsLine.moved)}
-          </span>
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-6 shrink-0 px-2 text-xs"
-            disabled={working}
-            title={working ? 'It is working. Restart it when it is idle.' : 'Ends this session and resumes it with the doors of this kehikko now'}
-            onClick={restartForDoors}
-          >
-            Restart
-          </Button>
-        </div>
-      )}
-
-      {/* The person changed the project's other folders while this session ran: it has the old ones until it restarts. */}
-      {!drawsFooter && terminal && view && foldersLine && !ended && !cover && (
-        <div className="flex items-center justify-between gap-2 border-t px-2 py-1" role="status" data-folders>
-          <span className="text-muted-foreground min-w-0 text-[11px]">The folders sessions may work in changed. That applies when the session restarts.</span>
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-6 shrink-0 px-2 text-xs"
-            disabled={working}
-            title={working ? 'It is working. Restart it when it is idle.' : 'Ends this session and resumes it with the folders set now'}
-            onClick={restartForFolders}
-          >
-            Restart
-          </Button>
-        </div>
-      )}
+      {!drawsFooter && terminal && view && !ended && !cover && <>
+        {movedTo && <MovedRow Button={Button} runs="Claude" to={movedTo} notMoved={notMoved} working={working} canRestart={Boolean(view.session && api.restart)} onRestart={restartHere} onDismiss={dismissMoved} />}
+        {doorsLine && <DoorsRow Button={Button} {...doorsLine} working={working} onRestart={restartForDoors} />}
+        {foldersLine && <FoldersRow Button={Button} working={working} onRestart={restartForFolders} />}
+      </>}
 
       {!drawsFooter && terminal && ended && !cover && view && (
         <div className="flex items-center justify-between gap-2 border-t px-2 py-1" data-ended>
@@ -1103,26 +989,7 @@ export function Sessions({
       )}
 
       {!drawsFooter && installing?.failed && !cover && here && (
-        <div className="flex items-center justify-between gap-2 border-t px-2 py-1" data-install-failed>
-          <span className="text-muted-foreground min-w-0 text-[11px]" data-install-why>
-            {installing.failed}
-          </span>
-          <Button size="sm" variant="ghost" className="h-6 shrink-0 px-2 text-xs" onClick={() => setLog((on) => !on)}>
-            {log ? 'Hide the log' : 'See the log'}
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-6 shrink-0 px-2 text-xs"
-            onClick={() => {
-              setInstalling(null)
-              setLog(false)
-              setAgain((n) => n + 1)
-            }}
-          >
-            Try again
-          </Button>
-        </div>
+        <InstallFailedRow Button={Button} failed={installing.failed} log={log} onLog={() => setLog((on) => !on)} onTryAgain={retryInstall} />
       )}
     </div>
   )
