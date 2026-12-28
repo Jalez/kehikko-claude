@@ -1,6 +1,6 @@
-import { LIMITS, type FooterItemInput, type FooterLevel } from 'kehikot-module-protocol'
+import { LIMITS, type FooterLevel } from 'kehikot-module-protocol'
 import { limitsWords, type Level, type Limits } from '../../usage.ts'
-import { clip, footerItems as items, sessionItem as sessionWithMarks, type FooterState as State, type FooterWords } from 'kehikot-agent-kit/page/footer'
+import { chatControls, type FooterItemInput, clip, footerItems as items, sessionItem as sessionWithMarks, type FooterState as State, type FooterWords } from 'kehikot-agent-kit/page/footer'
 import { contextWords, costSaid, tokensSaid, type Context } from '../../meter.ts'
 import { HERE_COMMAND, NONE_CONNECTED, STARTED_HERE } from './conversations.ts'
 import { MARKS } from './places.ts'
@@ -26,7 +26,7 @@ export const sessionItem = (session: NonNullable<FooterState['session']>) => ses
 /** Claude's account-wide allowance appears between the model and the command buttons. */
 export function footerItems(state: FooterState): FooterItemInput[] {
   const { line } = state
-  const extra: import('kehikot-agent-kit/page/footer').FooterItemInput[] = []
+  const extra: FooterItemInput[] = []
   if (line) {
     const usage = limitsWords(line.limits, line.now)
     if (usage) {
@@ -44,4 +44,10 @@ export function footerItems(state: FooterState): FooterItemInput[] {
     }
   }
   return items({ ...state, line: line && { ...line, extra } }, words)
+}
+
+/** The account allowance is already in the conversation panel's context line. */
+export function conversationSurfaces(state: FooterState, drawsFooter: boolean) {
+  const { header, footer } = chatControls(footerItems(state).filter(item => item.id !== 'usage'))
+  return { controls: header, footer: drawsFooter ? footer : null }
 }
