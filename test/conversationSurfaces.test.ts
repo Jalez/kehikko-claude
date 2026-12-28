@@ -30,3 +30,12 @@ test('Copy stays on the host click when the host can carry it', () => {
   expect(headerItemsSchema.parse(controls).map(item => item.id)).toEqual([FOOT.COPY_HERE])
   expect(controls[0]?.copy?.plain).toBeTruthy()
 })
+
+test('Manage conversations keeps recovery and session controls without repeating Inbox questions', async () => {
+  const page = await Bun.file(new URL('../src/app.tsx', import.meta.url)).text()
+  const menu = page.match(/<section aria-label="Manage conversations"[\s\S]*?<\/section>/)?.[0] ?? ''
+  for (const control of ['DetachRows', 'NoConversationBar', 'AttachmentChoices', 'OthersHere', 'ContextLine']) {
+    expect(menu).toContain(`<${control}`)
+  }
+  expect(menu).not.toMatch(/Pending decisions|decisions\.map|\.question\b/)
+})

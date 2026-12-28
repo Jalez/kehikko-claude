@@ -190,7 +190,6 @@ export function App() {
   const finder = useMemo(findSlot, [])
   /* What to show: the newest of the host's `context.show` and an item the person opened. */
   const openedSeq = useRef(0)
-  const [openedItem, setOpenedItem] = useState<string | null>(null)
   const [shown, setShown] = useState<SharedShow | null>(null)
   /* Go to it (protocol 2.120.0): what lands on the question in the view on screen (`TerminalView`), and
      what the page and the Inbox's item last said, read when the conversation has come on screen. */
@@ -212,7 +211,6 @@ export function App() {
        2.35.0): that conversation is put on screen, as an ask to show it is — which is them looking at
        it, and its "needs you" goes (`saw` in live.ts). One of another place is left alone. */
     onOpened: ({ item, go, land }) => {
-      setOpenedItem(item)
       const session = itemSession(item)
       if (session) setShown({ subject: 'agent-session', id: session, at: `opened-${Date.now()}-${++openedSeq.current}` })
       /* Go to it (protocol 2.120.0): once that conversation is on screen, the question is landed on where
@@ -287,7 +285,7 @@ export function App() {
   )
   /* The modules on this kehikko, as one steady string: a change is what offers "Restart to load …". */
   const containers = host.containers.map((one) => one.module).sort().join(',')
-  return <Sessions openedItem={openedItem} theme={host.theme} at={at} cover={cover} hosted={hosted} canvasEpic={epic} containers={containers} show={shown} covered={host.covered} visible={host.visible} finder={finder} onFound={host.findResult} onDrawn={host.ready} goTo={goTo} />
+  return <Sessions theme={host.theme} at={at} cover={cover} hosted={hosted} canvasEpic={epic} containers={containers} show={shown} covered={host.covered} visible={host.visible} finder={finder} onFound={host.findResult} onDrawn={host.ready} goTo={goTo} />
 }
 
 /**
@@ -380,13 +378,11 @@ export function Sessions({
   onFound,
   onDrawn,
   goTo,
-  openedItem,
 }: {
   /**
    * Go to it from the Inbox (protocol 2.120.0): where the view on screen puts what lands on a question,
    * and where this tells the page which conversation is on screen and what the sessions are doing.
    */
-  openedItem?: string | null
   goTo?: GoTo
   /**
    * The page is drawn (protocol 2.70.0, the host's `ready()`): the first of a session's bytes on
@@ -447,9 +443,6 @@ export function Sessions({
   )
 
   const tileItem = tileItemOf(doings.filter(one => view?.session && itemSession(one.id) === view.session && !(one.state === 'done' && one.id.includes(':decision:'))))
-  const decisions = doings
-    .filter(item => view?.session && item.id.startsWith(`${view.session}:decision:`) && item.question)
-    .sort((a, b) => Number(b.id === openedItem) - Number(a.id === openedItem))
   const step = here && !view ? decide(here, null) : null
   const standingNow = view ? standings[view.n] : undefined
   const ended = standingNow?.at === 'closed' ? standingNow : null
@@ -769,16 +762,6 @@ export function Sessions({
       {menu.open && (
         <section aria-label="Manage conversations" className="max-h-[50%] shrink-0 overflow-auto">
           <button type="button" autoFocus onClick={menu.close}>Close conversation controls</button>
-          {terminal && !tiled && decisions.length > 0 && (
-            <div key={openedItem} className="max-h-24 shrink-0 overflow-auto border-b px-3 py-1 text-xs" aria-label="Pending decisions">
-              {decisions.map(item => (
-                <div key={item.id} aria-current={item.id === openedItem} className="flex flex-wrap gap-x-2 py-1 aria-[current=true]:font-semibold">
-                  <code className="shrink-0 select-text">{item.detail?.replace('In chat, type ', '')}</code>
-                  <span className="min-w-0 break-words">{item.question?.text}</span>
-                </div>
-              ))}
-            </div>
-          )}
           {!cover && here && detach && <DetachRows key={id} recovery={recovery} listing={here} Button={Button} detach={detach} requestDetach={requestDetach} />}
           {unconnected && <NoConversationBar started={startedHere} />}
           {/* The place's other conversations, besides the one it opens: each with a Delete that asks once (the agent kit's). */}
