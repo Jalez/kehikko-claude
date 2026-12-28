@@ -43,7 +43,9 @@ order sub-spaces were picked in does not matter.
 
 **One chat per space.** Opening the module resumes the attached conversation. When
 several older conversations could own a space, choose which one to keep. The others
-retain their history. A space without an attachment can start a new conversation.
+retain their history. If the attached chat cannot be restored, retry or disconnect
+it from the space without opening a terminal. Disconnect keeps the Claude Code
+transcript. A space without an attachment can start a new conversation.
 
 When Claude continues a conversation under a new ID, the module verifies the link
 before moving the attachment and unanswered questions. If `/resume` or `/clear`

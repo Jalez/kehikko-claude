@@ -59,3 +59,16 @@ export function standingWords(
   if (how?.leftOut?.length) return { word: LEFT_OUT, means: `Not given to this session: ${how.leftOut.join(' ')}` }
   return null
 }
+
+/** Send exactly the attachment set the person saw. A changed set requires a new choice. */
+export async function keepConversation(
+  api: Pick<import('../api.ts').Api, 'assign'>,
+  at: { projectPath: string; key: string; kehikkoName?: string },
+  attached: readonly string[] | undefined,
+  session: string,
+  approve: (ids: readonly string[], id: string) => boolean,
+): Promise<void> {
+  const snapshot = attached?.slice()
+  if (!api.assign || !approve(snapshot ?? [], session)) return
+  await api.assign(at.projectPath, at.key, session, true, at.kehikkoName, snapshot)
+}

@@ -105,3 +105,8 @@ Feature: One conversation per space
     Given the space "Auth" whose own conversation is "Plan the login"
     When the terminal in "Auth" changes to "replacement" without sharing its token or viewer
     Then "Auth" lists only "Unrelated"
+
+  Scenario: Disconnect a stale conversation after a failed restore without losing its history
+    Given the space "Auth" whose own conversation is "Plan the login"
+    When the person disconnects the stale conversation in "Auth"
+    Then the program still has "Plan the login"

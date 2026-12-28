@@ -12,4 +12,4 @@ export const {
   ignore, born, assign, sighted, tokenFor, detach,
   disconnect, note, markSession, markSessions, readsOnly, startedForSpace,
   recordedFolder,
-} = sessionRecords(ID, { readPlaces, change }, { durableViews: true, explicitHomeOnly: true })
+} = sessionRecords(ID, { readPlaces, change }, { retireIds: true, durableViews: true, explicitHomeOnly: true })

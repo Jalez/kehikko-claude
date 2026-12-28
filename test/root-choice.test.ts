@@ -1,0 +1,57 @@
+import { AttachmentChoices } from 'kehikot-agent-kit/page/others-here'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { expect, test } from 'bun:test'
+import { ClaudeWorld } from '../behaviour/world.ts'
+import { answer, type Listing } from '../doors.ts'
+import { TICKET } from '../live.ts'
+import { placeKey } from '../place.ts'
+import { recordFile } from '../program.ts'
+import { born, flushRecord, readPlaces } from '../record.ts'
+import { change } from '../recordStorage.ts'
+import { decide, keepConversation } from '../src/view/places.ts'
+import type { Api } from '../src/api.ts'
+
+test('Root keeps its current parent only on confirmation and refuses the stale task choice', async () => {
+  const world = new ClaudeWorld()
+  try {
+    const projectPath = world.project
+    const root = { epic: null, parts: [], kehikko: { key: 'k1a2b3c4' } }
+    const key = placeKey(root)
+    const a = world.conversation('Historic run')
+    const b = world.conversation('Root parent')
+    expect(born(projectPath, root, b, null).ok).toBe(true)
+    expect(change(projectPath, places => {
+      places.sessions[a] = { added: new Date().toISOString(), lastActive: null, home: key, label: 'Historic run', task: true }
+      Object.assign(places.places[key]!, { sessions: [a, b], own: b, current: b })
+    }, true).ok).toBe(true)
+    const api: Pick<Api, 'assign'> = {
+      async assign(projectPath, key, session, own, _name, replace) {
+        const result = await answer('POST', '/api/assign', new URLSearchParams(), { projectPath, key, session, own, replace }, TICKET)
+        if (!(result?.body as { ok?: boolean })?.ok) throw new Error('Review again')
+      },
+    }
+    const readListing = async () => {
+      const result = await answer('GET', '/api/place', new URLSearchParams({ projectPath, key }), null, TICKET)
+      return result?.body as Listing
+    }
+    const listing = await readListing()
+    const attached = listing.attached
+    expect(new Set(attached)).toEqual(new Set([a, b]))
+    expect(listing.current).toBe(b)
+    expect(listing.own).toBe(b)
+    const chooser = renderToStaticMarkup(AttachmentChoices({ listing, keep: () => { throw new Error('Unexpected takeover') } }))
+    expect(chooser).toContain('Current · Own')
+    expect(chooser).toContain('Task')
+    expect(decide(listing, b).do).toBe('unavailable')
+    const keep = (id: string, yes: boolean) => keepConversation(api, { projectPath, key }, attached, id, () => yes)
+    await keep(a, false)
+    await keep(b, true)
+    await expect(keep(a, true)).rejects.toThrow('Review again')
+    const saved = readPlaces(projectPath)
+    if (!saved.ok) throw new Error(saved.error)
+    expect(saved.value.places[key]).toMatchObject({ own: b, sessions: [b] })
+    expect(saved.value.sessions[a]?.detached).toBeTruthy()
+    expect(await recordFile(projectPath, a)).toBeTruthy()
+    expect(decide(await readListing(), a)).toEqual({ do: 'open', session: b })
+  } finally { flushRecord(); await world.end() }
+})

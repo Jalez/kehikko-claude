@@ -29,6 +29,9 @@ import { basename, dirname } from 'node:path'
 
 export type Kept<V> = { ok: true; value: V } | { ok: false; error: string }
 
+const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === 'ENOENT'
+const unreadable = (file: string): Kept<never> => ({ ok: false, error: 'Could not read ' + file + '. Check the folder and permissions before retrying.' })
+
 export interface KeptWays<V> {
   /** The text as the caller's value. Throws for text that is not one. */
   parse(text: string): V
@@ -132,7 +135,10 @@ export class KeptFiles<V> {
       let text: string | null
       try {
         text = await readFile(file, 'utf8')
-      } catch {
+      } catch (error) {
+        const newer = this.held.get(file)
+        if (newer) return newer.kept
+        if (!missing(error)) return unreadable(file)
         text = null
       }
       /* A synchronous read may have got there first: what it holds is newer than what was read here. */
@@ -154,7 +160,8 @@ export class KeptFiles<V> {
     let text: string | null
     try {
       text = readFileSync(file, 'utf8')
-    } catch {
+    } catch (error) {
+      if (!missing(error)) return unreadable(file)
       text = null
     }
     return this.adopt(file, text).kept
@@ -331,7 +338,14 @@ export class KeptFiles<V> {
     let text: string | null
     try {
       text = await readFile(file, 'utf8')
-    } catch {
+    } catch (error) {
+      if (!missing(error)) {
+        if (this.held.get(file) === held && !held.dirty && revision === held.revision) {
+          held.stamp = null
+          held.kept = unreadable(file)
+        }
+        return
+      }
       text = null
     }
     if (this.held.get(file) !== held || held.dirty || revision !== held.revision) return
