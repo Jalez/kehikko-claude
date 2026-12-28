@@ -87,9 +87,10 @@ async function questions(w: ClaudeWorld) {
       expect(await runs.deliver(session, framed, [report])).toBe('submitted')
       await chat(framed)
       time += 1000
-      signal("UserPromptSubmit")
+      signal('UserPromptSubmit')
+      runs.tellFinished(token, 'done', '')
       time += 1000
-      signal("Stop")
+      signal('Stop')
       runs.received(token, [{ ...message, answerItem: undefined }, { ...message, to: { project: true } }])
     },
     async both() {
