@@ -9,12 +9,23 @@
         "icon": "list",
         "options": [
           {
+            "edit": {
+              "text": "Write the intro"
+            },
+            "token": "fixture-0",
             "id": "a1",
             "label": "Write the intro",
             "group": "This kehikko’s conversation",
             "detail": "working · 5 min ago"
           },
           {
+            "edit": {
+              "text": "Fix the build"
+            },
+            "remove": {
+              "confirm": "Remove from this space? Conversation history will be kept."
+            },
+            "token": "fixture-1",
             "id": "b2",
             "label": "Fix the build",
             "group": "Other conversations here",
@@ -23,10 +34,6 @@
           {
             "id": "new-conversation",
             "label": "New conversation"
-          },
-          {
-            "id": "disconnect-conversation",
-            "label": "Disconnect this conversation"
           }
         ],
         "value": "a1"
@@ -97,12 +104,23 @@
         "icon": "list",
         "options": [
           {
+            "edit": {
+              "text": "Write the intro"
+            },
+            "token": "fixture-0",
             "id": "a1",
             "label": "Write the intro",
             "group": "This kehikko’s conversation",
             "detail": "working · 5 min ago"
           },
           {
+            "edit": {
+              "text": "Fix the build"
+            },
+            "remove": {
+              "confirm": "Remove from this space? Conversation history will be kept."
+            },
+            "token": "fixture-1",
             "id": "b2",
             "label": "Fix the build",
             "group": "Other conversations here",
@@ -168,12 +186,23 @@
         "icon": "list",
         "options": [
           {
+            "edit": {
+              "text": "Write the intro"
+            },
+            "token": "fixture-0",
             "id": "a1",
             "label": "Write the intro",
             "group": "This kehikko’s conversation",
             "detail": "working · 5 min ago"
           },
           {
+            "edit": {
+              "text": "Fix the build"
+            },
+            "remove": {
+              "confirm": "Remove from this space? Conversation history will be kept."
+            },
+            "token": "fixture-1",
             "id": "b2",
             "label": "Fix the build",
             "group": "Other conversations here",
@@ -182,10 +211,6 @@
           {
             "id": "new-conversation",
             "label": "New conversation"
-          },
-          {
-            "id": "disconnect-conversation",
-            "label": "Disconnect this conversation"
           }
         ],
         "value": "b2"

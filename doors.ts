@@ -6,7 +6,7 @@ import { NOWHERE, TICKET, placeOf, theRuns } from './live.ts'
 import { DELIVER_PATH, ID, VERSION } from './manifest.ts'
 import { isKehikkoKey, readPlaceKey } from './place.ts'
 import { PROGRAM } from './program.ts'
-import { PLACE_TOKEN, WHERE, assign, detach, homeOf, primePlaces, projectRoot, projectRootLater, readPlaces, readSettings, recordedIds, rekey, settingsWritten, writeSettings, type NamedPlace } from './record.ts'
+import { PLACE_TOKEN, WHERE, assign, detach, rename, homeOf, primePlaces, projectRoot, projectRootLater, readPlaces, readSettings, recordedIds, rekey, settingsWritten, writeSettings, type NamedPlace } from './record.ts'
 import { enable, enabled, hookCommand, settingsFile } from './hook.ts'
 import { here } from './here.ts'
 import { skillAt } from './skills.ts'
@@ -27,7 +27,7 @@ export { stream }
 const { answer: answerAt, stream } = dispatch({
   ID, VERSION, WHERE, TICKET, PLACE_TOKEN, DELIVER_PATH, settings, skillAt, mcp,
   theRuns, saidVars, listing, isKehikkoKey, rekey, readSettings, projectRoot,
-  isId: id => PROGRAM.isId(id), readPlaceKey, assign, detach,
+  isId: id => PROGRAM.isId(id), readPlaceKey, assign, detach, rename,
   validateReplacement: true, refreshOnDetach: true,
   primePlaces, deleteConversation,
 
