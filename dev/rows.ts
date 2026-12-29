@@ -5,45 +5,13 @@
  */
 import { writeFileSync } from 'node:fs'
 
-import { resumeToggle, statusLineToggle, viewHeader } from '../src/view/conversations.ts'
-import { footerItems, type FooterState } from '../src/view/footer.ts'
+import { conversationRows, NOW } from 'kehikot-agent-kit/behaviour/rows'
+import { statusLineToggle } from '../src/view/conversations.ts'
+import { footerItems } from '../src/view/footer.ts'
 
-/** A fixed clock, so the file is the same on every run. */
-const NOW = Date.UTC(2026, 10, 10, 12)
-const row = (id: string, label: string, more: Record<string, unknown> = {}) => ({ id, label, lastActive: NOW - 5 * 60_000, running: true, ...more })
-const quiet: FooterState = { line: null, moved: null, doors: null, ended: null, installFailed: null }
-const header = (viewing: string | null) => [
-  ...viewHeader({ rows: [row('a1', 'Write the intro', { state: 'working' }), row('b2', 'Fix the build')] as never, own: 'a1', viewing, now: NOW }),
-  ...resumeToggle(true),
-  ...statusLineToggle(false),
-]
-
-export const rows = [
-  {
-    name: 'a conversation on screen, live',
-    header: header('a1'),
-    footer: footerItems({ ...quiet, session: { state: 'working', label: 'Write the intro', how: null }, line: { context: null, ready: null, limits: null, now: NOW, said: null } }),
-    state: true,
-  },
-  {
-    name: 'a new conversation, not connected yet',
-    header: header(null),
-    footer: footerItems({ ...quiet, session: { state: null, label: '', how: null }, unconnected: { copy: true, copied: null, started: true } }),
-    state: true,
-  },
-  {
-    name: 'the session ended, its folder renamed',
-    header: header('b2'),
-    footer: footerItems({ ...quiet, session: { state: null, label: 'Fix the build', how: null }, moved: { to: '/p/new', notMoved: null, working: false, canRestart: true }, ended: { why: 'The session ended.' } }),
-    state: true,
-  },
-  {
-    name: 'nothing connected, the program missing',
-    header: [],
-    footer: footerItems({ ...quiet, installFailed: { failed: 'exit 1', log: false } }),
-    state: true,
-  },
-]
+export const rows = conversationRows(footerItems, statusLineToggle(false), {
+  context: null, ready: null, limits: null, now: NOW, said: null,
+})
 
 if (import.meta.main) {
   writeFileSync(new URL('../kehikot.rows.json', import.meta.url), `${JSON.stringify(rows, null, 2)}\n`)

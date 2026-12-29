@@ -1,3 +1,4 @@
+import { sessionClient } from 'kehikot-agent-kit/page/session-client'
 import { answered, ask, follow, ticket } from 'kehikot-module-protocol/client'
 
 import type { Listing } from '../doors.ts'
@@ -20,7 +21,9 @@ export interface Told {
   changes: { at: number; text: string }[]
 }
 
-export interface Api {
+const rows = sessionClient<Listing, ActivityRow, Metered, Notice, SessionsChanged, Stated>()
+
+export interface Api extends Pick<typeof rows, 'detach' | 'deleteOther'>, Partial<Pick<typeof rows, 'rename'>> {
   /** What this place holds: its sessions, the project's others, what is running, and whether the program is there. */
   place(projectPath: string, key: string, projectId?: string | null): Promise<Listing>
   /**
@@ -46,10 +49,6 @@ export interface Api {
    * container — or `null` for nothing. What `/kehikot-here` typed in a conversation assigns to.
    */
   showing?(page: string, at: { projectPath: string; key: string; kehikkoName: string; partNames: string[]; onScreen: boolean } | null): Promise<void>
-  /** Take a session off a place ("Disconnect this conversation"). The session itself is kept. */
-  detach(projectPath: string, key: string, session: string): Promise<void>
-  /** Delete one of the place's other conversations (the agent kit's `deleteExtra`): without `confirm`, only what would be lost. */
-  deleteOther(projectPath: string, key: string, session: string, confirm: boolean, reviewed?: string): Promise<{ outcome: 'ask'; reviewed?: string; lost: string } | { outcome: 'deleted'; said: string } | { outcome: 'refused'; why: string }>
   /**
    * What a conversation of this project was last told by its hooks (its place, the modules around it
    * and the installed ones absent from it), and each change told since: "What this conversation was
@@ -119,12 +118,9 @@ export const api: Api = {
   async showing(page, at) {
     answered(await ask('./api/showing', { body: at ? { page, ...at } : { page } }))
   },
-  async detach(projectPath, key, session) {
-    answered(await ask('./api/detach', { body: { projectPath, key, session } }))
-  },
-  async deleteOther(projectPath, key, session, confirm, reviewed) {
-    return answered(await ask<{ ok: true } & ({ outcome: 'ask'; lost: string } | { outcome: 'deleted'; said: string } | { outcome: 'refused'; why: string })>('./api/delete-other', { body: { projectPath, key, session, confirm, reviewed } }))
-  },
+  rename: rows.rename,
+  detach: rows.detach,
+  deleteOther: rows.deleteOther,
   async told(projectPath, session) {
     return answered(await ask<{ ok: true; told: Told | null }>('./api/told', { query: { projectPath, session }, ticket: true })).told
   },

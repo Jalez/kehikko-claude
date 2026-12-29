@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'rea
 import { NOT_COVERED, type Covered, type FindCount } from 'kehikot-module-protocol/client'
 import { showIsNews, tileItemOf, type ActivityItem, type BoxSize, type FooterItemInput, type HeaderItemInput, type SharedShow } from 'kehikot-module-protocol'
 
-import { held, probeServer, type PressAnswer } from 'kehikot-module-protocol/client'
+import { held, probeServer, type HostEvents, type PressAnswer } from 'kehikot-module-protocol/client'
 import { AgentTile, Cover, coverFor, useFocus, useHost, useServerStanding, useTileSize, type CoverState } from 'kehikot-module-protocol/client/react'
 
 import type { Listing } from '../doors.ts'
@@ -17,7 +17,7 @@ import { ID, NOTICES } from '../ids.ts'
 import type { State } from '../program.ts'
 import { api as realApi, type Api } from './api.ts'
 import { NoConversationBar } from './view/bar.tsx'
-import { AttachmentChoices, DetachRows, detachmentFor, OthersHere, useConversationMenu, type OtherHere } from 'kehikot-agent-kit/page/others-here'
+import { AttachmentChoices, DetachRows, deletionFor, detachmentFor, OthersHere, useConversationActions, useConversationMenu, type OtherHere } from 'kehikot-agent-kit/page/others-here'
 import { ToldPanel } from './view/told.tsx'
 import type { Told } from './api.ts'
 import { DISCONNECT, MAKE_OWN, NOT_CONNECTED, NOT_OPENED, RESUME, TOLD, VIEW, asksLive, connected, disconnectedLine, optionDetail, itemSession, landingStep, resumeToggle, showStep, STATUS_LINE, statusLineToggle, viewHeader, NEW, UNTITLED } from './view/conversations.ts'
@@ -91,7 +91,7 @@ export const TRYING = 'Trying…'
 const remembered = held<string>('kehikot.claude.showing', (stored) => (typeof stored === 'string' && stored ? stored : null))
 
 /** A press on one of this module's header items — or, with `place: 'footer'`, its footer's — as the page takes it. */
-type Press = (press: { item: string; value?: string | boolean; place?: 'header' | 'footer'; carried?: string }) => PressAnswer
+type Press = NonNullable<HostEvents['onPress']>
 
 /**
  * What the page asks of a host beyond being told where it stands: carry a
@@ -456,7 +456,7 @@ export function Sessions({
   const wanting = Boolean(at && here && !installing && !view && step?.do === 'install')
   /* What the place opens, and the others it lists: the ones the strip offers to delete. */
   const opens = here ? decide(here) : null
-  const review = useRef<{ session: string; snapshot?: string } | null>(null)
+  const askDelete = deletionFor(at, api.deleteOther?.bind(api), () => setAgain(n => n + 1))
   const others: OtherHere[] = here
     ? connected(here)
         .filter((one) => one.id !== (opens?.do === 'open' ? opens.session : here.attached?.[0] ?? here.own))
@@ -475,7 +475,8 @@ export function Sessions({
   }, [wordsOnly, onDrawn])
 
   const terminal = Boolean(at && view && !installing)
-  const label = view ? brief((view.session && (labels[view.session] || here?.sessions.find((one) => one.id === view.session)?.label)) || '') : ''
+  const viewedRow = here?.sessions.find(one => one.id === view?.session)
+  const label = view?.session ? brief(viewedRow?.customName || labels[view.session] || viewedRow?.label || '') : ''
   /* What the session on screen is besides this module's own: a view of a background one, a copy, or unchecked. */
   const [keyError, setKeyError] = useState<string | null>(null)
   useEffect(() => setKeyError(null), [view?.n])
@@ -535,7 +536,10 @@ export function Sessions({
   const usable = Boolean(at && here && here.program.found && !here.program.lacks && !installing)
   const rows = usable ? connected(here) : []
   /* What each row says, with what has been said since the list was read. */
-  const worded = rows.map((one) => (labels[one.id] ? { ...one, label: labels[one.id]! } : one))
+  const worded = rows.map(one => ({
+    ...one,
+    label: one.customName || labels[one.id] || one.label,
+  }))
   /* Said after a disconnect, in full, until dismissed or another conversation is connected. */
   const [farewell, setFarewell] = useState<{ place: string; title: string } | null>(null)
   /* The project's setting, read when the project changes. */
@@ -557,11 +561,35 @@ export function Sessions({
   /* Whether the host draws the footer (protocol 2.38.0). Then what is said about the conversation on
      screen — what it is besides this module's own — is the footer's, and the header only chooses. */
   const drawsFooter = hosted?.drawsFooter === true
-  const items = useMemo<HeaderItemInput[]>(
-    () => (usable ? [...viewHeader({ rows: worded, own: here ? here.own : undefined, viewing: view?.session ?? null, viewingLabel: label, viewingElsewhere: Boolean(how) && how?.word !== 'unchecked' && how?.word !== LEFT_OUT, now: Date.now() }), ...workingItem(worded, view?.session ?? null, states, UNTITLED), ...resumeToggle(resumeOn), ...statusLineToggle(statusLineOn)] : []),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [usable, JSON.stringify(workingItem(worded, view?.session ?? null, states, UNTITLED)), JSON.stringify(worded.map((one) => [one.id, one.label, one.state ?? '', one.lastActive, one.running, one.elsewhere ?? null, one.as ?? null])), here?.own, view?.session, label, how?.word, resumeOn, statusLineOn],
-  )
+  const detach = at && id !== null ? detachmentFor(at, api.detach.bind(api), session => {
+    const saved = remembered.at(projectOf(at))
+    if (saved.read(at.key) === session) saved.keep(at.key, null)
+    if (view?.session === session) {
+      drop(view.n)
+      setListing(current => current?.id === id ? null : current)
+    }
+    setBlocked(current => current?.place === id && current.session === session ? null : current)
+    if (!view || view.session === session) setFarewell({ place: id, title: worded.find(one => one.id === session)?.label || session })
+    setAgain(n => n + 1)
+  }) : null
+  const actions = useConversationActions({
+    at: usable && !cover ? at : null, rows: worded, api,
+    detach: async (session, proof) => {
+      if (!detach) throw new Error('Refresh the conversation list.')
+      await detach(session, proof)
+    },
+    refresh: () => setAgain(n => n + 1),
+  })
+  const items: HeaderItemInput[] = usable ? [
+    ...viewHeader({
+      rows: worded, optionAction: actions.option, own: here?.own,
+      viewing: view?.session ?? null, viewingLabel: label,
+      viewingElsewhere: Boolean(how) && how?.word !== 'unchecked' && how?.word !== LEFT_OUT,
+      now: Date.now(),
+    }),
+    ...workingItem(worded, view?.session ?? null, states, UNTITLED),
+    ...resumeToggle(resumeOn), ...statusLineToggle(statusLineOn),
+  ] : []
   const lineShown = Boolean(terminal && view && view.session && !ended && !cover && standingNow?.at === 'live')
   /* What the last Compact or Clear came to, for the view it was pressed in, for a while. */
   const [footSaid, setFootSaid] = useState<{ n: number; text: string } | null>(null)
@@ -657,15 +685,6 @@ export function Sessions({
       .then((told) => setToldOpen((was) => (was?.session === session ? { session, told, error: null } : was)))
       .catch((error: unknown) => setToldOpen((was) => (was?.session === session ? { session, told: null, error: error instanceof Error ? error.message : String(error) } : was)))
   }
-  const detach = at && id !== null ? detachmentFor(at, api.detach.bind(api), session => {
-    const saved = remembered.at(projectOf(at))
-    if (saved.read(at.key) === session) saved.keep(at.key, null)
-    if (view?.session === session) drop(view.n)
-    setListing(current => current?.id === id ? null : current)
-    setBlocked(current => current?.place === id && current.session === session ? null : current)
-    if (!view || view.session === session) setFarewell({ place: id, title: worded.find(one => one.id === session)?.label || session })
-    setAgain(n => n + 1)
-  }) : null
   const scope = JSON.stringify([at?.projectPath, at?.key, id, cover, view?.session, here?.attached, here?.own, here?.current,
     here?.sessions.map(one => [one.id, one.missing, one.task])])
   const manageable = Boolean(at && here && !cover && !installing)
@@ -687,7 +706,9 @@ export function Sessions({
   const makeOwn = (session: string) => ask('Keep', session)
   const requestDetach = (session: string) => ask('Detach', session)
   if (hosted) {
-    hosted.presses.current = ({ item, value, place, carried }) => {
+    hosted.presses.current = press => {
+      if (actions.handles(press)) return actions.press(press)
+      const { item, value, place, carried } = press
       if (place !== 'footer' && item === menu.item.id) {
         if (!manageable) return 'Refresh the conversation list.'
         menu.toggle()
@@ -771,13 +792,8 @@ export function Sessions({
               others={others}
               Button={Button}
               onOpen={session => open(session)}
-              ask={async (session, confirm) => {
-                const snapshot = confirm && review.current?.session === session ? review.current.snapshot : undefined
-                const answer = await api.deleteOther(at.projectPath, at.key, session, confirm, snapshot)
-                review.current = answer.outcome === 'ask' ? { session, snapshot: answer.reviewed } : null
-                if (answer.outcome === 'deleted') setAgain(n => n + 1)
-                return answer
-              }}
+              key={id}
+              ask={askDelete}
             />
           )}
 

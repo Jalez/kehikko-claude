@@ -9,7 +9,7 @@ export { readPlaces, primePlaces, readSettings, readRefusedFolders, writeSetting
 export const {
   sessionsAt, recordedIds, attach, rekey, follow, stayDetached,
   homeOf, placeAt, ownOf, isPlaceless, byToken, unassigned,
-  ignore, born, assign, sighted, tokenFor, detach,
+  ignore, born, assign, sighted, tokenFor, detach, rename,
   disconnect, note, markSession, markSessions, readsOnly, startedForSpace,
   recordedFolder,
 } = sessionRecords(ID, { readPlaces, change }, { retireIds: true, durableViews: true, explicitHomeOnly: true })
