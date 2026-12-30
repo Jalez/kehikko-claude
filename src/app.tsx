@@ -16,7 +16,7 @@ import type { Limits } from '../usage.ts'
 import { ID, NOTICES } from '../ids.ts'
 import type { State } from '../program.ts'
 import { api as realApi, type Api } from './api.ts'
-import { AttachmentRecovery, unavailableAttachment } from './view/attachment-recovery.tsx'
+import { ResumeAttachment, resumeChoice, unavailableAttachment } from './view/attachment-recovery.tsx'
 import { NoConversationBar } from './view/bar.tsx'
 import { AttachmentChoices, DetachRows, deletionFor, detachmentFor, OthersHere, useConversationActions, useConversationMenu, type OtherHere } from 'kehikot-agent-kit/page/others-here'
 import { ToldPanel } from './view/told.tsx'
@@ -463,30 +463,32 @@ export function Sessions({
   const leftAlone = Boolean(at && here && !installing && stuck?.left)
   const stuckLabel = stuck ? labels[stuck.session] || [...(here?.sessions ?? []), ...(here?.others ?? [])].find((one) => one.id === stuck.session)?.label || '' : ''
   const wanting = Boolean(at && here && !installing && !view && step?.do === 'install')
-  /* What the place opens, and the others it lists: the ones the strip offers to delete. */
-  const opens = here ? decide(here) : null
-  const askDelete = deletionFor(at, api.deleteOther?.bind(api), () => setAgain(n => n + 1))
+  // A conflict has no default opener. Only the recorded owner is protected from Delete.
+  const askDelete = deletionFor(at, api.deleteOther?.bind(api), () => {
+    if (!view && id) setAwaitingOpen(id)
+    setAgain(n => n + 1)
+  })
   const others: OtherHere[] = here
     ? connected(here)
-        .filter((one) => one.id !== (opens?.do === 'open' ? opens.session : here.attached?.[0] ?? here.own))
+        .filter((one) => one.id !== here.own)
         .map((one) => ({
           id: one.id,
           title: one.label,
-          detail: [one.origin, optionDetail(one, Date.now())].filter(Boolean).join(" · "),
+          detail: [one.id, one.origin, optionDetail(one, Date.now())].filter(Boolean).join(" · "),
           busy: null,
         }))
     : []
 
   /* Drawn without a terminal (protocol 2.70.0): what is on screen is words, not a session to wait for. */
   useEffect(() => {
-    if (view || !paused) setAwaitingOpen(null)
-  }, [view, paused])
+    if (!paused || (view && !ended)) setAwaitingOpen(null)
+  }, [view, ended, paused])
   const conflict = (here?.attached?.length ?? 0) > 1
   const missingAttachment = here && unavailableAttachment(here)
   const changedOwner = ended && here?.attached?.length === 1 && here.attached[0] !== view?.session
   const recoverAttachments = Boolean(!cover && !installing && !wanting && !stuck && here && (here.attached?.length ?? 0) > 0 &&
     ((!view && (conflict || missingAttachment || paused)) || (ended && (conflict || missingAttachment || changedOwner))))
-  const wordsOnly = Boolean((cover && cover !== 'waiting' && !(view || installing)) || (!cover && at && refusal && !view) || wanting || questioning || leftAlone || recoverAttachments)
+  const wordsOnly = Boolean((!view && step?.do === 'unavailable') || (cover && cover !== 'waiting' && !(view || installing)) || (!cover && at && refusal && !view) || wanting || questioning || leftAlone || recoverAttachments)
   useEffect(() => {
     if (wordsOnly) onDrawn?.()
   }, [wordsOnly, onDrawn])
@@ -585,7 +587,7 @@ export function Sessions({
     if (saved.read(at.key) === session) saved.keep(at.key, null)
     const now = selected.current
     if (now.id !== id) return
-    if (!now.view || now.view.session === session || now.ended) {
+    if (!now.view || now.view.session === session) {
       setAwaitingOpen(id)
       if (now.view) now.drop(now.view.n)
       setListing(current => current?.id === id ? null : current)
@@ -708,11 +710,25 @@ export function Sessions({
       .then((told) => setToldOpen((was) => (was?.session === session ? { session, told, error: null } : was)))
       .catch((error: unknown) => setToldOpen((was) => (was?.session === session ? { session, told: null, error: error instanceof Error ? error.message : String(error) } : was)))
   }
-  const scope = JSON.stringify([at?.projectPath, at?.key, id, cover, view?.session, here?.attached, here?.own, here?.current,
+  const scope = JSON.stringify([at?.projectPath, at?.key, id, cover, view?.n, view?.session, here?.attached, here?.own, here?.current,
     here?.sessions.map(one => [one.id, one.missing, one.task])])
   const manageable = Boolean(at && here && !cover && !installing)
   const menu = useConversationMenu(scope, manageable)
-  const header = [...items, ...(manageable ? [menu.item] : []), ...controls]
+  const management = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const panel = management.current
+    if (!menu.open || !panel) return
+    // Kit inserts Delete review below the clicked row and refusals above the list.
+    const observer = new MutationObserver(() => {
+      const feedback = panel.querySelector('[data-delete-confirm], [data-others-said]')
+      feedback?.scrollIntoView({ block: 'nearest' })
+    })
+    observer.observe(panel, { childList: true, subtree: true })
+    return () => observer.disconnect()
+  }, [menu.open])
+  const resumeTarget = manageable && recoverAttachments && here ? resumeChoice(here) : null
+  const header: HeaderItemInput[] = [...items, ...(manageable ? [menu.item] : []), ...controls]
+  if (resumeTarget) header.push({ kind: 'run', id: FOOT.RESUME, label: 'Resume', icon: 'play', disabled: resumeTarget.why })
   const headerSaid = JSON.stringify(header)
   useEffect(() => {
     hosted?.header(header)
@@ -727,6 +743,8 @@ export function Sessions({
       }
     }
     try {
+      // A sessions event can deliver the new listing before the POST returns.
+      if (!view || ended) setAwaitingOpen(id)
       await keepConversation(api, at, here.attached, session)
     } finally {
       setAgain(n => n + 1)
@@ -738,10 +756,15 @@ export function Sessions({
     hosted.presses.current = press => {
       if (actions.handles(press)) return actions.press(press)
       const { item, value, place, carried } = press
+      if (item === FOOT.RESUME && resumeTarget) {
+        if (!resumeTarget.id) return resumeTarget.why ?? 'Review attachments in Manage conversations.'
+        menu.close()
+        open(resumeTarget.id)
+        return true
+      }
       if ((conflict || missingAttachment) && ((item === VIEW && value === NEW) || item === FOOT.START_NEW || item === FOOT.RESUME)) {
-        if (!menu.open) menu.toggle()
         setAgain(n => n + 1)
-        return conflict ? 'Choose which conversation to keep attached first.' : 'The attached conversation is unavailable here.'
+        return 'Open Manage conversations to review attachments.'
       }
       if (place !== 'footer' && item === menu.item.id) {
         if (!manageable) return 'Refresh the conversation list.'
@@ -814,22 +837,57 @@ export function Sessions({
         </div>
       )}
       {!hosted && manageable && !menu.open && <button type="button" onClick={menu.toggle}>{menu.item.label}</button>}
-      {recoverAttachments && here && detach && !menu.open && (
-        <AttachmentRecovery listing={here} keep={makeOwn} resume={session => open(session)} detach={detach} recovery={recovery} requestDetach={requestDetach} />
+      {!view && !menu.open && manageable && (recoverAttachments || questioning || leftAlone || step?.do === 'unavailable') && (
+        <p role="status" className="text-muted-foreground p-3 text-xs">Open Manage conversations in the header.</p>
       )}
       {menu.open && (
-        <section aria-label="Manage conversations" className="max-h-[50%] shrink-0 overflow-auto">
+        <section aria-label="Manage conversations" ref={management} className="max-h-[50%] shrink-0 overflow-auto">
           <button type="button" autoFocus onClick={menu.close}>Close conversation controls</button>
+          {recoverAttachments && here && <ResumeAttachment listing={here} resume={session => { menu.close(); open(session) }} />}
+          {/* A session another process has open: nothing was started, and the two answers are put in
+              words where the terminal would be. */}
+          {questioning && here && stuck && (
+            <div className="min-h-0 flex-1">
+              <ElsewhereQuestion
+                said={elsewhereSaid(here.program.name, stuckLabel, stuck.there, Date.now())}
+                kind={stuck.there?.kind}
+                leave={LEAVE}
+                copy={COPY}
+                onLeave={() => {
+                  if (at) answers.keep(projectOf(at), stuck.session, answerFor('leave', stuck.there))
+                  setBlocked((was) => (was ? { ...was, left: true } : was))
+                  setAgain((n) => n + 1)
+                }}
+                onCopy={() => copyHere(stuck)}
+              />
+            </div>
+          )}
+
+          {/* "Leave it": nothing was started and nothing is on screen. One quiet line says where the
+              conversation is, with two plain actions; the place opens nothing by itself while the same
+              process has it. */}
+          {leftAlone && here && stuck && (
+            <div className="text-muted-foreground flex flex-wrap items-baseline gap-x-3 gap-y-1 px-3 py-2 text-xs" data-left-alone>
+              <span className="min-w-0">{leftSaid(here.program.name, stuckLabel ? brief(stuckLabel, 60) : '', stuck.there)}</span>
+              <button type="button" className="hover:text-foreground underline-offset-2 hover:underline" data-left-action="copy" title={COPY.means} onClick={() => copyHere(stuck)}>
+                {COPY_HERE}
+              </button>
+              <button type="button" className="hover:text-foreground underline-offset-2 hover:underline" data-left-action="new" onClick={() => open(null, false, true)}>
+                {NEW_HERE}
+              </button>
+            </div>
+          )}
+
           {!cover && here && detach && <DetachRows key={id} recovery={recovery} listing={here} Button={Button} detach={detach} requestDetach={requestDetach} />}
           {unconnected && <NoConversationBar started={startedHere} />}
           {/* The place's other conversations, besides the one it opens: each with a Delete that asks once (the agent kit's). */}
           {at && here && api.assign && <AttachmentChoices listing={here} keep={makeOwn} requestKeep={makeOwn} />}
-          {at && here && (here.attached?.length ?? 0) <= 1 && others.length > 0 && (
+          {at && here && others.length > 0 && (
             <OthersHere
               others={others}
               Button={Button}
-              onOpen={session => open(session)}
-              key={id}
+              onOpen={conflict || missingAttachment ? undefined : session => { menu.close(); open(session) }}
+              key={scope}
               ask={askDelete}
             />
           )}
@@ -868,40 +926,6 @@ export function Sessions({
           >
             {here.program.lacks ? 'Update' : 'Install'}
           </Button>
-        </div>
-      )}
-
-      {/* A session another process has open: nothing was started, and the two answers are put in
-          words where the terminal would be. */}
-      {questioning && here && stuck && (
-        <div className="min-h-0 flex-1">
-          <ElsewhereQuestion
-            said={elsewhereSaid(here.program.name, stuckLabel, stuck.there, Date.now())}
-            kind={stuck.there?.kind}
-            leave={LEAVE}
-            copy={COPY}
-            onLeave={() => {
-              if (at) answers.keep(projectOf(at), stuck.session, answerFor('leave', stuck.there))
-              setBlocked((was) => (was ? { ...was, left: true } : was))
-              setAgain((n) => n + 1)
-            }}
-            onCopy={() => copyHere(stuck)}
-          />
-        </div>
-      )}
-
-      {/* "Leave it": nothing was started and nothing is on screen. One quiet line says where the
-          conversation is, with two plain actions; the place opens nothing by itself while the same
-          process has it. */}
-      {leftAlone && here && stuck && (
-        <div className="text-muted-foreground flex flex-wrap items-baseline gap-x-3 gap-y-1 px-3 py-2 text-xs" data-left-alone>
-          <span className="min-w-0">{leftSaid(here.program.name, stuckLabel ? brief(stuckLabel, 60) : '', stuck.there)}</span>
-          <button type="button" className="hover:text-foreground underline-offset-2 hover:underline" data-left-action="copy" title={COPY.means} onClick={() => copyHere(stuck)}>
-            {COPY_HERE}
-          </button>
-          <button type="button" className="hover:text-foreground underline-offset-2 hover:underline" data-left-action="new" onClick={() => open(null, false, true)}>
-            {NEW_HERE}
-          </button>
         </div>
       )}
 
@@ -992,11 +1016,7 @@ export function Sessions({
                 shown={shown}
                 covered={shown ? covered : undefined}
                 watched={visible && one.n === view?.n}
-                onStanding={(next) => {
-                  stood(one, next)
-                  // A stale New can fail after another page changed the attachment set.
-                  if (next.at === 'closed' && next.code === 4403 && shown) setAgain(n => n + 1)
-                }}
+                onStanding={next => stood(one, next)}
                 onSaid={(heard) => said(one, heard)}
                 {...(shown ? { commands, typer, finder, onFound, ...(goTo ? { lander: goTo.lander } : {}) } : {})}
                 onDrawn={onDrawn}
