@@ -36,6 +36,7 @@ try {
     import {Sessions} from '/${entry}'
     window.calls=[]
     let ids=['A','B','C']
+    let owner='B'
     window.reorder=()=>{ids=ids.slice().reverse(); refresh()}
     const api={
       feed:(_, callbacks)=>{ window.refresh=()=>callbacks.sessions() },
@@ -47,14 +48,14 @@ try {
         ids=ids.filter(id=>id!==args[2])
         return {outcome:'deleted',said:'Removed'}
       },
-      place:async()=>({attached:ids,own:'B',current:'B',others:[],sessions:[
+      place:async(_, key)=>({attached:ids,own:key==='cold'?null:owner,current:key==='cold'?null:owner,others:[],sessions:[
         {id:'A',label:'Old task',task:true},{id:'B',label:'Parent'},{id:'C',label:'Other'}].filter(row=>ids.includes(row.id)).sort((a,b)=>ids.indexOf(a.id)-ids.indexOf(b.id)),program:{found:true,looked:[]}}),
       assign:async(...args)=>{ calls.push(args); if(calls.length===1) throw Error('Attachments changed'); ids=['B'] }
     }
     const root=ReactDOM.createRoot(document.querySelector('#root'))
     window.show=key=>root.render(React.createElement(Sessions,{theme:'light',at:{projectPath:'/project',projectId:null,key,kehikkoId:null,partNames:{},parts:[],epic:null},api}))
-    window.conflict=()=>{ids=['A','B','C']; refresh()}
-    show('root')
+    window.conflict=()=>{ids=['A','B','C']; owner=null; refresh()}
+    show('cold')
   </script>`}))
   await page.goto('http://127.0.0.1:'+host.address().port)
   const frame=page.frames()[1]
@@ -66,6 +67,9 @@ try {
   await recovery.filter({ hasText: 'More than one conversation is attached.' }).waitFor()
   await recovery.getByText('Open Manage conversations in the header.').waitFor()
   assert.equal(await frame.locator('[data-detach]').count(),0)
+  assert.equal(await frame.evaluate(() => Boolean(window.term)), false)
+  await frame.evaluate(() => window.show('root'))
+  await button('Manage conversations').waitFor()
   await manage()
   assert(await button(/Task.*Old task/).isDisabled())
   await choose()
