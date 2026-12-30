@@ -471,6 +471,7 @@ export function Sessions({
   const others: OtherHere[] = here
     ? connected(here)
         .filter((one) => one.id !== here.own)
+        .sort((a, b) => a.id.localeCompare(b.id))
         .map((one) => ({
           id: one.id,
           title: one.label,
@@ -710,8 +711,9 @@ export function Sessions({
       .then((told) => setToldOpen((was) => (was?.session === session ? { session, told, error: null } : was)))
       .catch((error: unknown) => setToldOpen((was) => (was?.session === session ? { session, told: null, error: error instanceof Error ? error.message : String(error) } : was)))
   }
-  const scope = JSON.stringify([at?.projectPath, at?.key, id, cover, view?.n, view?.session, here?.attached, here?.own, here?.current,
-    here?.sessions.map(one => [one.id, one.missing, one.task])])
+  // A refresh may reorder the same members while confirmation is pending.
+  const scope = JSON.stringify([at?.projectPath, at?.key, id, cover, view?.n, view?.session, here?.attached?.slice().sort(), here?.own, here?.current,
+    here?.sessions.map(one => [one.id, one.missing, one.task]).sort()])
   const manageable = Boolean(at && here && !cover && !installing)
   const menu = useConversationMenu(scope, manageable)
   const management = useRef<HTMLElement>(null)
