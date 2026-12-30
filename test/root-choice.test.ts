@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test'
 import { ClaudeWorld } from '../behaviour/world.ts'
 import { answer, type Listing } from '../doors.ts'
-import { TICKET } from '../live.ts'
+import { Runs, headless, TICKET } from '../live.ts'
 import { placeKey } from '../place.ts'
-import { recordFile } from '../program.ts'
+import { PROGRAM, recordFile } from '../program.ts'
 import { born, flushRecord, readPlaces } from '../record.ts'
 import { change } from '../recordStorage.ts'
 import { decide, keepConversation } from '../src/view/places.ts'
@@ -45,6 +45,20 @@ test('Root restores its personal owner alongside a historic task and refuses sta
     expect(listing.current).toBe(b)
     expect(listing.own).toBe(b)
     expect(decide(listing, b).do).toBe('unavailable')
+    // New and a blind Resume of its closed, sessionless view issue the same request.
+    let starts = 0
+    const runs = new Runs({ program: { ...PROGRAM, active: async () => ({ known: true, active: [] }) },
+      port: () => 9, doors: async () => [], place: async () => null, screen: headless, every: null, watchEvery: null, meterEvery: null,
+      spawn: () => { starts++
+        return { pid: 0, write() {}, resize() {}, kill() {}, onData() {}, onExit() {} } } })
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await runs.open({
+        what: 'session', projectPath, place: { ...root, kehikkoName: 'Root' }, session: null, cols: 80, rows: 24,
+      }, { say() {}, output() {}, close() {} })
+      expect(result).toMatchObject({ code: 4403, why: expect.stringContaining('more than one is attached') })
+    }
+    expect((await readListing()).attached).toEqual(attached)
+    expect(starts).toBe(0)
     await keep(attached!, b)
     await expect(keep(attached!, b)).rejects.toThrow('Review again')
     const saved = readPlaces(projectPath)
@@ -53,5 +67,11 @@ test('Root restores its personal owner alongside a historic task and refuses sta
     expect(saved.value.sessions[a]?.detached).toBeTruthy()
     expect(await recordFile(projectPath, a)).toBeTruthy()
     expect(decide(await readListing(), a)).toEqual({ do: 'open', session: b })
+    const resumed = await runs.open({
+      what: 'session', projectPath, place: { ...root, kehikkoName: 'Root' }, session: b, cols: 80, rows: 24,
+    }, { say() {}, output() {}, close() {} })
+    if ('code' in resumed) throw new Error(resumed.why)
+    expect(starts).toBe(1)
+    expect(runs.find(b)).toBeTruthy()
   } finally { flushRecord(); await world.end() }
 })
