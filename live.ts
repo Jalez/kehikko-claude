@@ -1152,17 +1152,27 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
     const folder = resumeFolder(projectPath, pending.cwd === projectPath ? null : pending.cwd, checkFolder(projectPath))
     if (!folder.ok || folder.cwd !== pending.cwd) return refused()
     const running = await this.running(file)
-    const matches = running.known ? running.active.filter(job => job.session === pending.session || job.handle === pending.handle) : []
+    if (!running.known) return refused()
+    const matches = running.active.filter(job => job.session === pending.session || job.handle === pending.handle)
     const active = matches[0]
-    if (matches.length !== 1 || !active || active.kind !== 'background' || active.session !== pending.session ||
-        active.handle !== pending.handle || pending.active.handle !== pending.handle ||
-        active.startedAt !== pending.active.startedAt || active.pid !== pending.active.pid ||
-        active.cwd !== pending.active.cwd || active.cwd !== pending.cwd) return refused()
+    if (active) {
+      if (matches.length !== 1 || active.kind !== 'background' || active.session !== pending.session ||
+          active.handle !== pending.handle || pending.active.handle !== pending.handle ||
+          active.startedAt !== pending.active.startedAt || active.pid !== pending.active.pid ||
+          active.cwd !== pending.active.cwd || active.cwd !== pending.cwd) return refused()
+    } else {
+      // A missing job alone cannot tell us where the conversation went.
+      if (await this.head(projectPath, source, running) !== pending.session) return refused()
+      const current = await this.running(file)
+      if (!current.known || current.active.some(job => job.session === source ||
+          job.session === pending.session || job.handle === pending.handle)) return refused()
+    }
 
     const moved = this.followBackground(projectPath, source, pending)
     if (!moved.ok) return { code: CLOSED.refused, why: moved.error }
     this.markBackground(projectPath, pending.session, pending.folders)
     this.backgroundHandoffs.delete(JSON.stringify([projectPath, source]))
+    if (!active) return { code: CLOSED.refused, why: 'Claude’s background copy ended. Open the continued conversation to resume it.' }
     return { ...pending, active }
   }
 

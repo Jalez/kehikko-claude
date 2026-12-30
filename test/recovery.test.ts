@@ -160,7 +160,7 @@ test('ticketed restart hands Root its own config and a new daemon process reatta
   }
 })
 
-test.each(['competing attachment', 'refile during launch'])(
+test.each(['competing attachment', 'refile during launch', 'ended copy'])(
   'a refused background handoff never launches a second copy before the transcript catches up (%s)',
   async (scenario) => {
     const { Runs } = await import('../live.ts')
@@ -181,6 +181,7 @@ test.each(['competing attachment', 'refile during launch'])(
     }, true)
     if (!attached.ok) throw new Error(attached.error)
     let active: Active[] = []
+    let marker = false
     let launches = 0
     let stops = 0
     const views: string[][] = []
@@ -192,8 +193,10 @@ test.each(['competing attachment', 'refile during launch'])(
         supports: async () => ({ ok: true, missing: null, tells: false, lists: true, names: false, configures: false, plugins: false, backgrounds: true }),
         active: async () => ({ known: true, active }),
         settled: async (_, session) => session === id ? id : null,
-        // No transcript points at the new id yet.
-        sessions: async () => [],
+        sessions: async () => marker ? [
+          { id, label: '', lastActive: 1, next: [destination] },
+          { id: destination, label: '', lastActive: 2 },
+        ] : [],
         topOf: async () => null,
         stop: async () => { stops++; return true },
         background: async () => {
@@ -252,13 +255,21 @@ test.each(['competing attachment', 'refile during launch'])(
         expect('code' in refused && refused.why).toContain('could not be verified')
         expect(readPlaces(projectPath)).toEqual(cleared)
       }
-      active = [job]
-      const joined = await open()
-      if ('code' in joined) throw new Error(joined.why)
-      expect(joined.settled).toBe(destination)
-      expect(joined.owned).toBe(true)
-      expect(joined.token).toBe(cleared.value.sessions[id]!.token ?? null)
-      expect(views).toEqual([PROGRAM.attach(job.handle!)])
+      if (scenario === 'ended copy') {
+        marker = true
+        active = []
+        const ended = await open()
+        expect('code' in ended && ended.why).toContain('background copy ended')
+        expect(views).toEqual([])
+      } else {
+        active = [job]
+        const joined = await open()
+        if ('code' in joined) throw new Error(joined.why)
+        expect(joined.settled).toBe(destination)
+        expect(joined.owned).toBe(true)
+        expect(joined.token).toBe(cleared.value.sessions[id]!.token ?? null)
+        expect(views).toEqual([PROGRAM.attach(job.handle!)])
+      }
       expect(launches).toBe(1)
       expect(stops).toBe(0)
       const after = readPlaces(projectPath)
