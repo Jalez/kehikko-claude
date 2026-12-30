@@ -39,3 +39,12 @@ test('Manage conversations keeps recovery and session controls without repeating
   }
   expect(menu).not.toMatch(/Pending decisions|decisions\.map|\.question\b/)
 })
+
+test('only explicit management opens lists, including after refusal or reconnect', async () => {
+  const page = await Bun.file(new URL('../src/app.tsx', import.meta.url)).text()
+  expect(page.match(/menu\.toggle\(\)/g)).toHaveLength(1)
+  expect(page).toMatch(/item === menu.item.id\) \{[^}]*menu\.toggle\(\)/)
+  const chat = page.replace(/\{menu.open && \(\s*<section aria-label="Manage conversations"[\s\S]*?<\/section>/, '')
+  expect(chat).not.toMatch(/<(AttachmentRecovery|ResumeAttachment|AttachmentChoices|DetachRows|OthersHere|ElsewhereQuestion)\b/)
+  expect(chat).toContain('open(resumeTarget.id)')
+})

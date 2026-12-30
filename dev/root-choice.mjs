@@ -35,11 +35,19 @@ try {
     import {Sessions} from '/${entry}'
     window.calls=[]
     let ids=['A','B']
+    window.reorder=()=>{ids=ids.slice().reverse(); refresh()}
     const api={
       feed:(_, callbacks)=>{ window.refresh=()=>callbacks.sessions() },
-      rekey:async()=>({}),detach:async()=>{},
+      rekey:async()=>({}),
+      detach:async(...args)=>{ calls.push(args); ids=ids.filter(id=>id!==args[2]) },
+      deleteOther:async(...args)=>{
+        calls.push(args)
+        if (!args[3]) return {outcome:'ask',lost:'Remove A?',reviewed:'review-A'}
+        ids=ids.filter(id=>id!==args[2])
+        return {outcome:'deleted',said:'Removed'}
+      },
       place:async()=>({attached:ids,own:'B',current:'B',others:[],sessions:[
-        {id:'A',label:'Old task',task:true},{id:'B',label:'Parent'}].filter(row=>ids.includes(row.id)),program:{found:true,looked:[]}}),
+        {id:'A',label:'Old task',task:true},{id:'B',label:'Parent'}].filter(row=>ids.includes(row.id)).sort((a,b)=>ids.indexOf(a.id)-ids.indexOf(b.id)),program:{found:true,looked:[]}}),
       assign:async(...args)=>{ calls.push(args); if(calls.length===1) throw Error('Attachments changed'); ids=['B'] }
     }
     const root=ReactDOM.createRoot(document.querySelector('#root'))
@@ -51,6 +59,10 @@ try {
   const frame=page.frames()[1]
   const button=name=>frame.getByRole('button',{name})
   const choose=()=>button(/Current · Own.*Parent/).click()
+  const manage=()=>button('Manage conversations').click()
+  await button('Manage conversations').waitFor()
+  assert.equal(await frame.locator('[data-detach]').count(),0)
+  await manage()
   assert(await button(/Task.*Old task/).isDisabled())
   await choose()
   assert.deepEqual(await frame.evaluate(()=>window.calls),[])
@@ -59,14 +71,22 @@ try {
   await frame.evaluate(() => window.show('other'))
   await button('Cancel').waitFor({ state: 'hidden' })
   await frame.evaluate(() => window.show('root'))
+  await manage()
   await choose()
   await button('Keep B').click()
   await frame.getByRole('alert').filter({ hasText: 'Attachments changed' }).waitFor()
   assert.deepEqual(await frame.evaluate(() => window.calls), [['/project', 'root', 'B', true, undefined, ['A', 'B']]])
+  await frame.evaluate(() => window.reorder())
+  await frame.waitForFunction(() => document.querySelector('[data-detach]')?.title.includes('Detach B'))
+  await frame.getByRole('alert').filter({ hasText: 'Attachments changed' }).waitFor()
   assert.equal(await frame.evaluate(() => Boolean(window.term)), false)
   await button('Cancel').click()
   await choose()
   await button('Keep B').click()
+  await button('Manage conversations').waitFor()
+  assert.equal(await frame.evaluate(() => Boolean(window.term)), false)
+  await manage()
+  await button(/Resume Parent/).click()
   await frame.waitForFunction(() => window.term?.target.session === 'B')
   await frame.evaluate(() => window.term.onStanding({ at:'closed', code:1000, why:'Stopped' }))
   await button('Resume').click()
@@ -77,9 +97,33 @@ try {
     window.liveView=document.querySelector('[data-view="B"]')
     window.conflict()
   })
-  await button('Manage conversations').click()
+  await frame.evaluate(() => window.term.onStanding({ at:'closed', code:4403, why:'Attachments changed' }))
+  await frame.locator('[data-ended]').waitFor({state:'hidden'})
+  assert.equal(await frame.locator('[data-detach]').count(),0)
+  await manage()
   await button(/Task.*Old task/).waitFor()
   assert(await frame.evaluate(() => window.liveView?.isConnected && window.calls.length === 2))
+  await frame.getByTitle('Detach A and keep history').click()
+  await frame.evaluate(() => window.reorder())
+  await frame.waitForFunction(() => document.querySelector('[data-detach]')?.title.includes('Detach B'))
+  await button(/^Detach A$/).click()
+  await button('Manage conversations').waitFor()
+  assert.deepEqual(await frame.evaluate(() => window.calls.at(-1)), ['/project','root','A'])
+  assert(await frame.evaluate(() => window.liveView.isConnected))
+  await frame.evaluate(() => window.conflict())
+  await frame.locator('[data-ended]').waitFor({state:'hidden'})
+  await manage()
+  await frame.locator('[data-others-toggle]').click()
+  await frame.locator('[data-other="A"] [data-delete-other]').click()
+  await frame.getByRole('alertdialog').waitFor()
+  await frame.evaluate(() => window.reorder())
+  await frame.waitForFunction(() => document.querySelector('[data-detach]')?.title.includes('Detach B'))
+  await frame.locator('[data-delete-yes]').click()
+  await button('Manage conversations').waitFor()
+  assert.deepEqual(await frame.evaluate(() => window.calls.slice(-2)), [
+    ['/project','root','A',false,undefined], ['/project','root','A',true,'review-A'],
+  ])
+  assert(await frame.evaluate(() => window.liveView.isConnected))
   assert.deepEqual(errors, [])
 } finally {
   await browser.close()
