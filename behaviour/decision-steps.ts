@@ -71,6 +71,9 @@ async function questions(w: ClaudeWorld) {
       const report = { ...message, from: { ...message.from, person: false }, body: `reply ${await code(first)} Yes` }
       const framed = typedMessages([report])
       expect(await runs.deliver(session, framed, [report])).toBe('submitted')
+      // The simulated clock advances through the turn, but the terminal releases keys on a real timer.
+      for (let n = 0; live.holding && n < 100; n++) await Bun.sleep(10)
+      expect(live.holding).toBeNull()
       await chat(framed)
       time += 1000
       signal('UserPromptSubmit')

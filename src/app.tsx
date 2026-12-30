@@ -582,6 +582,7 @@ export function Sessions({
   })
   const items: HeaderItemInput[] = usable ? [
     ...viewHeader({
+      ...(!view && { choosing: true }),
       rows: worded, optionAction: actions.option, own: here?.own,
       viewing: view?.session ?? null, viewingLabel: label,
       viewingElsewhere: Boolean(how) && how?.word !== 'unchecked' && how?.word !== LEFT_OUT,

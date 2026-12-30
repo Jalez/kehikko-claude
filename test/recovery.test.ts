@@ -147,4 +147,14 @@ test('ticketed restart hands Root its own config and a new daemon process reatta
   expect(third.token).toBe(second.token)
   expect(launches).toBe(1)
   replaced.endAll()
+  for (const jobs of [[{ ...job, cwd: scratch() }], [job, { ...job, pid: 99, handle: 'other' }]]) {
+    active = jobs
+    const uncertain = make()
+    const view = await open(uncertain)
+    if (!('code' in view)) {
+      expect(view.token).toBeNull()
+      expect(view.owned).toBe(false)
+    }
+    uncertain.endAll()
+  }
 })
