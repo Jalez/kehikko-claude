@@ -177,7 +177,7 @@ test.each(['competing attachment', 'refile during launch'])(
       delete entry.own
       delete entry.current
       entry.sessions.push(beside)
-      record.sessions[beside] = {}
+      record.sessions[beside] = { added: new Date().toISOString(), label: '', lastActive: null }
     }, true)
     if (!attached.ok) throw new Error(attached.error)
     let active: Active[] = []
@@ -257,7 +257,7 @@ test.each(['competing attachment', 'refile during launch'])(
       if ('code' in joined) throw new Error(joined.why)
       expect(joined.settled).toBe(destination)
       expect(joined.owned).toBe(true)
-      expect(joined.token).toBe(cleared.value.sessions[id]!.token)
+      expect(joined.token).toBe(cleared.value.sessions[id]!.token ?? null)
       expect(views).toEqual([PROGRAM.attach(job.handle!)])
       expect(launches).toBe(1)
       expect(stops).toBe(0)
