@@ -1162,7 +1162,9 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
           (pending.active.pid !== null && active.pid !== pending.active.pid)) return refused()
     } else {
       // A missing job alone cannot tell us where the conversation went.
-      if (await this.head(projectPath, source, running) !== pending.session) return refused()
+      const records = await this.program.sessions(projectPath, [source, pending.session])
+      const previous = records.find(record => record.id === source)
+      if (!previous?.next?.includes(pending.session) || !records.some(record => record.id === pending.session)) return refused()
       const current = await this.running(file)
       if (!current.known || current.active.some(job => job.session === source ||
           job.session === pending.session || job.handle === pending.handle)) return refused()

@@ -194,8 +194,8 @@ test.each(['competing attachment', 'refile during launch', 'ended copy'])(
         active: async () => ({ known: true, active }),
         settled: async (_, session) => session === id ? id : null,
         sessions: async () => marker ? [
-          { id, label: '', lastActive: 1, next: [destination] },
-          { id: destination, label: '', lastActive: 2 },
+          { id, label: '', lastActive: 2, next: [destination] },
+          { id: destination, label: '', lastActive: 1 },
         ] : [],
         topOf: async () => null,
         stop: async () => { stops++; return true },
