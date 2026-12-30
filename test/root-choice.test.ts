@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { ClaudeWorld } from '../behaviour/world.ts'
 import { answer, type Listing } from '../doors.ts'
-import { TICKET } from '../live.ts'
+import { Runs, headless, TICKET } from '../live.ts'
 import { placeKey } from '../place.ts'
 import { recordFile } from '../program.ts'
 import { born, flushRecord, readPlaces } from '../record.ts'
@@ -45,6 +45,16 @@ test('Root restores its personal owner alongside a historic task and refuses sta
     expect(listing.current).toBe(b)
     expect(listing.own).toBe(b)
     expect(decide(listing, b).do).toBe('unavailable')
+    // New and a blind Resume of its closed, sessionless view issue the same request.
+    const runs = new Runs({ screen: headless, every: null, watchEvery: null, meterEvery: null,
+      spawn: () => { throw new Error('A conflict must never launch Claude') } })
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await runs.open({
+        what: 'session', projectPath, place: { ...root, kehikkoName: 'Root' }, session: null, cols: 80, rows: 24,
+      }, { say() {}, output() {}, close() {} })
+      expect(result).toMatchObject({ code: 4403, why: expect.stringContaining('more than one is attached') })
+    }
+    expect((await readListing()).attached).toEqual(attached)
     await keep(attached!, b)
     await expect(keep(attached!, b)).rejects.toThrow('Review again')
     const saved = readPlaces(projectPath)

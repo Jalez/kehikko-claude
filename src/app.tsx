@@ -16,6 +16,7 @@ import type { Limits } from '../usage.ts'
 import { ID, NOTICES } from '../ids.ts'
 import type { State } from '../program.ts'
 import { api as realApi, type Api } from './api.ts'
+import { AttachmentRecovery, unavailableAttachment } from './view/attachment-recovery.tsx'
 import { NoConversationBar } from './view/bar.tsx'
 import { AttachmentChoices, DetachRows, deletionFor, detachmentFor, OthersHere, useConversationActions, useConversationMenu, type OtherHere } from 'kehikot-agent-kit/page/others-here'
 import { ToldPanel } from './view/told.tsx'
@@ -469,7 +470,17 @@ export function Sessions({
     : []
 
   /* Drawn without a terminal (protocol 2.70.0): what is on screen is words, not a session to wait for. */
-  const wordsOnly = Boolean((cover && cover !== 'waiting' && !(view || installing)) || (!cover && at && refusal && !view) || wanting || questioning || leftAlone || (here?.attached?.length ?? 0) > 1)
+  // The Kit intentionally suppresses automatic restore after dropping a view.
+  // Don't signal drawn for an ordinary restore while its terminal is still opening.
+  const [droppedAt, setDroppedAt] = useState<string | null>(null)
+  useEffect(() => {
+    if (view || id !== droppedAt) setDroppedAt(null)
+  }, [id, view, droppedAt])
+  const conflict = (here?.attached?.length ?? 0) > 1
+  const missingAttachment = here && unavailableAttachment(here)
+  const recoverAttachments = Boolean(!cover && !installing && !wanting && !stuck && here && (here.attached?.length ?? 0) > 0 &&
+    ((!view && (conflict || missingAttachment || (droppedAt === id && !refusal))) || (ended && (conflict || missingAttachment))))
+  const wordsOnly = Boolean((cover && cover !== 'waiting' && !(view || installing)) || (!cover && at && refusal && !view) || wanting || questioning || leftAlone || recoverAttachments)
   useEffect(() => {
     if (wordsOnly) onDrawn?.()
   }, [wordsOnly, onDrawn])
@@ -564,7 +575,8 @@ export function Sessions({
   const detach = at && id !== null ? detachmentFor(at, api.detach.bind(api), session => {
     const saved = remembered.at(projectOf(at))
     if (saved.read(at.key) === session) saved.keep(at.key, null)
-    if (view?.session === session) {
+    if (view && (view.session === session || (ended && (conflict || missingAttachment)))) {
+      setDroppedAt(id)
       drop(view.n)
       setListing(current => current?.id === id ? null : current)
     }
@@ -644,7 +656,7 @@ export function Sessions({
     moved: terminal && view && movedTo && !ended && !cover ? { to: movedTo, notMoved, working, canRestart: Boolean(view.session && api.restart) } : null,
     doors: terminal && view && doorsLine && !ended && !cover ? { added: doorsLine.added, removed: doorsLine.removed, moved: doorsLine.moved, working } : null,
     folders: terminal && view && foldersLine && !ended && !cover ? { working } : null,
-    ended: terminal && ended && !cover && view ? { why: ended.why } : null,
+    ended: terminal && ended && !recoverAttachments && !cover && view ? { why: ended.why } : null,
     installFailed: installing?.failed && !cover && here ? { failed: installing.failed, log } : null,
   }
   const { controls, footer } = conversationSurfaces(footState, drawsFooter)
@@ -700,6 +712,10 @@ export function Sessions({
     if (action === 'Detach') return detach(session)
     try {
       await keepConversation(api, at, here.attached, session)
+      if (ended && view) {
+        setDroppedAt(id)
+        drop(view.n)
+      }
     } finally {
       setAgain(n => n + 1)
     }
@@ -710,6 +726,11 @@ export function Sessions({
     hosted.presses.current = press => {
       if (actions.handles(press)) return actions.press(press)
       const { item, value, place, carried } = press
+      if ((conflict || missingAttachment) && ((item === VIEW && value === NEW) || item === FOOT.START_NEW || item === FOOT.RESUME)) {
+        if (!menu.open) menu.toggle()
+        setAgain(n => n + 1)
+        return conflict ? 'Choose which conversation to keep attached first.' : 'The attached conversation is unavailable here.'
+      }
       if (place !== 'footer' && item === menu.item.id) {
         if (!manageable) return 'Refresh the conversation list.'
         menu.toggle()
@@ -764,7 +785,7 @@ export function Sessions({
       {toldOpen && toldOpen.session === (view?.session ?? null) && <ToldPanel told={toldOpen.told} error={toldOpen.error} onClose={() => setToldOpen(null)} />}
 
       {prompt}
-      {!cover && at && refusal && !view && (trying ? (
+      {!cover && at && refusal && !view && !recoverAttachments && (trying ? (
         <Cover state="loading" name={NAME} detail={refusal}>
           {TRYING}
         </Cover>
@@ -781,6 +802,9 @@ export function Sessions({
         </div>
       )}
       {!hosted && manageable && !menu.open && <button type="button" onClick={menu.toggle}>{menu.item.label}</button>}
+      {recoverAttachments && here && detach && !menu.open && (
+        <AttachmentRecovery listing={here} keep={makeOwn} resume={session => open(session)} detach={detach} recovery={recovery} requestDetach={requestDetach} />
+      )}
       {menu.open && (
         <section aria-label="Manage conversations" className="max-h-[50%] shrink-0 overflow-auto">
           <button type="button" autoFocus onClick={menu.close}>Close conversation controls</button>
@@ -956,7 +980,11 @@ export function Sessions({
                 shown={shown}
                 covered={shown ? covered : undefined}
                 watched={visible && one.n === view?.n}
-                onStanding={(next) => stood(one, next)}
+                onStanding={(next) => {
+                  stood(one, next)
+                  // A stale New can fail after another page changed the attachment set.
+                  if (next.at === 'closed' && next.code === 4403 && shown) setAgain(n => n + 1)
+                }}
                 onSaid={(heard) => said(one, heard)}
                 {...(shown ? { commands, typer, finder, onFound, ...(goTo ? { lander: goTo.lander } : {}) } : {})}
                 onDrawn={onDrawn}
@@ -976,7 +1004,7 @@ export function Sessions({
         {foldersLine && <FoldersRow Button={Button} working={working} onRestart={restartForFolders} />}
       </>}
 
-      {!drawsFooter && terminal && ended && !cover && view && (
+      {!drawsFooter && terminal && ended && !conflict && !missingAttachment && !cover && view && (
         <div className="flex items-center justify-between gap-2 border-t px-2 py-1" data-ended>
           <span className="text-muted-foreground truncate text-[11px]">{ended.why}</span>
           <span className="flex shrink-0 gap-1">
