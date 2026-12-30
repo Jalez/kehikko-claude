@@ -154,7 +154,7 @@ said=$(config |
 
 # The person's "Remind the agent to say how its turn ended", and only in this script's own words.
 if [ "$event" = Stop ] && [ -z "$again" ] && [ "$said" = send-back ]; then
-  printf '%s\n' '{"decision":"block","reason":"Kehikot: your turn is ending without saying how. Before you stop, do one of these on the Claude module'"'"'s MCP server (kehikko-claude): if the work is done, call tell_finished with event \"done\"; if you need the person, ask in your reply, ending with the question on its own line, and call tell_finished with event \"needs-decision\" and label set to that line; if you are waiting on something, set up a wake first (a background task, or a queued run that notifies this session). Then stop."}'
+  printf '%s\n' '{"decision":"block","reason":"[KEHIKOT] Call tell_finished with done if finished, or with needs-decision and the question. Set up a wake if waiting."}'
 fi
 
 exit 0
