@@ -489,6 +489,13 @@ export function Sessions({
   const changedOwner = ended && here?.attached?.length === 1 && here.attached[0] !== view?.session
   const recoverAttachments = Boolean(!cover && !installing && !wanting && !stuck && here && (here.attached?.length ?? 0) > 0 &&
     ((!view && (conflict || missingAttachment || paused)) || (ended && (conflict || missingAttachment || changedOwner))))
+  const attachmentReason = recoverAttachments
+    ? ended?.why || refusal || (
+        conflict ? 'More than one conversation is attached.'
+          : missingAttachment ? 'The attached conversation is unavailable here.'
+          : 'Choose a conversation to open.'
+      )
+    : null
   const wordsOnly = Boolean((!view && step?.do === 'unavailable') || (cover && cover !== 'waiting' && !(view || installing)) || (!cover && at && refusal && !view) || wanting || questioning || leftAlone || recoverAttachments)
   useEffect(() => {
     if (wordsOnly) onDrawn?.()
@@ -839,7 +846,13 @@ export function Sessions({
         </div>
       )}
       {!hosted && manageable && !menu.open && <button type="button" onClick={menu.toggle}>{menu.item.label}</button>}
-      {!view && !menu.open && manageable && (recoverAttachments || questioning || leftAlone || step?.do === 'unavailable') && (
+      {attachmentReason && (
+        <p role="status" data-attachment-recovery className="text-muted-foreground shrink-0 border-b px-2 py-1 text-xs">
+          {attachmentReason}{' '}
+          {!menu.open && manageable && <span>Open Manage conversations in the header.</span>}
+        </p>
+      )}
+      {!view && !menu.open && manageable && !recoverAttachments && (questioning || leftAlone || step?.do === 'unavailable') && (
         <p role="status" className="text-muted-foreground p-3 text-xs">Open Manage conversations in the header.</p>
       )}
       {menu.open && (
@@ -970,7 +983,7 @@ export function Sessions({
       {/* Too small for a terminal (protocol 2.58.0): the tile, over everything. The terminal stays
           mounted under it, `hidden`, so it measures nothing and no size is sent while it is a tile. */}
       {tiled && view && (
-        <div className="absolute inset-0 z-10" data-tile={view.session ?? 'new'}>
+        <div className={attachmentReason ? "relative min-h-0 flex-1" : "absolute inset-0 z-10"} data-tile={view.session ?? 'new'}>
           <AgentTile
             name={NAME}
             icon={ICON}
