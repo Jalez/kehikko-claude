@@ -5,7 +5,6 @@ import { tailOfFile } from 'kehikot-agent-kit/record/live-files'
 import { sessionActivity, rowPlace } from 'kehikot-agent-kit/record/activity'
 import { deliverySessions } from 'kehikot-agent-kit/serve/delivery'
 import { processRuns, type SessionRun, SessionLaunches } from 'kehikot-agent-kit/run/lifecycle'
-import { sessionRecords } from 'kehikot-agent-kit/record/sessions'
 import { releaseStart } from 'kehikot-agent-kit/record/attachment'
 import { change as changeAttachment } from './recordStorage.ts'
 import { attachedIds, AttachmentConflict } from 'kehikot-agent-kit/record/belong'
@@ -41,12 +40,12 @@ import { FactsPush } from 'kehikot-agent-kit/serve/facts-push'
 import { hadTurn } from 'kehikot-agent-kit/record/restart'
 import { needsYouDetail, type Waiting } from 'kehikot-agent-kit/serve/needs-you'
 import { placeSpace } from './spaces.ts'
-import { cutOffs, cutOffWords, lastPrompt, lastPromptSaid, midTurn, type CutOff, type CutKind } from './cutoff.ts'
+import { cutOffs, cutOffWords, lastPrompt, lastPromptSaid, midTurn, type CutOff } from './cutoff.ts'
 import { betweenTools } from 'kehikot-agent-kit/serve/between-tools'
 
 import { SPACE_RUN_YOURS, modelFlags } from './settings.ts'
 import { PROGRAM, headOf, home, recordFile, tailOf, type Active, type ActiveStatus, type Able, type Program, type Recorded, type Running, type State } from './program.ts'
-import { PLACE_TOKEN, assign, attach, born,  readsOnly, startedForSpace, byToken, follow, homeOf,isDetached, isPlaceless, placeAt, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedFolder, recordedIds, sighted, tokenFor, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
+import { PLACE_TOKEN, assign, attach, born,  readsOnly, startedForSpace, byToken, follow, homeOf,isDetached, isPlaceless, listedAt, placeAt, markSession, markSessions, note, ownOf, projectRoot, readPlaces, readRefusedFolders, readSettings, recordedFolder, recordedIds, sighted, tokenFor, type NamedPlace, type PlaceEntry, type Places, type SessionEntry } from './record.ts'
 import { decisionReply, type AnswerWay } from 'kehikot-agent-kit/serve/told'
 import { readKeptGuards, writeKeptGuards } from './restarted.ts'
 import { deadSince, doorLogDir, doorLogStamp, readDoorLog, shouldRevive } from './deadDoor.ts'
@@ -705,6 +704,7 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
   /** Opens in flight, by id, so two viewers arriving together get one run and not two. */
   private readonly resolving = new Map<string, Promise<Top | Refusal | null>>()
   private readonly launches = new SessionLaunches<Run>()
+  private readonly reservingHandoffs = new Set<string>()
   private readonly starting = new Map<string, Promise<Run | Refusal>>()
   /** The message delivery running for this server, when there is one: the host's knock asks it to look now, at the project it names. */
   delivery: { tick(project?: string, sessions?: readonly string[]): Promise<number>; start?(): void; stop?(): void } | null = null
@@ -1139,8 +1139,8 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
       // Save the source token and the intent before Claude can start a separate process.
       const saved = changeAttachment(projectPath, () => {}, true)
       if (!saved.ok) return { ok: false, why: saved.error, handoffFailed: true }
-      if (!await this.keepBackgroundHandoff(handoffFile, 'awaiting')) {
-        return { ok: false, why: 'Could not save the background handoff.', handoffFailed: true }
+      if (!await this.reserveBackgroundHandoff(handoffFile)) {
+        return { ok: false, why: UNVERIFIED_BACKGROUND, handoffFailed: true }
       }
     }
     const woke = await program.background(file, args, where.cwd, { ...program.environment(), ...where.env })
@@ -1186,6 +1186,16 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
       return parsed.success ? parsed.data : 'awaiting'
     } catch (error) {
       return (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : 'awaiting'
+    }
+  }
+
+  private async reserveBackgroundHandoff(file: string): Promise<boolean> {
+    if (this.reservingHandoffs.has(file) || this.readBackgroundHandoff(file)) return false
+    this.reservingHandoffs.add(file)
+    try {
+      return await this.keepBackgroundHandoff(file, 'awaiting')
+    } finally {
+      this.reservingHandoffs.delete(file)
     }
   }
 
@@ -1246,20 +1256,15 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
         (!pending.home || (places.places[pending.home]?.sessions.includes(source) &&
           entry?.token && handoffDigest(entry.token) === pending.tokenHash &&
           (entry.folder ?? projectPath) === pending.cwd && !isDetached(places, source))) &&
-        !homeOf(places, pending.session) && !destination?.token && !destination?.detached &&
+        !homeOf(places, pending.session) && !listedAt(places, pending.session).length && !destination?.token && !destination?.detached &&
         !destination?.ignored && !destination?.cleared && !this.find(pending.session)
     }
-    // The pinned kit re-reads in its edit. Check the same evidence at that boundary too.
-    return sessionRecords<CutKind>(ID, {
-      readPlaces: project => {
-        const read = readPlaces(project)
-        return !read.ok || accepts(read.value) ? read : { ok: false, error: new AttachmentConflict().message }
-      },
-      change: (project, edit, durable) => changeAttachment(project, places => {
-        if (!accepts(places)) throw new AttachmentConflict()
-        return edit(places)
-      }, durable),
-    }, { retireIds: true, durableViews: true, explicitHomeOnly: true }).follow(projectPath, source, pending.session)
+    const read = readPlaces(projectPath)
+    if (!read.ok) return read
+    if (!accepts(read.value)) return { ok: false as const, error: new AttachmentConflict().message }
+    return pending.home === null
+      ? follow(projectPath, source, pending.session)
+      : follow(projectPath, source, pending.session, { expectedHome: pending.home })
   }
 
   /**
@@ -2777,7 +2782,7 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
     }
     if (top.id === id) return top
     const known = (await this.program.sessions(projectPath, [top.id])).find((one) => one.id === top.id)
-    const moved = follow(projectPath, id, top.id, { label: nameKept(known, this.givenTo(top.id)), lastActive: known?.lastActive })
+    const moved = follow(projectPath, id, top.id, { provenAlias: true, label: nameKept(known, this.givenTo(top.id)), lastActive: known?.lastActive })
     if (!moved.ok) return { code: CLOSED.refused, why: moved.error }
     this.log(`claude: ${id} is a sub-agent's conversation — opened as the one that spawned it, ${top.id}, which the record now names in its place`)
     return top

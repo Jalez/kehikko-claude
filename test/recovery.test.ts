@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test'
-import { mkdtempSync, realpathSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, realpathSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PROGRAM, type Active } from '../program.ts'
@@ -8,7 +8,7 @@ import { here } from '../here.ts'
 import { assign, readPlaces, homeOf } from '../record.ts'
 import { change } from '../recordStorage.ts'
 import { recoveryTarget, retainedKey, worktreeProject } from '../recovery.ts'
-import { freshToken, keptDoors, writeKeptConfig } from '../doorConfig.ts'
+import { configDirOf, freshToken, keptDoors, writeKeptConfig } from '../doorConfig.ts'
 
 const id = '44444444-4444-4444-8444-444444444444'
 const place = { epic: null, parts: [], kehikko: { key: 'k1a2b3c4' }, kehikkoName: 'Root' }
@@ -193,7 +193,7 @@ test.each(['competing attachment', 'refile during launch', 'ended copy', 'uncert
         find: () => ({ file: '/fake', looked: [], usual: [] }),
         supports: async () => ({ ok: true, missing: null, tells: false, lists: true, names: false, configures: false, plugins: false, backgrounds: true }),
         active: async () => ({ known: true, active }),
-        settled: async (_, session) => session === id ? id : null,
+        settled: async (_, session) => session === id || (marker && session === destination) ? session : null,
         sessions: async () => marker ? [
           { id, label: '', lastActive: 2, next: [destination] },
           { id: destination, label: '', lastActive: 1 },
@@ -207,6 +207,12 @@ test.each(['competing attachment', 'refile during launch', 'ended copy', 'uncert
             return { ok: false, unsure: true, why: 'timed out' }
           }
           if (scenario === 'definite refusal' && launches === 1) return { ok: false, why: 'Workspace not trusted' }
+          if (scenario !== 'refile during launch') {
+            const reserved = change(projectPath, record => {
+              record.starting = { [key]: { boot: 'test', handle: 'other-start' } }
+            }, true)
+            if (!reserved.ok) throw new Error(reserved.error)
+          }
           if (scenario === 'refile during launch' && launches === 1) {
             const moved = assign(projectPath, otherPlace, id, { leaving: key })
             if (!moved.ok) throw new Error(moved.error)
@@ -234,6 +240,15 @@ test.each(['competing attachment', 'refile during launch', 'ended copy', 'uncert
         expect(launches).toBe(1)
         expect(views).toEqual([])
         expect(stops).toBe(0)
+        marker = true
+        const picked = await runs.open({
+          what: 'session', projectPath, session: destination, place: otherPlace, cols: 80, rows: 24,
+        }, { say() {}, output() {}, close() {} })
+        if ('code' in picked) throw new Error(picked.why)
+        expect(picked.settled).toBe(destination)
+        expect(picked.owned).toBe(false)
+        expect(picked.token).toBeNull()
+        expect(launches).toBe(1)
         return
       }
       if (scenario === 'definite refusal') {
@@ -255,6 +270,7 @@ test.each(['competing attachment', 'refile during launch', 'ended copy', 'uncert
           record.places[otherKey]!.sessions = []
           record.places[key]!.sessions = [id, beside]
           record.sessions[id]!.home = key
+          record.starting = { [key]: { boot: 'test', handle: 'other-start' } }
         }, true)
         if (!restored.ok) throw new Error(restored.error)
       }
@@ -264,6 +280,7 @@ test.each(['competing attachment', 'refile during launch', 'ended copy', 'uncert
       expect(stops).toBe(0)
       expect(views).toEqual([])
       const cleared = change(projectPath, record => {
+        delete record.starting
         record.places[key]!.sessions = [id]
         record.sessions[beside]!.detached = new Date().toISOString()
       }, true)
@@ -302,6 +319,8 @@ test.each(['competing attachment', 'refile during launch', 'ended copy', 'uncert
       if (!after.ok) throw new Error(after.error)
       expect(after.value.places[key]!.sessions).toEqual([destination])
       expect(after.value.sessions[beside]).toEqual(cleared.value.sessions[beside])
+      const journal = join(configDirOf(configBase), 'handoffs')
+      expect(readdirSync(journal).map(file => readFileSync(join(journal, file), 'utf8'))).toEqual([''])
     } finally {
       runs.endAll()
     }
