@@ -160,7 +160,7 @@ test('ticketed restart hands Root its own config and a new daemon process reatta
   }
 })
 
-test.each(['competing attachment', 'refile during launch', 'ended copy'])(
+test.each(['competing attachment', 'refile during launch', 'ended copy', 'uncertain acknowledgement', 'definite refusal'])(
   'a refused background handoff never launches a second copy before the transcript catches up (%s)',
   async (scenario) => {
     const { Runs } = await import('../live.ts')
@@ -185,8 +185,9 @@ test.each(['competing attachment', 'refile during launch', 'ended copy'])(
     let launches = 0
     let stops = 0
     const views: string[][] = []
-    const runs = new Runs({
-      configBase: scratch(), host: null, every: null, watchEvery: null, meterEvery: null,
+    const configBase = scratch()
+    const make = () => new Runs({
+      configBase, host: null, every: null, watchEvery: null, meterEvery: null,
       screen: async () => ({ write(_, done) { done?.() }, resize() {}, serialize: () => '', dispose() {} }),
       program: { ...PROGRAM,
         find: () => ({ file: '/fake', looked: [], usual: [] }),
@@ -201,6 +202,11 @@ test.each(['competing attachment', 'refile during launch', 'ended copy'])(
         stop: async () => { stops++; return true },
         background: async () => {
           launches++
+          if (scenario === 'uncertain acknowledgement') {
+            active = [job]
+            return { ok: false, unsure: true, why: 'timed out' }
+          }
+          if (scenario === 'definite refusal' && launches === 1) return { ok: false, why: 'Workspace not trusted' }
           if (scenario === 'refile during launch' && launches === 1) {
             const moved = assign(projectPath, otherPlace, id, { leaving: key })
             if (!moved.ok) throw new Error(moved.error)
@@ -214,10 +220,30 @@ test.each(['competing attachment', 'refile during launch', 'ended copy'])(
         return { pid: 0, write() {}, resize() {}, kill() {}, onData() {}, onExit() {} }
       },
     })
+    let runs = make()
     const open = () => runs.open({ what: 'session', projectPath, session: id, place, cols: 80, rows: 24 },
       { say() {}, output() {}, close() {} })
     try {
       const first = await open()
+      runs.endAll()
+      runs = make()
+      if (scenario === 'uncertain acknowledgement') {
+        expect('code' in first && first.why).toContain('may already have started')
+        const retry = await open()
+        expect('code' in retry && retry.why).toContain('Manage conversations')
+        expect(launches).toBe(1)
+        expect(views).toEqual([])
+        expect(stops).toBe(0)
+        return
+      }
+      if (scenario === 'definite refusal') {
+        expect('code' in first).toBe(false)
+        expect(views).toHaveLength(1)
+        const retry = await open()
+        expect('code' in retry && retry.why).toContain('more than one')
+        expect(launches).toBe(2)
+        return
+      }
       expect('code' in first && first.why).toContain('more than one')
       if (scenario === 'refile during launch') {
         const moved = readPlaces(projectPath)
@@ -252,7 +278,7 @@ test.each(['competing attachment', 'refile during launch', 'ended copy'])(
       ]) {
         active = jobs
         const refused = await open()
-        expect('code' in refused && refused.why).toContain('could not be verified')
+        expect('code' in refused && refused.why).toContain('Manage conversations')
         expect(readPlaces(projectPath)).toEqual(cleared)
       }
       if (scenario === 'ended copy') {
