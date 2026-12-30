@@ -1,4 +1,5 @@
 // Run with node dev/root-choice.mjs and playwright-core with Chromium installed.
+// --display-only skips the detach and delete controls. CHROMIUM_PATH selects a local browser.
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { chromium } from 'playwright-core'
@@ -17,7 +18,7 @@ const host = createServer((_, res) => {
   res.setHeader('content-type','text/html')
   res.end(`<iframe width="800" height="600" sandbox="allow-scripts allow-forms allow-popups allow-same-origin" src="${url}chooser"></iframe>`)
 }).listen(0,'127.0.0.1')
-const browser = await chromium.launch()
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
 try {
   const page = await browser.newPage()
   page.setDefaultTimeout(5000)
@@ -109,7 +110,7 @@ try {
   await manage()
   await button(/Task.*Old task/).waitFor()
   assert.equal(await frame.locator('[data-detach]').count(), 3)
-  assert(await frame.evaluate(() => window.liveView?.isConnected && window.calls.length === 2))
+  assert(await frame.evaluate(() => window.liveView?.isConnected && !window.liveView.hidden && window.calls.length === 2))
   if (!process.argv.includes('--display-only')) {
     await frame.getByTitle('Detach A and keep history').click()
     await frame.evaluate(() => window.reorder())
