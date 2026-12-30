@@ -1157,9 +1157,9 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
     const active = matches[0]
     if (active) {
       if (matches.length !== 1 || active.kind !== 'background' || active.session !== pending.session ||
-          active.handle !== pending.handle || pending.active.handle !== pending.handle ||
-          active.startedAt !== pending.active.startedAt || active.pid !== pending.active.pid ||
-          active.cwd !== pending.active.cwd || active.cwd !== pending.cwd) return refused()
+          active.handle !== pending.handle || active.cwd !== pending.cwd ||
+          (pending.active.startedAt !== null && active.startedAt !== pending.active.startedAt) ||
+          (pending.active.pid !== null && active.pid !== pending.active.pid)) return refused()
     } else {
       // A missing job alone cannot tell us where the conversation went.
       if (await this.head(projectPath, source, running) !== pending.session) return refused()
@@ -1177,6 +1177,9 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
   }
 
   private followBackground(projectPath: string, source: string, pending: Omit<BackgroundHandoff, 'why'>) {
+    if (pending.active.kind !== 'background' || pending.active.handle !== pending.handle || pending.active.cwd !== pending.cwd) {
+      return { ok: false as const, error: 'Claude’s background copy could not be verified in this folder.' }
+    }
     const accepts = (places: Places) => {
       const entry = places.sessions[source]
       const destination = places.sessions[pending.session]
@@ -2823,6 +2826,7 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
 
     const projectId = asked.projectId ?? (await projectIdAt(projectPath))
     const pending = this.backgroundHandoffs.get(JSON.stringify([projectPath, id]))
+    if (pending && asked.unwatched) return { code: CLOSED.refused, why: pending.why }
     const recovered = pending ? await this.reconcileBackground(found.file, projectPath, projectId, placeKey(asked.place), id, pending) : null
     if (recovered && 'code' in recovered) return recovered
     let settled = recovered?.session ?? await this.program.settled(projectPath, id, 0)
