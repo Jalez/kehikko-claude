@@ -8,6 +8,7 @@ import { toolsMissingNote } from './toolsMissing.ts'
 
 export type { Rpc } from 'kehikot-agent-kit/serve/session-tools'
 export const mcp = sessionTools(view, theRuns, manifest, protocol, WHERE, {
+  messaging: { host: process.env.KEHIKOT_HOST, door: process.env.KEHIKOT_MESSAGE_DOOR },
   adopt: manifest.ADOPT,
   moduleName: 'Claude',
   note: toolsMissingNote,

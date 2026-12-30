@@ -1521,27 +1521,37 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
    * they begin a line of their own and none of them is sent inside this one. The caller has checked that
    * nothing is at the prompt (`standing`).
    */
-  protected typeAtPrompt(run: Run, text: string, sent?: (ok: boolean) => void): void {
-    run.holding = []
+  protected typeAtPrompt(run: Run, text: string, sent?: (ok: boolean) => void, canSubmit?: () => boolean): void {
+    const { pty, settled, token } = run
+    const holding: string[] = []
+    run.holding = holding
+    const attached = () => !run.ended && !this.isolated.has(run) && run.pty === pty &&
+      run.settled === settled && run.token === token && run.holding === holding
+    const release = () => {
+      if (attached()) this.release(run)
+      else if (run.holding === holding) run.holding = null
+    }
     try {
       run.pty.write(text)
     } catch (error) {
-      run.holding = null
-      throw error
+      release()
+      if (!sent) throw error
+      sent(false)
+      return
     }
     setTimeout(() => {
-      if (run.ended || this.isolated.has(run)) {
-        run.holding = null
-        sent?.(false)
-        return
-      }
       try {
-        run.pty.write('\r')
+        if (!attached() || (canSubmit && !canSubmit())) {
+          sent?.(false)
+          release()
+          return
+        }
+        pty.write('\r')
         sent?.(true)
       } catch {
         sent?.(false)
       }
-      setTimeout(() => this.release(run), HELD_AFTER).unref?.()
+      setTimeout(release, HELD_AFTER).unref?.()
     }, ENTER_AFTER).unref?.()
   }
 
@@ -1646,11 +1656,21 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
     if (!run || !this.deliveryOwner(run)) return 'rejected'
     const state = this.deliveryState(run)
     if (state !== 'idle') return 'rejected'
-    if (!text.trim()) return 'rejected'
+    const wake = () => readSettings(run.projectPath).wakeOnMessages && (!this.wakeHeld?.has(run.id) || !this.wakesHeld(run))
+    if (!text.trim() || run.holding || !wake()) return 'rejected'
+    const before = run.prompt
     const now = this.now()
-    run.prompt = { chars: 0, sentAt: now + ENTER_AFTER }
+    const pending = { chars: 0, sentAt: now + ENTER_AFTER }
+    const canSubmit = () => {
+      if (run.prompt !== pending || pending.chars !== 0) return false
+      if (this.runOf(key) !== run || !this.deliveryOwner(run) || !wake()) return false
+      // The pending send timestamp and the paste echoed in the box are ours.
+      // Keep current hook and process reports, including any new permission request.
+      return this.deliveryState({ ...run, prompt: before, screen: { ...run.screen, input: () => null } }) === 'idle'
+    }
+    run.prompt = pending
     run.stirredAt = now
-    if (!await new Promise<boolean>(sent => this.typeAtPrompt(run, pasted(text), sent))) return 'unknown'
+    if (!await new Promise<boolean>(sent => this.typeAtPrompt(run, pasted(text), sent, canSubmit))) return 'unknown'
     this.wokeFor.set(run.id, now)
     /* A reply the person sent from the Inbox answers it; a module's or another session's note does not. */
     const session = run.settled
@@ -2731,6 +2751,7 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
     /* A session that exists may be running somewhere this module did not
        start it. Asked now, every time, and never remembered: see "A
        conversation that is already running somewhere else" at the top. */
+    let uniqueJob = false
     let joined: Active | null = null
     let copyOf: Active | null = null
     let unchecked: Run['unchecked'] = null
@@ -2748,8 +2769,10 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
         settled = head
       }
       const { background, open } = this.others(running, settled)
-      if (background) joined = background
-      else if (open && asked.copy) copyOf = open
+      if (background) {
+        joined = background
+        uniqueJob = running.known && running.active.filter(one => one.session === settled || one.handle === background.handle).length === 1
+      } else if (open && asked.copy) copyOf = open
       else if (open) {
         this.log(`claude: ${settled} is open in another ${this.program.name} process (${open.called || 'unknown kind'}, pid ${open.pid ?? '?'}) — nothing was started, and the page asks`)
         return { code: CLOSED.elsewhere, why: 'open in another process; nothing was started', elsewhere: elsewhereOf(open) }
@@ -2781,7 +2804,9 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
     if (joined && settled) {
       const read = readPlaces(projectPath)
       const entry = read.ok && Object.hasOwn(read.value.sessions, settled) ? read.value.sessions[settled] : undefined
-      owned = Boolean(entry?.background)
+      // A saved config alone cannot identify a replacement daemon job.
+      const cwd = projectRoot(joined.cwd)
+      owned = Boolean(uniqueJob && entry?.background && cwd.ok && cwd.value === (entry.folder || projectPath))
       /* Attached to again after a restart: its token, the doors its kept file gave it, for "Restart to load …", and the folders its saved options hold. */
       const token = owned ? entry?.token : null
       if (token) {
