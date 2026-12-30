@@ -1149,13 +1149,15 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
   ): Promise<BackgroundRun | Refusal> {
     const refused = () => ({ code: CLOSED.refused, why: 'Claude already started a background copy. Its handoff could not be verified.' })
     if (projectId !== pending.projectId || place !== pending.placeKey || !pending.home) return refused()
+    const folder = resumeFolder(projectPath, pending.cwd === projectPath ? null : pending.cwd, checkFolder(projectPath))
+    if (!folder.ok || folder.cwd !== pending.cwd) return refused()
     const running = await this.running(file)
     const matches = running.known ? running.active.filter(job => job.session === pending.session || job.handle === pending.handle) : []
     const active = matches[0]
     if (matches.length !== 1 || !active || active.kind !== 'background' || active.session !== pending.session ||
         active.handle !== pending.handle || pending.active.handle !== pending.handle ||
         active.startedAt !== pending.active.startedAt || active.pid !== pending.active.pid ||
-        active.cwd !== pending.active.cwd || active.cwd !== pending.cwd || this.find(pending.session)) return refused()
+        active.cwd !== pending.active.cwd || active.cwd !== pending.cwd) return refused()
 
     const moved = this.followBackground(projectPath, source, pending)
     if (!moved.ok) return { code: CLOSED.refused, why: moved.error }
@@ -1174,13 +1176,12 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
         !homeOf(places, pending.session) && !destination?.token && !destination?.detached &&
         !destination?.ignored && !destination?.cleared && !this.find(pending.session)
     }
-    const read = readPlaces(projectPath)
-    if (!read.ok) return read
-    if (!accepts(read.value)) return { ok: false as const, error: new AttachmentConflict().message }
-
     // The pinned kit re-reads in its edit. Check the same evidence at that boundary too.
     return sessionRecords<CutKind>(ID, {
-      readPlaces,
+      readPlaces: project => {
+        const read = readPlaces(project)
+        return !read.ok || accepts(read.value) ? read : { ok: false, error: new AttachmentConflict().message }
+      },
       change: (project, edit, durable) => changeAttachment(project, places => {
         if (!accepts(places)) throw new AttachmentConflict()
         return edit(places)
