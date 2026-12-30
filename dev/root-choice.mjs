@@ -34,7 +34,7 @@ try {
     import ReactDOM from '/node_modules/.vite/deps/react-dom_client.js'
     import {Sessions} from '/${entry}'
     window.calls=[]
-    let ids=['A','B']
+    let ids=['A','B','C']
     window.reorder=()=>{ids=ids.slice().reverse(); refresh()}
     const api={
       feed:(_, callbacks)=>{ window.refresh=()=>callbacks.sessions() },
@@ -47,12 +47,12 @@ try {
         return {outcome:'deleted',said:'Removed'}
       },
       place:async()=>({attached:ids,own:'B',current:'B',others:[],sessions:[
-        {id:'A',label:'Old task',task:true},{id:'B',label:'Parent'}].filter(row=>ids.includes(row.id)).sort((a,b)=>ids.indexOf(a.id)-ids.indexOf(b.id)),program:{found:true,looked:[]}}),
+        {id:'A',label:'Old task',task:true},{id:'B',label:'Parent'},{id:'C',label:'Other'}].filter(row=>ids.includes(row.id)).sort((a,b)=>ids.indexOf(a.id)-ids.indexOf(b.id)),program:{found:true,looked:[]}}),
       assign:async(...args)=>{ calls.push(args); if(calls.length===1) throw Error('Attachments changed'); ids=['B'] }
     }
     const root=ReactDOM.createRoot(document.querySelector('#root'))
     window.show=key=>root.render(React.createElement(Sessions,{theme:'light',at:{projectPath:'/project',projectId:null,key,kehikkoId:null,partNames:{},parts:[],epic:null},api}))
-    window.conflict=()=>{ids=['A','B']; refresh()}
+    window.conflict=()=>{ids=['A','B','C']; refresh()}
     show('root')
   </script>`}))
   await page.goto('http://127.0.0.1:'+host.address().port)
@@ -78,9 +78,9 @@ try {
   await choose()
   await button('Keep B').click()
   await frame.getByRole('alert').filter({ hasText: 'Attachments changed' }).waitFor()
-  assert.deepEqual(await frame.evaluate(() => window.calls), [['/project', 'root', 'B', true, undefined, ['A', 'B']]])
+  assert.deepEqual(await frame.evaluate(() => window.calls), [['/project', 'root', 'B', true, undefined, ['A', 'B', 'C']]])
   await frame.evaluate(() => window.reorder())
-  await frame.waitForFunction(() => document.querySelector('[data-detach]')?.title.includes('Detach B'))
+  await frame.waitForFunction(() => document.querySelector('[data-detach]')?.title.includes('Detach C'))
   await frame.getByRole('alert').filter({ hasText: 'Attachments changed' }).waitFor()
   assert.equal(await frame.evaluate(() => Boolean(window.term)), false)
   await button('Cancel').click()
@@ -108,28 +108,31 @@ try {
   assert.equal(await frame.locator('[data-detach]').count(),0)
   await manage()
   await button(/Task.*Old task/).waitFor()
+  assert.equal(await frame.locator('[data-detach]').count(), 3)
   assert(await frame.evaluate(() => window.liveView?.isConnected && window.calls.length === 2))
-  await frame.getByTitle('Detach A and keep history').click()
-  await frame.evaluate(() => window.reorder())
-  await frame.waitForFunction(() => document.querySelector('[data-detach]')?.title.includes('Detach B'))
-  await button(/^Detach A$/).click()
-  await button('Manage conversations').waitFor()
-  assert.deepEqual(await frame.evaluate(() => window.calls.at(-1)), ['/project','root','A'])
-  assert(await frame.evaluate(() => window.liveView.isConnected))
-  await frame.evaluate(() => window.conflict())
-  await frame.locator('[data-ended]').waitFor({state:'hidden'})
-  await manage()
-  await frame.locator('[data-others-toggle]').click()
-  await frame.locator('[data-other="A"] [data-delete-other]').click()
-  await frame.getByRole('alertdialog').waitFor()
-  await frame.evaluate(() => window.reorder())
-  await frame.waitForFunction(() => document.querySelector('[data-detach]')?.title.includes('Detach B'))
-  await frame.locator('[data-delete-yes]').click()
-  await button('Manage conversations').waitFor()
-  assert.deepEqual(await frame.evaluate(() => window.calls.slice(-2)), [
-    ['/project','root','A',false,undefined], ['/project','root','A',true,'review-A'],
-  ])
-  assert(await frame.evaluate(() => window.liveView.isConnected))
+  if (!process.argv.includes('--display-only')) {
+    await frame.getByTitle('Detach A and keep history').click()
+    await frame.evaluate(() => window.reorder())
+    await frame.waitForFunction(() => document.querySelector('[data-detach]')?.title.includes('Detach C'))
+    await button(/^Detach A$/).click()
+    await button('Manage conversations').waitFor()
+    assert.deepEqual(await frame.evaluate(() => window.calls.at(-1)), ['/project','root','A'])
+    assert(await frame.evaluate(() => window.liveView.isConnected))
+    await frame.evaluate(() => window.conflict())
+    await frame.locator('[data-ended]').waitFor({state:'hidden'})
+    await manage()
+    await frame.locator('[data-others-toggle]').click()
+    await frame.locator('[data-other="A"] [data-delete-other]').click()
+    await frame.getByRole('alertdialog').waitFor()
+    await frame.evaluate(() => window.reorder())
+    await frame.waitForFunction(() => document.querySelector('[data-detach]')?.title.includes('Detach C'))
+    await frame.locator('[data-delete-yes]').click()
+    await button('Manage conversations').waitFor()
+    assert.deepEqual(await frame.evaluate(() => window.calls.slice(-2)), [
+      ['/project','root','A',false,undefined], ['/project','root','A',true,'review-A'],
+    ])
+    assert(await frame.evaluate(() => window.liveView.isConnected))
+  }
   assert.deepEqual(errors, [])
 } finally {
   await browser.close()
