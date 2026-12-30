@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { PROGRAM, type Active } from '../program.ts'
 import { placeKey } from '../place.ts'
 import { here } from '../here.ts'
-import { readPlaces, homeOf } from '../record.ts'
+import { assign, readPlaces, homeOf } from '../record.ts'
+import { change } from '../recordStorage.ts'
 import { recoveryTarget, retainedKey, worktreeProject } from '../recovery.ts'
 import { freshToken, keptDoors, writeKeptConfig } from '../doorConfig.ts'
 
@@ -158,3 +159,114 @@ test('ticketed restart hands Root its own config and a new daemon process reatta
     uncertain.endAll()
   }
 })
+
+test.each(['competing attachment', 'refile during launch'])(
+  'a refused background handoff never launches a second copy before the transcript catches up (%s)',
+  async (scenario) => {
+    const { Runs } = await import('../live.ts')
+    const projectPath = scratch()
+    const destination = '55555555-5555-4555-8555-555555555555'
+    const beside = '66666666-6666-4666-8666-666666666666'
+    const otherPlace = { ...place, epic: 'other' }
+    const otherKey = placeKey(otherPlace)
+    const job: Active = { session: destination, kind: 'background', called: 'background', handle: 'abc', pid: 12, cwd: projectPath, startedAt: 1, name: '', status: 'idle' }
+    const placed = assign(projectPath, place, id)
+    if (!placed.ok) throw new Error(placed.error)
+    const attached = change(projectPath, record => {
+      const entry = record.places[key]!
+      delete entry.own
+      delete entry.current
+      entry.sessions.push(beside)
+      record.sessions[beside] = {}
+    }, true)
+    if (!attached.ok) throw new Error(attached.error)
+    let active: Active[] = []
+    let launches = 0
+    let stops = 0
+    const views: string[][] = []
+    const runs = new Runs({
+      configBase: scratch(), host: null, every: null, watchEvery: null, meterEvery: null,
+      screen: async () => ({ write(_, done) { done?.() }, resize() {}, serialize: () => '', dispose() {} }),
+      program: { ...PROGRAM,
+        find: () => ({ file: '/fake', looked: [], usual: [] }),
+        supports: async () => ({ ok: true, missing: null, tells: false, lists: true, names: false, configures: false, plugins: false, backgrounds: true }),
+        active: async () => ({ known: true, active }),
+        settled: async (_, session) => session === id ? id : null,
+        // No transcript points at the new id yet.
+        sessions: async () => [],
+        topOf: async () => null,
+        stop: async () => { stops++; return true },
+        background: async () => {
+          launches++
+          if (scenario === 'refile during launch' && launches === 1) {
+            const moved = assign(projectPath, otherPlace, id, { leaving: key })
+            if (!moved.ok) throw new Error(moved.error)
+          }
+          active = [job]
+          return { ok: true, handle: 'abc', active: job }
+        },
+      },
+      spawn: (_, args) => {
+        views.push(args)
+        return { pid: 0, write() {}, resize() {}, kill() {}, onData() {}, onExit() {} }
+      },
+    })
+    const open = () => runs.open({ what: 'session', projectPath, session: id, place, cols: 80, rows: 24 },
+      { say() {}, output() {}, close() {} })
+    try {
+      const first = await open()
+      expect('code' in first && first.why).toContain('more than one')
+      if (scenario === 'refile during launch') {
+        const moved = readPlaces(projectPath)
+        if (!moved.ok) throw new Error(moved.error)
+        expect(moved.value.places[otherKey]!.sessions).toEqual([id])
+        expect(homeOf(moved.value, id)).toBe(otherKey)
+        expect(moved.value.sessions[destination]).toBeUndefined()
+        const restored = change(projectPath, record => {
+          record.places[otherKey]!.sessions = []
+          record.places[key]!.sessions = [id, beside]
+          record.sessions[id]!.home = key
+        }, true)
+        if (!restored.ok) throw new Error(restored.error)
+      }
+      const retry = await open()
+      expect('code' in retry).toBe(true)
+      expect(launches).toBe(1)
+      expect(stops).toBe(0)
+      expect(views).toEqual([])
+      const cleared = change(projectPath, record => {
+        record.places[key]!.sessions = [id]
+        record.sessions[beside]!.detached = new Date().toISOString()
+      }, true)
+      if (!cleared.ok) throw new Error(cleared.error)
+      for (const jobs of [
+        [],
+        [{ ...job, handle: 'other' }],
+        [{ ...job, session: beside }],
+        [{ ...job, cwd: scratch() }],
+        [{ ...job, pid: 40 }],
+        [job, { ...job, handle: 'other' }],
+      ]) {
+        active = jobs
+        const refused = await open()
+        expect('code' in refused && refused.why).toContain('could not be verified')
+        expect(readPlaces(projectPath)).toEqual(cleared)
+      }
+      active = [job]
+      const joined = await open()
+      if ('code' in joined) throw new Error(joined.why)
+      expect(joined.settled).toBe(destination)
+      expect(joined.owned).toBe(true)
+      expect(joined.token).toBe(cleared.value.sessions[id]!.token)
+      expect(views).toEqual([PROGRAM.attach(job.handle!)])
+      expect(launches).toBe(1)
+      expect(stops).toBe(0)
+      const after = readPlaces(projectPath)
+      if (!after.ok) throw new Error(after.error)
+      expect(after.value.places[key]!.sessions).toEqual([destination])
+      expect(after.value.sessions[beside]).toEqual(cleared.value.sessions[beside])
+    } finally {
+      runs.endAll()
+    }
+  },
+)

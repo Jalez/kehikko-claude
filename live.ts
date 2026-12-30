@@ -5,6 +5,7 @@ import { tailOfFile } from 'kehikot-agent-kit/record/live-files'
 import { sessionActivity, rowPlace } from 'kehikot-agent-kit/record/activity'
 import { deliverySessions } from 'kehikot-agent-kit/serve/delivery'
 import { processRuns, type SessionRun, SessionLaunches } from 'kehikot-agent-kit/run/lifecycle'
+import { sessionRecords } from 'kehikot-agent-kit/record/sessions'
 import { releaseStart } from 'kehikot-agent-kit/record/attachment'
 import { change as changeAttachment } from './recordStorage.ts'
 import { attachedIds, AttachmentConflict } from 'kehikot-agent-kit/record/belong'
@@ -38,7 +39,7 @@ import { FactsPush } from 'kehikot-agent-kit/serve/facts-push'
 import { hadTurn } from 'kehikot-agent-kit/record/restart'
 import { needsYouDetail, type Waiting } from 'kehikot-agent-kit/serve/needs-you'
 import { placeSpace } from './spaces.ts'
-import { cutOffs, cutOffWords, lastPrompt, lastPromptSaid, midTurn, type CutOff } from './cutoff.ts'
+import { cutOffs, cutOffWords, lastPrompt, lastPromptSaid, midTurn, type CutOff, type CutKind } from './cutoff.ts'
 import { betweenTools } from 'kehikot-agent-kit/serve/between-tools'
 
 import { SPACE_RUN_YOURS, modelFlags } from './settings.ts'
@@ -673,6 +674,17 @@ export interface RunsOptions extends LiveOptions<Program, GuardNeeds['posting']>
  */
 type Dispatch = 'submitted' | 'rejected' | 'unknown'
 
+type BackgroundRun = { active: Active; session: string; kept: string; token: string; doors: SessionDoor[]; folders: string[] }
+
+type BackgroundHandoff = BackgroundRun & {
+  handle: string
+  projectId: string | null
+  placeKey: string
+  home: string | null
+  cwd: string
+  why: string
+}
+
 export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unviewed> {
   /** The guards the host last handed for each session token (protocol 2.61.0), for its Bash hook. In memory: a restart asks again. */
   private readonly guardsKept = new Map<string, { at: number; guards: PlacedGuard[] }>()
@@ -684,6 +696,8 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
   /** Opens in flight, by id, so two viewers arriving together get one run and not two. */
   private readonly resolving = new Map<string, Promise<Top | Refusal | null>>()
   private readonly launches = new SessionLaunches<Run>()
+  /** A refused record write after Claude has already started a copy. Held for this module process. */
+  private readonly backgroundHandoffs = new Map<string, BackgroundHandoff>()
   private readonly starting = new Map<string, Promise<Run | Refusal>>()
   /** The message delivery running for this server, when there is one: the host's knock asks it to look now, at the project it names. */
   delivery: { tick(project?: string, sessions?: readonly string[]): Promise<number>; start?(): void; stop?(): void } | null = null
@@ -1058,7 +1072,10 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
     where: { cwd: string; env: Readonly<Record<string, string>> } = { cwd: projectPath, env: {} },
     permits: readonly string[] = [],
     reservedToken?: string,
-  ): Promise<{ ok: true; active: Active; session: string; kept: string; token: string; doors: SessionDoor[]; folders: string[] } | { ok: false; why: string; unsure?: true; handoffFailed?: true }> {
+  ): Promise<({ ok: true } & BackgroundRun) | { ok: false; why: string; unsure?: true; handoffFailed?: true }> {
+    const handoffKey = settled ? JSON.stringify([projectPath, settled]) : null
+    const pending = handoffKey && this.backgroundHandoffs.get(handoffKey)
+    if (pending) return { ok: false, why: pending.why, handoffFailed: true }
     const program = this.program
     if (!program.background || !program.backgroundArgs) return { ok: false, why: `this ${program.name} cannot run a session in the background` }
     const read = settled ? readPlaces(projectPath) : null
@@ -1109,16 +1126,66 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
       ...(saved ? [] : [...(status && program.settingsArgs ? program.settingsArgs(status) : []), ...folderFlags(folders), ...modelFlags(readSettings(projectPath).model), ...(plugin ? ['--plugin-dir', plugin] : []), ...(config ? ['--mcp-config', config] : [])]),
     ]
     /* In the folder it runs in (a task's worktree, `serve/folder`), with git kept in it. */
+    const home = settled && read?.ok ? homeOf(read.value, settled) : null
     const woke = await program.background(file, args, where.cwd, { ...program.environment(), ...where.env })
     if (!woke.ok) return woke
     const session = woke.active.session
-    if (settled && session !== settled) {
+    const job = { active: woke.active, session, kept, token, doors, folders }
+    if (settled && handoffKey && session !== settled) {
+      const pending = { ...job, handle: woke.handle, projectId, placeKey: placeKey(place), home, cwd: where.cwd }
+      const moved = this.followBackground(projectPath, settled, pending)
+      if (!moved.ok) {
+        this.backgroundHandoffs.set(handoffKey, { ...pending, why: moved.error })
+        return { ok: false, why: moved.error, handoffFailed: true }
+      }
       this.log(`claude: ${settled} was carried on in the background as ${session} — the record follows it`)
-      const moved = follow(projectPath, settled, session)
-      if (!moved.ok) return { ok: false, why: moved.error, handoffFailed: true }
     }
     this.markBackground(projectPath, session, folders)
-    return { ok: true, active: woke.active, session, kept, token, doors, folders }
+    return { ok: true, ...job }
+  }
+
+  private async reconcileBackground(
+    file: string, projectPath: string, projectId: string | null, place: string, source: string, pending: BackgroundHandoff,
+  ): Promise<BackgroundRun | Refusal> {
+    const refused = () => ({ code: CLOSED.refused, why: 'Claude already started a background copy. Its handoff could not be verified.' })
+    if (projectId !== pending.projectId || place !== pending.placeKey || !pending.home) return refused()
+    const running = await this.running(file)
+    const matches = running.known ? running.active.filter(job => job.session === pending.session || job.handle === pending.handle) : []
+    const active = matches[0]
+    if (matches.length !== 1 || !active || active.kind !== 'background' || active.session !== pending.session ||
+        active.handle !== pending.handle || pending.active.handle !== pending.handle ||
+        active.startedAt !== pending.active.startedAt || active.pid !== pending.active.pid ||
+        active.cwd !== pending.active.cwd || active.cwd !== pending.cwd || this.find(pending.session)) return refused()
+
+    const moved = this.followBackground(projectPath, source, pending)
+    if (!moved.ok) return { code: CLOSED.refused, why: moved.error }
+    this.markBackground(projectPath, pending.session, pending.folders)
+    this.backgroundHandoffs.delete(JSON.stringify([projectPath, source]))
+    return { ...pending, active }
+  }
+
+  private followBackground(projectPath: string, source: string, pending: Omit<BackgroundHandoff, 'why'>) {
+    const accepts = (places: Places) => {
+      const entry = places.sessions[source]
+      const destination = places.sessions[pending.session]
+      return homeOf(places, source) === pending.home &&
+        (!pending.home || (places.places[pending.home]?.sessions.includes(source) &&
+          entry?.token === pending.token && (entry.folder ?? projectPath) === pending.cwd && !isDetached(places, source))) &&
+        !homeOf(places, pending.session) && !destination?.token && !destination?.detached &&
+        !destination?.ignored && !destination?.cleared && !this.find(pending.session)
+    }
+    const read = readPlaces(projectPath)
+    if (!read.ok) return read
+    if (!accepts(read.value)) return { ok: false as const, error: new AttachmentConflict().message }
+
+    // The pinned kit re-reads in its edit. Check the same evidence at that boundary too.
+    return sessionRecords<CutKind>(ID, {
+      readPlaces,
+      change: (project, edit, durable) => changeAttachment(project, places => {
+        if (!accepts(places)) throw new AttachmentConflict()
+        return edit(places)
+      }, durable),
+    }, { retireIds: true, durableViews: true, explicitHomeOnly: true }).follow(projectPath, source, pending.session)
   }
 
   /**
@@ -1727,7 +1794,8 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
    */
   async resumeFor(key: string, text: string, messages: readonly AgentMessage[] = []): Promise<Dispatch> {
     const where = this.asleep.get(key)
-    if (!where || this.runOf(key) || this.blockedSession(where.projectPath, key)) return 'rejected'
+    if (!where || this.runOf(key) || this.blockedSession(where.projectPath, key) ||
+        this.backgroundHandoffs.has(JSON.stringify([where.projectPath, key]))) return 'rejected'
     const file = (await this.program.find()).file
     if (!file) return 'rejected'
     const running = await this.running(file)
@@ -2075,7 +2143,7 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
     /* A sub-agent's conversation recorded as the place's (the kit's rule, the same in every agent module): never
        resumed by itself but as the conversation that spawned it, which the record is rewritten to; one whose parent
        is not here is said in plain words. Claude Code's sub-agents share their parent's id, so this finds itself. */
-    if (asked.session && !this.find(asked.session)) {
+    if (asked.session && !this.find(asked.session) && !this.backgroundHandoffs.has(JSON.stringify([projectPath, asked.session]))) {
       const key = JSON.stringify([projectPath, asked.session])
       const lookup = this.resolving.get(key) ?? this.topOf(projectPath, asked.session)
       this.resolving.set(key, lookup)
@@ -2742,7 +2810,11 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
     /* The look at what a restart cut off goes first: it may be waking this very conversation. */
     await this.recovered(projectPath)
 
-    let settled = await this.program.settled(projectPath, id, 0)
+    const projectId = asked.projectId ?? (await projectIdAt(projectPath))
+    const pending = this.backgroundHandoffs.get(JSON.stringify([projectPath, id]))
+    const recovered = pending ? await this.reconcileBackground(found.file, projectPath, projectId, placeKey(asked.place), id, pending) : null
+    if (recovered && 'code' in recovered) return recovered
+    let settled = recovered?.session ?? await this.program.settled(projectPath, id, 0)
     if (asked.session && !settled) {
       return { code: CLOSED.refused, why: `${this.program.name} has no session by that id for this project on this computer.` }
     }
@@ -2752,10 +2824,10 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
        start it. Asked now, every time, and never remembered: see "A
        conversation that is already running somewhere else" at the top. */
     let uniqueJob = false
-    let joined: Active | null = null
+    let joined: Active | null = recovered?.active ?? null
     let copyOf: Active | null = null
     let unchecked: Run['unchecked'] = null
-    if (settled) {
+    if (settled && !recovered) {
       const running = await this.running(found.file)
       if (!running.known) unchecked = running.why
       /* The conversation may have been carried on under another id since this one was recorded
@@ -2798,10 +2870,10 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
        that cannot, a folder not yet trusted, a copy a person asked for beside another process, or
        an asking that failed (one may be running elsewhere): in this terminal, as before. */
     const able = await this.program.supports(found.file)
-    let owned = false
-    let kept: string | null = null
-    let woken: { token: string; doors: SessionDoor[]; folders: string[] } | null = null
-    if (joined && settled) {
+    let owned = recovered !== null
+    let kept: string | null = recovered?.kept ?? null
+    let woken: { token: string; doors: SessionDoor[]; folders: string[] } | null = recovered
+    if (joined && settled && !recovered) {
       const read = readPlaces(projectPath)
       const entry = read.ok && Object.hasOwn(read.value.sessions, settled) ? read.value.sessions[settled] : undefined
       // A saved config alone cannot identify a replacement daemon job.
@@ -2829,7 +2901,7 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
     const permits = !joined && !prepare && (asked.task === true || startedForSpace(projectPath, settled)) ? this.spaceRunFlags(projectPath, able) : []
     let lined = false
     if (!joined && !copyOf && !unchecked && able.backgrounds && able.lists) {
-      const woke = await this.launch(found.file, able, projectPath, asked.projectId ?? (await projectIdAt(projectPath)), settled, asked.place, asked.line, prepare, where, permits, reservedToken)
+      const woke = await this.launch(found.file, able, projectPath, projectId, settled, asked.place, asked.line, prepare, where, permits, reservedToken)
       if (woke.ok) {
         lined = Boolean(asked.line)
         joined = woke.active
@@ -2861,7 +2933,6 @@ export class Runs extends LiveRuns<Active, Run, Places, Follower, Showing, Unvie
     const name = (await this.program.supports(found.file)).names ? placeName(projectPath, asked.place) : ''
     /* The conversation's place, on every Kehikot door it is given (see `doorConfig.ts`). A copy
        that cannot take `--mcp-config` — or no host answering — starts exactly as before. */
-    const projectId = asked.projectId ?? (await projectIdAt(projectPath))
     let token: string | null = null
     let doors: SessionDoor[] = []
     let config: string | null = null
