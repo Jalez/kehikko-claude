@@ -433,6 +433,10 @@ export function Sessions({
   useEffect(() => {
     if (!size.tile) setInPlace(false)
   }, [size.tile])
+  // A conflict can be detached before there is any view for Kit to drop.
+  // Wait for an explicit Open even then, without choosing the survivor.
+  const [awaitingOpen, setAwaitingOpen] = useState<string | null>(null)
+  const paused = Boolean(at && awaitingOpen === placeId(at))
   /* The page's state, and what keeps it: the agent kit's (`page/sessions-core`), the same in every agent module. */
   const {
     views, standings, labels, states, setListing, recovery, refusal, blocked, setBlocked, hows, moves, dismissed, setDismissed, notMoved,
@@ -440,7 +444,11 @@ export function Sessions({
     refolded, setRefolded, trying, count, id, here, view, drop, tryAgain, open, copyHere, stood, said,
   } = useSessionsCore<Types, ActivityItem, Notice>(
     { at, api, settleMs, hosted, canvasEpic, containers, show, goTo },
-    { ...PARTS, onSaid: (heard) => heard.meter?.limits !== undefined && setLimits(heard.meter.limits) },
+    { ...PARTS, decide(listing, showing) {
+      const step = decide(listing, showing)
+      return paused && step.do === 'open' && step.session
+        ? { do: 'unavailable', why: 'Choose a conversation to open.' } : step
+    }, onSaid: (heard) => heard.meter?.limits !== undefined && setLimits(heard.meter.limits) },
   )
 
   const tileItem = tileItemOf(doings.filter(one => view?.session && itemSession(one.id) === view.session && !(one.state === 'done' && one.id.includes(':decision:'))))
@@ -470,16 +478,14 @@ export function Sessions({
     : []
 
   /* Drawn without a terminal (protocol 2.70.0): what is on screen is words, not a session to wait for. */
-  // The Kit intentionally suppresses automatic restore after dropping a view.
-  // Don't signal drawn for an ordinary restore while its terminal is still opening.
-  const [droppedAt, setDroppedAt] = useState<string | null>(null)
   useEffect(() => {
-    if (view || id !== droppedAt) setDroppedAt(null)
-  }, [id, view, droppedAt])
+    if (view || !paused) setAwaitingOpen(null)
+  }, [view, paused])
   const conflict = (here?.attached?.length ?? 0) > 1
   const missingAttachment = here && unavailableAttachment(here)
+  const changedOwner = ended && here?.attached?.length === 1 && here.attached[0] !== view?.session
   const recoverAttachments = Boolean(!cover && !installing && !wanting && !stuck && here && (here.attached?.length ?? 0) > 0 &&
-    ((!view && (conflict || missingAttachment || (droppedAt === id && !refusal))) || (ended && (conflict || missingAttachment))))
+    ((!view && (conflict || missingAttachment || paused)) || (ended && (conflict || missingAttachment || changedOwner))))
   const wordsOnly = Boolean((cover && cover !== 'waiting' && !(view || installing)) || (!cover && at && refusal && !view) || wanting || questioning || leftAlone || recoverAttachments)
   useEffect(() => {
     if (wordsOnly) onDrawn?.()
@@ -572,12 +578,16 @@ export function Sessions({
   /* Whether the host draws the footer (protocol 2.38.0). Then what is said about the conversation on
      screen — what it is besides this module's own — is the footer's, and the header only chooses. */
   const drawsFooter = hosted?.drawsFooter === true
+  const selected = useRef({ id, view, ended, drop })
+  selected.current = { id, view, ended, drop }
   const detach = at && id !== null ? detachmentFor(at, api.detach.bind(api), session => {
     const saved = remembered.at(projectOf(at))
     if (saved.read(at.key) === session) saved.keep(at.key, null)
-    if (view && (view.session === session || (ended && (conflict || missingAttachment)))) {
-      setDroppedAt(id)
-      drop(view.n)
+    const now = selected.current
+    if (now.id !== id) return
+    if (!now.view || now.view.session === session || now.ended) {
+      setAwaitingOpen(id)
+      if (now.view) now.drop(now.view.n)
       setListing(current => current?.id === id ? null : current)
     }
     setBlocked(current => current?.place === id && current.session === session ? null : current)
@@ -709,13 +719,15 @@ export function Sessions({
   }, [hosted, headerSaid])
   const { ask, prompt } = useRecovery(JSON.stringify([scope, menu.open]), here?.attached ?? (here?.own ? [here.own] : []), async (action, session) => {
     if (!at || !here || !detach) throw new Error('Refresh the conversation list.')
-    if (action === 'Detach') return detach(session)
+    if (action === 'Detach') {
+      try { return await detach(session) }
+      catch (error) {
+        setAgain(n => n + 1)
+        throw error
+      }
+    }
     try {
       await keepConversation(api, at, here.attached, session)
-      if (ended && view) {
-        setDroppedAt(id)
-        drop(view.n)
-      }
     } finally {
       setAgain(n => n + 1)
     }
@@ -1004,7 +1016,7 @@ export function Sessions({
         {foldersLine && <FoldersRow Button={Button} working={working} onRestart={restartForFolders} />}
       </>}
 
-      {!drawsFooter && terminal && ended && !conflict && !missingAttachment && !cover && view && (
+      {!drawsFooter && terminal && ended && !recoverAttachments && !cover && view && (
         <div className="flex items-center justify-between gap-2 border-t px-2 py-1" data-ended>
           <span className="text-muted-foreground truncate text-[11px]">{ended.why}</span>
           <span className="flex shrink-0 gap-1">

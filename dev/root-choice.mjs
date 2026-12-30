@@ -24,19 +24,27 @@ try {
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', m => { if (m.text().includes('allow-modals')) errors.push(m.text()) })
+  // Keep the real Sessions lifecycle, replacing only the terminal transport.
+  await page.route('**/src/view/terminal-view.tsx*', route => route.fulfill({
+    contentType: 'application/javascript',
+    body: 'export function keyGate() {} export function TerminalView(props) { window.term = props; return null }',
+  }))
   await page.route(url+'chooser', route => route.fulfill({contentType:'text/html',body:`<div id="root"></div><script type="module">
     import React from '/node_modules/.vite/deps/react.js'
     import ReactDOM from '/node_modules/.vite/deps/react-dom_client.js'
     import {Sessions} from '/${entry}'
     window.calls=[]
+    let ids=['A','B']
     const api={
+      feed:(_, callbacks)=>{ window.refresh=()=>callbacks.sessions() },
       rekey:async()=>({}),detach:async()=>{},
-      place:async()=>({attached:['A','B'],own:'B',current:'B',others:[],sessions:[
-        {id:'A',label:'Old task',task:true},{id:'B',label:'Parent'}],program:{found:true,looked:[]}}),
-      assign:async(...args)=>{ calls.push(args); throw Error('Attachments changed') }
+      place:async()=>({attached:ids,own:'B',current:'B',others:[],sessions:[
+        {id:'A',label:'Old task',task:true},{id:'B',label:'Parent'}].filter(row=>ids.includes(row.id)),program:{found:true,looked:[]}}),
+      assign:async(...args)=>{ calls.push(args); if(calls.length===1) throw Error('Attachments changed'); ids=['B'] }
     }
     const root=ReactDOM.createRoot(document.querySelector('#root'))
-    window.show=key=>root.render(React.createElement(Sessions,{theme:'light',at:{projectPath:'/project',projectId:null,key,kehikkoId:null},api}))
+    window.show=key=>root.render(React.createElement(Sessions,{theme:'light',at:{projectPath:'/project',projectId:null,key,kehikkoId:null,partNames:{},parts:[],epic:null},api}))
+    window.conflict=()=>{ids=['A','B']; refresh()}
     show('root')
   </script>`}))
   await page.goto('http://127.0.0.1:'+host.address().port)
@@ -55,6 +63,23 @@ try {
   await button('Keep B').click()
   await frame.getByRole('alert').filter({ hasText: 'Attachments changed' }).waitFor()
   assert.deepEqual(await frame.evaluate(() => window.calls), [['/project', 'root', 'B', true, undefined, ['A', 'B']]])
+  assert.equal(await frame.evaluate(() => Boolean(window.term)), false)
+  await button('Cancel').click()
+  await choose()
+  await button('Keep B').click()
+  await frame.waitForFunction(() => window.term?.target.session === 'B')
+  await frame.evaluate(() => window.term.onStanding({ at:'closed', code:1000, why:'Stopped' }))
+  await button('Resume').click()
+  await button('Resume').waitFor({state:'hidden'})
+  assert.equal(await frame.evaluate(() => window.term.target.session), 'B')
+  await frame.evaluate(() => {
+    window.term.onStanding({at:'live'})
+    window.liveView=document.querySelector('[data-view="B"]')
+    window.conflict()
+  })
+  await button('Manage conversations').click()
+  await button(/Task.*Old task/).waitFor()
+  assert(await frame.evaluate(() => window.liveView?.isConnected && window.calls.length === 2))
   assert.deepEqual(errors, [])
 } finally {
   await browser.close()
