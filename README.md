@@ -1,5 +1,7 @@
 # Claude
 
+Type `/space-here` to connect a conversation to the space shown in Kehikot. The legacy `/kehikot-here` spelling is still available.
+
 A terminal holding the Claude Code session that belongs to the place you are looking at.
 
 Port **8010**. `kehikot.claude`.
@@ -66,8 +68,8 @@ computers](#what-is-shared-between-computers-and-what-is-not)).
 A conversation is **connected** to a kehikko (strictly, to its place) when the record lists it there.
 Exactly two things put it there, and neither is a guess:
 
-- **`/kehikot-here`**, typed by the person in that conversation (see
-  [below](#assigning-a-conversation-from-inside-it-kehikot-here));
+- **`/space-here`**, typed by the person in that conversation (see
+  [below](#assigning-a-conversation-from-inside-it-space-here));
 - **It was started here.** The module reserves the space before launch and records
   the conversation when Claude supplies its ID.
 
@@ -80,10 +82,10 @@ project's conversations is offered here.
 While a place has **no** conversation connected — none at all, or only ones that are not on this
 computer — one slim bar sits above Claude Code (not an Inbox item):
 
-> No conversation is connected to this kehikko. Type /kehikot-here in the Claude Code conversation you want here.
+> No conversation is connected to this kehikko. Type /space-here in the Claude Code conversation you want here.
 
-with **Copy /kehikot-here** beside it. The new conversation below it is running all the same. The bar
-goes when the record lists one: when the person speaks in the new one, or when `/kehikot-here` is
+with **Copy /space-here** beside it. The new conversation below it is running all the same. The bar
+goes when the record lists one: when the person speaks in the new one, or when `/space-here` is
 typed in another — and then the container switches to that one (the server tells every page following
 the project where it went: the feed's `sessions` event carries the place's key and the conversation;
 the page on that place reads its list and opens it). A conversation the person is in is never switched
@@ -167,7 +169,7 @@ one Claude Code runs in the background. Each is listed once — under the place 
 else the first place that lists it — with its place, the name Claude Code gives it and its `state`,
 and a change of state is noticed as a view's is (one first seen in a state is listed, not noticed).
 A view of it is the row while it is open. A background session no place holds is not this module's
-to file under an epic, and is not listed; `/kehikot-here` typed in it makes it a place's.
+to file under an epic, and is not listed; `/space-here` typed in it makes it a place's.
 
 **A Claude Code too old for `agents --json` or `attach`** is told apart from "nothing is running".
 Such a copy resumes a session as it always did, and says so on the terminal's first line —
@@ -225,7 +227,7 @@ bottom row as a sentence with its button as a run: **Restart in the new folder**
 **Restart**, **Resume**, **Try again**. The breakdown has no place in a host's footer: the meter's
 tooltip carries the summary. Any other host gets no footer and the page draws its own, as above.
 
-The footer leads with the conversation on screen — what it is doing (**● Working**, **◆ Needs you**, *warn*, **○ Finished**), its title and what it is besides this module's own (*background*, *copy*), said in the chooser only as *(running elsewhere)* — so a container folded to its header and footer still says what is going on. The strips the page drew above the terminal are the footer's too: "No conversation is connected…" with **Copy /kehikot-here** beside it, a run the app copies inside the person's click (`copy`, protocol 2.40.0; an app that does not copy keeps the page's own bar, where the click is), and "Disconnected …" with **Dismiss**. The header keeps only what sets the module up or starts something: the conversation chooser (with New conversation and Disconnect this conversation in it), Make own, What this conversation was told, and the settings toggles.
+The footer leads with the conversation on screen — what it is doing (**● Working**, **◆ Needs you**, *warn*, **○ Finished**), its title and what it is besides this module's own (*background*, *copy*), said in the chooser only as *(running elsewhere)* — so a container folded to its header and footer still says what is going on. The strips the page drew above the terminal are the footer's too: "No conversation is connected…" with **Copy /space-here** beside it, a run the app copies inside the person's click (`copy`, protocol 2.40.0; an app that does not copy keeps the page's own bar, where the click is), and "Disconnected …" with **Dismiss**. The header keeps only what sets the module up or starts something: the conversation chooser (with New conversation and Disconnect this conversation in it), Make own, What this conversation was told, and the settings toggles.
 
 A host that draws headers (protocol 1.1.0, `kehikot.header`) is given one **conversation chooser** — a
 `switch` in its View menu, labelled with the conversation on screen (*Conversation: tighten the methods*),
@@ -251,7 +253,7 @@ each with its title and, as a second line (`detail`), what it is doing in words 
   lists it at any place, and it stays disconnected until a person connects it again: reopening it, its run
   going on, or Claude Code carrying it on under a new id does not put it back. The conversation itself is not
   ended, and the place opens what it has left — another of its conversations, or a new one. A strip says it
-  was kept and that typing `/kehikot-here` in it connects it again, until dismissed. `/kehikot-here off`, typed in the
+  was kept and that typing `/space-here` in it connects it again, until dismissed. `/space-here off`, typed in the
   conversation, does the same for one on screen in no container.
 
 A space opens its **own** conversation, and never another (the agent kit's `page/open-step`): not the one last
@@ -266,7 +268,7 @@ says where.
 Beside it, in the host's Run menu, for the one on screen: **Make this the kehikko’s own** (only when it is
 connected and not the own; rewrites the record, `own`) and **What this conversation was told**. There is no
 Go menu: nothing here is a jump. A conversation that belongs to no place (never assigned, or disconnected)
-is connected by typing `/kehikot-here` in it.
+is connected by typing `/space-here` in it.
 
 None of them is marked `agents: true`: no agent presses them. With nothing connected and a new conversation
 on screen, the header holds only the settings toggles, and the footer (or the bar) says why. The host lays the
@@ -717,7 +719,7 @@ Kehikot door:
   (`GET /api/kehikot/place`), and the answer is the record as it is now.
 - **Filed with no command.** A conversation started here belongs to the place
   it was started at, and is that kehikko's own when the kehikko had none —
-  exactly as `/kehikot-here` would file it, with nothing typed. The run that
+  exactly as `/space-here` would file it, with nothing typed. The run that
   started it files it once Claude Code has a record of it; the session's own
   hook (below) files it at its first prompt whatever happened to that run
   (this module restarted, the view closed, the conversation was cleared into a
@@ -726,7 +728,7 @@ Kehikot door:
   (`ignored`) is never filed on its own again. That holds at any container size: in a box too small for a terminal the session is started behind
   the tile all the same, so the tile shows a real one. Until it is spoken to, the bar above it says
   so ("A new Claude Code conversation: it becomes this kehikko's own…") rather than that nothing is
-  connected; `/kehikot-here` is only for a conversation started elsewhere.
+  connected; `/space-here` is only for a conversation started elsewhere.
 - **Told where it is, from its first turn.** The session's plugin holds two
   hooks (`SessionStart`, `UserPromptSubmit`) that run `context.sh`, which posts
   the session's id and token to `POST /api/context` and prints the answer as
@@ -759,7 +761,7 @@ Kehikot door:
   first started or connected there, or the one a person made its own. Viewing
   another one here changes nothing in the record; the conversation chooser marks which is
   the own one and offers *Make this the kehikko's own* for the one on screen.
-- **Started outside Kehikot.** It belongs nowhere until `/kehikot-here` is
+- **Started outside Kehikot.** It belongs nowhere until `/space-here` is
   typed in it. Nothing lists it, counts it or asks about it — no line on the
   page and no Inbox item: the kehikko that has no conversation says so in its
   own bar. (The SessionStart hook, `hook.ts`, and `claude agents --json` still
@@ -768,12 +770,12 @@ Kehikot door:
 - **The kehikko gains or loses a module** while a session runs: one line
   offers *Restart* to load the new doors (disabled while it is working).
 
-### Assigning a conversation from inside it: `/kehikot-here`
+### Assigning a conversation from inside it: `/space-here`
 
-Typed by the person in any Claude Code conversation, `/kehikot-here` assigns THAT conversation to
-the kehikko they have on screen. `/kehikot-here own` also makes it that kehikko's own conversation;
-`/kehikot-here kehikko: <key>` names a kehikko when none, or several, are on screen.
-`/kehikot-here off` disconnects it from every kehikko, as the container's "Disconnect from this kehikko"
+Typed by the person in any Claude Code conversation, `/space-here` assigns THAT conversation to
+the kehikko they have on screen. `/space-here own` also makes it that kehikko's own conversation;
+`/space-here kehikko: <key>` names a kehikko when none, or several, are on screen.
+`/space-here off` disconnects it from every kehikko, as the container's "Disconnect from this kehikko"
 does — for a conversation in an outside terminal, which no container has on screen.
 
 **Why a skill, and not the MCP door.** Claude Code never tells an MCP server which conversation is
@@ -807,7 +809,7 @@ once with the address read from the registration file (the person approves it), 
 moved after the skill was installed. When that does not answer either, the model says one line a
 person can paste back, with curl's reason, the address and the skill's version:
 
-> Kehikot: couldn't reach the Claude module at http://127.0.0.1:8010 (connection refused; it may be restarting or not running). Try /kehikot-here again in a moment; if it keeps failing, update Claude from Kehikot's Updates menu. [skill 8f2f313a2951]
+> Kehikot: couldn't reach the Claude module at http://127.0.0.1:8010 (connection refused; it may be restarting or not running). Try /space-here again in a moment; if it keeps failing, update Claude from Kehikot's Updates menu. [skill 8f2f313a2951]
 
 A module older than the skill (HTTP 403 or 404 at `/api/here`) is said as one: "… is older than this
 skill (or another program has its port). Update Claude from Kehikot's Updates menu …".
@@ -834,15 +836,15 @@ process can reuse it. The assignment response never returns a background convers
 container), and is forgotten when its feed closes. The target is the one place on screen in the
 conversation's project. With none or several, nothing is written and the kehikot are listed:
 
-> Kehikot: No kehikko with a Claude container is on screen in thesis, so nothing was assigned. Open the kehikko this conversation belongs to and type /kehikot-here again, or name one:
->   /kehikot-here kehikko: k1a2b3c4  (writing)
+> Kehikot: No kehikko with a Claude container is on screen in thesis, so nothing was assigned. Open the kehikko this conversation belongs to and type /space-here again, or name one:
+>   /space-here kehikko: k1a2b3c4  (writing)
 
 **What it says** when it assigns (and writes the conversation's token; the page on that place reads
 its list again, its bar goes, and it puts that conversation on screen):
 
 > Kehikot: Assigned to writing · thesis (Methods). It’s now this kehikko’s own (it had none).
 >
-> Kehikot: Assigned to writing · thesis (Methods). “tighten the methods” stays this kehikko’s own conversation; type /kehikot-here own to make this one its own instead.
+> Kehikot: Assigned to writing · thesis (Methods). “tighten the methods” stays this kehikko’s own conversation; type /space-here own to make this one its own instead.
 >
 > Kehikot: Assigned to writing · thesis (Methods), as this kehikko’s own: it replaced “tighten the methods”.
 
@@ -850,7 +852,7 @@ its list again, its bar goes, and it puts that conversation on screen):
 
 - **A session this module starts** has it with nothing installed: `--plugin-dir <a filled-in
   copy of this module's plugin, in this user's temporary folder>` on its command line, for that one process, beside `--mcp-config`. Measured on
-  2.1.304: the plugin's skill is listed as `kehikot:kehikot-here`, and the bare `/kehikot-here`
+  2.1.304: the plugin's skill is listed as `kehikot:kehikot-here`, and the bare `/space-here`
   runs it. A copy whose help has no `--plugin-dir` is started without it. The same plugin holds
   the skills of every module on the session's kehikko; a skill that needs other modules
   (`needs`, protocol 2.12.0, "kehikko-bound") is in it only when each of them has a container
@@ -922,7 +924,7 @@ the conversation is kept. A conversation no task here started is `gone`; one thi
   person first says something. A session that was opened, shown a sign-in screen and closed was never a
   session, and leaves no row.
 - When a **space is deleted**, its key can no longer be reached. Nothing is deleted: the entry stays in the
-  file, and `/kehikot-here` connects one of its conversations elsewhere.
+  file, and `/space-here` connects one of its conversations elsewhere.
 
 ### Keys an older release wrote
 
@@ -1018,14 +1020,14 @@ itself honours) — the list of a project's sessions, their first prompt, and wh
 | `POST /api/restart` | end a running session whose project's folder was renamed under it, so its views resume it in the new folder, because a person pressed that. Refused while it is working. Ticketed |
 | `POST /api/assign` | "Make this the kehikko’s own": the record says the conversation on screen is its place's own. Ticketed |
 | `POST /api/detach` | "Disconnect from this kehikko": take a session off a place; the session is not ended and is listed under `others` with `unplaced`. Ticketed |
-| `POST /api/showing` | what a page has on screen: its project, its place, and whether its kehikko has a Claude container — what `/kehikot-here` assigns to. Ticketed; forgotten when the page's feed closes |
+| `POST /api/showing` | what a page has on screen: its project, its place, and whether its kehikko has a Claude container — what `/space-here` assigns to. Ticketed; forgotten when the page's feed closes |
 | `POST /api/status?session` | a session's own status line (`statusline.sh`, from the plugin a session started here is given): Claude Code's status line JSON, for the context meter and the subscription allowance. Carries the session's place token in `x-module-ticket`, and is believed only for that token's conversation; only numbers, the session and the model's name are kept (the allowance's shares and resets among the numbers). 204 or one 403 that does not say why |
 | `POST /api/context?event&session` | a session's own hook (`context.sh`, from the plugin a session started here is given): what it is told of its place and its kehikko's modules (`hookSpecificOutput`), or 204 for nothing; and the conversation filed under the place it was started at when it belongs nowhere yet. Carries the session's place token in `x-module-ticket`; nothing of the prompt |
-| `POST /api/here?session&say` | `/kehikot-here`, from the skill: assign a conversation Claude Code lists as running to the place on screen in its project. No ticket (the conversation has none); answers plain text beginning `Kehikot:` |
+| `POST /api/here?session&say` | `/space-here`, from the skill: assign a conversation Claude Code lists as running to the place on screen in its project. No ticket (the conversation has none); answers plain text beginning `Kehikot:` |
 | `GET /kehikot/skills/kehikot-here.md` | the skill's SKILL.md, as `text/markdown` (protocol 2.5.0, `declares.skills`). Public: it holds nothing of anybody's |
-| `GET /api/feed` | server-sent events: each running session's state as it changes, `sessions` when a project's record changed (with `key` and `session` when `/kehikot-here` connected one: the page on that place puts it on screen), the notices for a framed page to pass on, and the whole activity list (`activity`: on arrival and on every change) that the page hands the host as `activity.set` (protocol 1.5.0; `activity:report`). Sent only to a host whose greeting says it answers the method. Colours match the host's dots: needs you yellow, finished green, working grey. Ticketed (in the query: an `EventSource` sends no header) |
+| `GET /api/feed` | server-sent events: each running session's state as it changes, `sessions` when a project's record changed (with `key` and `session` when `/space-here` connected one: the page on that place puts it on screen), the notices for a framed page to pass on, and the whole activity list (`activity`: on arrival and on every change) that the page hands the host as `activity.set` (protocol 1.5.0; `activity:report`). Sent only to a host whose greeting says it answers the method. Colours match the host's dots: needs you yellow, finished green, working grey. Ticketed (in the query: an `EventSource` sends no header) |
 | `POST /api/state?event&session` | a session's own program saying what it is doing. Not the page's: it must carry that session's secret, reads no body, and answers 204 or one 403 that does not say why |
-| `POST /mcp` | one tool, `sessions { project, space?, place? }` (`epic` is the older name for `space`, still read): the places of a project and their sessions, `missing: true` on one that is not on this computer, `state` and `since` on a running one that has said what it is doing, `runningElsewhere` on one Claude Code runs in a process this module did not start, and `context` on one whose transcript says it: `tokens` of `window`, `percent`, about where it compacts and `compactsSoon`, the model, the `cost` when Claude Code reported it, and how often it was `compacted` (no split by kind: that is `/context`'s). With `place: { epic, parts, kehikko }` it answers in words what opening the module there does — for a place with no session: *no conversation connected*, a new one starts and `/kehikot-here` connects another; nothing is offered from the project (`readOnlyHint: true`). The door asks to be registered as `kehikko-claude` (`mcp.as`) |
+| `POST /mcp` | one tool, `sessions { project, space?, place? }` (`epic` is the older name for `space`, still read): the places of a project and their sessions, `missing: true` on one that is not on this computer, `state` and `since` on a running one that has said what it is doing, `runningElsewhere` on one Claude Code runs in a process this module did not start, and `context` on one whose transcript says it: `tokens` of `window`, `percent`, about where it compacts and `compactsSoon`, the model, the `cost` when Claude Code reported it, and how often it was `compacted` (no split by kind: that is `/context`'s). With `place: { epic, parts, kehikko }` it answers in words what opening the module there does — for a place with no session: *no conversation connected*, a new one starts and `/space-here` connects another; nothing is offered from the project (`readOnlyHint: true`). The door asks to be registered as `kehikko-claude` (`mcp.as`) |
 
 **One report, not two.** The module's single report is `activity.set`: the whole list of sessions with their state, a label (the session's first prompt, the words the notice used) and place. A host that answers `activity.set` derives the one-time notice ("Finished: “<first prompt>”", "Waiting for you: …") from the list's transitions, dedupes it and keeps quiet for a place that is on screen, so this module sends it no `events.emit` at all. The greeting carries no host name, version or build, only `answers`, so that is the signal: `answers` includes `activity.set` means no notice from here; `answers` lacking it, or absent (hosts before 1.4.0, which draw no dots), means the notice is still sent, unwatched-only, once per transition and rationed, because it is then the only signal. The trade-off: a host that answers `activity.set` but does not yet derive notices (app 0.1.20 exactly) shows the dots and gets no log rows from this module until it is updated to 0.1.21, which the updater offers.
 
@@ -1095,7 +1097,7 @@ already running elsewhere and how one of those is opened without starting anothe
 | `statusline-line.mjs` | the module's own status line, from Claude Code's JSON: context, the weekly and five-hour allowance, the model; fitted to the terminal's width. Plain JavaScript, for Bun or Node; types in `statusline-line.d.mts` |
 | `context.ts`, `context.sh` | what a session started here is told of its place and its kehikko's modules, at its start and when they change, and its filing under the place it was started at |
 | `doors.ts` | the HTTP doors and the MCP tool |
-| `here.ts` | `/kehikot-here`: which conversation is believed, which place it goes to, and what is said |
+| `here.ts` | `/space-here`: which conversation is believed, which place it goes to, and what is said |
 | `skills.ts`, `plugin/` | the skills offered (`declares.skills`), and the plugin folder a session started here is given |
 | `src/view/places.ts` | what the page does when the canvas names a place. Pure |
 | `src/view/conversations.ts` | which conversations are connected here, the bar's words and the conversation chooser. Pure |

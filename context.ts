@@ -37,7 +37,7 @@ export async function autoFile(projectPath: string, place: NamedPlace, session: 
     needs.log(`claude: ${session} could not be filed under the place it was started at — ${written.error}`)
     return false
   }
-  needs.log(`claude: ${session} filed under the place it was started at${before ? '' : ', as its kehikko’s own (it had none)'} — no /kehikot-here needed`)
+  needs.log(`claude: ${session} filed under the place it was started at${before ? '' : ', as its kehikko’s own (it had none)'} — no /space-here needed`)
   needs.told(projectPath, { key: placeKey(place), session })
   return true
 }

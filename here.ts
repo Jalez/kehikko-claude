@@ -1,3 +1,4 @@
+import { spaceHereCommand } from 'kehikot-agent-kit/page/space-here'
 import { readdir } from 'node:fs/promises'
 
 import { issuePlaceToken } from 'kehikot-module-protocol/serve'
@@ -106,7 +107,7 @@ export function here(id: string, say: string, needs: HereNeeds): Promise<string>
   let interactive = false
   return answerHere<NamedPlace, Places['places'][string], Places>(id, say, {
     words: {
-      command: '/kehikot-here',
+      command: spaceHereCommand('/'),
       aConversation: 'a Claude Code conversation',
       aContainer: 'a Claude container',
       notFound: 'Claude Code does not list this conversation as running, and no Kehikot project has its record',
