@@ -1,3 +1,4 @@
+import { SPACE_HERE, LEGACY_SPACE_HERE } from 'kehikot-agent-kit/page/space-here'
 import { getText } from 'kehikot-agent-kit/serve/skill-discovery'
 import { sweepSessionFolders } from 'kehikot-agent-kit/record/skill-files'
 import { readFileSync, rmSync } from 'node:fs'
@@ -15,6 +16,9 @@ import { MARKER, skillDeclarations, skillText, PLUGIN_DIR, served } from './skil
 import { PluginFiles, shipped, STAMP_FILE, putFile } from './skillFiles.ts'
 export { PLUGIN_DIR, ORIGIN_SLOT, VERSION_SLOT, LAUNCH_KEY_SLOT, launchKeyFile, serveFrom, servedOrigin, skillTemplate, fill, skillText, skillDeclarations, skillAt, isSkillPath } from './skillTemplates.ts'
 export { STAMP_FILE } from './skillFiles.ts'
+
+/** Connection skills carry provider-specific commands and credentials. */
+const providerHereSkill = (name: string): boolean => name === SPACE_HERE || name === LEGACY_SPACE_HERE
 
 /** What a session's skills were gathered with. */
 export interface GatherOptions {
@@ -87,6 +91,7 @@ export async function sessionPlugin(doors: readonly SessionDoor[], options: Gath
   const held = new Set<string>()
   /* `already`: the person installed it at this version (`installed`, asked before). */
   const take = (name: string, text: string, version: string, from: string, already: boolean) => {
+    if (from !== ID && providerHereSkill(name)) return
     if (found.has(name)) return log(`claude: skill ${name} from ${from} left out — this kehikko or another module already has one by that name`)
     held.add(name)
     if (already) return log(`claude: skill ${name} is already installed (${version}) — not listed twice`)

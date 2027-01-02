@@ -75,7 +75,7 @@ const launchSteps = defineSteps<ProgramWorld>(step => {
   })
 })
 
-const menuSteps = menuStepsFor(rows, '/kehikot-here', expect)
+const menuSteps = menuStepsFor(rows, '/space-here', expect)
 
 export const programSteps = [...startSteps, ...launchSteps, ...menuSteps]
 

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { hereSkill, launchKeyFile as keyFor } from 'kehikot-agent-kit/serve/skill-templates'
+import { spaceHereSkill, launchKeyFile as keyFor } from 'kehikot-agent-kit/serve/skill-templates'
 import { join } from 'node:path'
 import { PREFERRED_PORT } from './manifest.ts'
 import { shipped } from './skillFiles.ts'
@@ -36,7 +36,7 @@ export const PLUGIN_DIR = join(import.meta.dirname, 'plugin')
 export const launchKeyFile = (env: Record<string, string | undefined> = process.env) => keyFor(env)
 export { ORIGIN_SLOT, VERSION_SLOT, LAUNCH_KEY_SLOT } from 'kehikot-agent-kit/serve/skill-templates'
 
-export const { serveFrom, servedOrigin, skillTemplate, fill, skillText, skillDeclarations, skillAt, isSkillPath } = hereSkill(PREFERRED_PORT, 'Type /kehikot-here in any Claude Code conversation to assign that conversation to the kehikko on screen in Kehikot.', {
+export const { serveFrom, servedOrigin, skillTemplate, fill, skillText, skillDeclarations, skillAt, isSkillPath } = spaceHereSkill(PREFERRED_PORT, '/', {
   read: name => shipped(join(PLUGIN_DIR, 'skills', name, 'SKILL.md')),
   sha256: text => createHash('sha256').update(text).digest('hex'),
   onOrigin: origin => { served = origin },
